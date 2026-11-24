@@ -15,6 +15,7 @@ import {
   cullRect,
   figureCap,
   figureScales,
+  figureTexelScale,
   figuresToDraw,
   freeTexelScale,
   nearestCabinets,
@@ -75,6 +76,8 @@ export interface BudgetScene {
 /** What a pose's scene costs, element px by kind, and what it draws. */
 export interface SceneCost {
   readonly s: number;
+  /** SHARP-2: the px per mm the figures are drawn at before their budget (figureTexelScale), at or over `s`. */
+  readonly figureS: number;
   readonly drawn: readonly number[];
   readonly figuresDrawn: number;
   readonly figures: number;
@@ -104,10 +107,10 @@ export function meshFaces(slot: WallSlot): [Vec3, Vec3, Vec3][] {
 
 /**
  * The element px of what the scene would draw with the camera at this pose, unzoomed and unswiped: the cull's cabinets
- * (frameCap's nearest), their figures (figuresToDraw, figureScales at the scene's px per mm, held from `unturned`, where
- * the turn left yaw 0: freeTexelScale), every figure's shadow, its plate where it draws, each side of a figure's or
- * plate's layer rounded up to whole px; the mesh shelves' trimmed area; the room's faces in view; CABINET_FACES_PX a
- * cabinet.
+ * (frameCap's nearest), their figures (figuresToDraw, figureScales at the figures' px per mm as the scene draws them,
+ * figureTexelScale's), the mesh shelves at the scene's (both held from `unturned`, where the turn left yaw 0:
+ * freeTexelScale), every figure's shadow, its plate where it draws, each side of a figure's or plate's layer rounded
+ * up to whole px; the mesh shelves' trimmed area; the room's faces in view; CABINET_FACES_PX a cabinet.
  */
 export function sceneCost(camera: Camera, scene: BudgetScene, figures: readonly BudgetFigure[], unturned?: Camera): SceneCost {
   const view = { camera, panPx: 0 };
@@ -122,7 +125,8 @@ export function sceneCost(camera: Camera, scene: BudgetScene, figures: readonly 
     return p && trimFace(view, p.a, p.u, p.v, rect) ? p : null;
   });
   const boxes = shown.map((i, n) => ({ ...inDrawn[i], plateMm2: plates[n] ? len(plates[n].u) * len(plates[n].v) : 0 }));
-  const scales = figureScales(view, boxes, s, FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height);
+  const figureS = figureTexelScale(camera, scene.span, unturned);
+  const scales = figureScales(view, boxes, figureS, FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height);
   let figurePx = 0;
   boxes.forEach((f, n) => {
     const k = scales[n];
@@ -138,7 +142,7 @@ export function sceneCost(camera: Camera, scene: BudgetScene, figures: readonly 
     }
   }
   const room = scene.room.filter(([a, u, v]) => trimFace(view, a, u, v, rect) !== null).length * scene.roomFacePx;
-  return { s, drawn, figuresDrawn: shown.length, figures: figurePx, shadows: SHADOW_PX * shown.length, mesh, room, faces: CABINET_FACES_PX * drawn.length };
+  return { s, figureS, drawn, figuresDrawn: shown.length, figures: figurePx, shadows: SHADOW_PX * shown.length, mesh, room, faces: CABINET_FACES_PX * drawn.length };
 }
 
 /** A pose's projected cost: in viewports of the screen, its controls included, and its parts. */

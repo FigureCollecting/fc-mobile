@@ -54,6 +54,7 @@ import {
   cullRect,
   figureCap,
   figureScales,
+  figureTexelScale,
   figuresToDraw,
   freeTexelScale,
   nearestCabinets,
@@ -1139,6 +1140,8 @@ export function CabinetScene({
   // the eye, a move or a pitch while turned never sharpens it); what the turned view itself would ask (its nearest point
   // in view, over the wall and a cabinet's reach past its ends) is published beside it
   const s = freeTexelScale(camera, span, fc.unturned(base.camera));
+  // SHARP-2: close up the figures are drawn finer than the scene, up to FIGURE_TEXEL_MAX (their budget still binds)
+  const figureS = figureTexelScale(camera, span, fc.unturned(base.camera));
   const asked = camera.yaw ? texelScale(camera, span, [wall.leftMm - 1000, wall.rightMm + 1000]) : null;
   const draw: Draw = { view: cull, rect: cullRect(camera.frame), s };
 
@@ -1525,11 +1528,11 @@ export function CabinetScene({
   });
   // PINCH-1: Chrome rasters a layer under the perspective at the device pixel ratio per layer px, whatever the zoom
   // magnifies it by; so once a zoom settles the figures nearest the middle of the zoomed view are drawn at the zoom
-  // times the scene's px per mm, out of the same budget (the rest coarser outward from it)
+  // times the figures' px per mm (SHARP-2: figureS), out of the same budget (the rest coarser outward from it)
   const scales = figureScales(
     cull,
     showIdx.map((i, n) => ({ ...inDrawnBoxes[i], plateMm2: plates[n] ? plates[n].u[0] * LABEL_HEIGHT_MM : 0 })),
-    s * sharp.k,
+    figureS * sharp.k,
     FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height,
     zoomedAt,
   );
@@ -1637,6 +1640,7 @@ export function CabinetScene({
       data-cone={JSON.stringify({ soft: num((cone.soft * 180) / Math.PI), hard: num((cone.hard * 180) / Math.PI) })}
       data-room={JSON.stringify({ ceilingMm: num(room.y1), zBack: num(room.zBack) })}
       data-px-per-mm={String(s)}
+      data-figure-px-per-mm={String(figureS)}
       data-turned-px-per-mm={asked === null ? undefined : String(asked)}
       data-cull-x={String(cull.camera.x)}
       data-cull-pan={String(cull.panPx)}

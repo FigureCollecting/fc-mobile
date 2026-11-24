@@ -57,6 +57,11 @@ export const DRAWN_FIGURES_LIMIT = 1440;
  * camera in raises that px per mm; the faces, on their texel grids, cost a fraction of a viewport.
  */
 export const FIGURE_BUDGET_VIEWPORTS = 1.5;
+/**
+ * SHARP-2 (Ross 11-24): the finest px per mm a figure is drawn at (figureTexelScale): close up, the screen shows a
+ * figure at more than the faces' 1, so its picture is drawn at up to this, out of its budget; the faces stay at 1.
+ */
+export const FIGURE_TEXEL_MAX = 2;
 
 /** A face's own element size in px, when it is not its size in the world at the scene's px per mm. */
 export interface TexelGrid {
@@ -279,12 +284,12 @@ const REACH_MM = 1e6;
 /**
  * The px per mm the faces are drawn at: what the screen shows at the nearest point of `span` (the cabinets'
  * room: floor to headroom, back to the front of their feet), rounded up to a quarter octave so a camera
- * walking the wall keeps it and nothing is drawn coarser than it shows; at most 1 (the world's own mm), at
- * least 1/64. NAV-1A: a turned camera sees the room nearer at one edge than at the other, so its nearest point
+ * walking the wall keeps it and nothing is drawn coarser than it shows; at most `max` (1, the world's own mm;
+ * the figures' FIGURE_TEXEL_MAX), at least 1/64. NAV-1A: a turned camera sees the room nearer at one edge than at the other, so its nearest point
  * is the nearest the frame and its margin show of the room over `xs` (the wall's reach; not clamped: the figures'
  * own budget bounds what that costs, rulings S3); none shown, the coarsest.
  */
-export function texelScale(camera: Camera, span: RoomSpan, xs?: readonly [number, number]): number {
+export function texelScale(camera: Camera, span: RoomSpan, xs?: readonly [number, number], max = 1): number {
   const sin = Math.sin(camera.pitch);
   const cos = Math.cos(camera.pitch);
   const depths = camera.yaw
@@ -293,7 +298,7 @@ export function texelScale(camera: Camera, span: RoomSpan, xs?: readonly [number
   if (depths.length === 0) return TEXEL_SCALE_MIN;
   const nearest = Math.max(NEAR_MM, Math.min(...depths));
   const shown = camera.focalPx / nearest;
-  if (shown >= 1) return 1;
+  if (shown >= max) return max;
   return Math.max(TEXEL_SCALE_MIN, 2 ** (Math.ceil(4 * Math.log2(shown)) / 4));
 }
 
@@ -304,10 +309,18 @@ export function texelScale(camera: Camera, span: RoomSpan, xs?: readonly [number
  * sharpens the scene, so a cabinet beside the eye cannot raise every face and figure in view to its own need (things at
  * the frame's edge near the eye may draw a little soft). With no `unturned`, this eye unturned.
  */
-export function freeTexelScale(camera: Camera, span: RoomSpan, unturned?: Camera): number {
-  if (!camera.yaw) return texelScale(camera, span);
-  const level = texelScale({ ...camera, yaw: 0 }, span);
-  return unturned === undefined ? level : Math.min(level, texelScale(unturned, span));
+export function freeTexelScale(camera: Camera, span: RoomSpan, unturned?: Camera, max = 1): number {
+  if (!camera.yaw) return texelScale(camera, span, undefined, max);
+  const level = texelScale({ ...camera, yaw: 0 }, span, undefined, max);
+  return unturned === undefined ? level : Math.min(level, texelScale(unturned, span, undefined, max));
+}
+
+/**
+ * SHARP-2 (Ross 11-24): the px per mm the figures are drawn at, before their budget (figureScales): freeTexelScale's
+ * rule up to FIGURE_TEXEL_MAX, so a figure the screen shows finer than 1 px per mm is drawn finer; elsewhere the scene's.
+ */
+export function figureTexelScale(camera: Camera, span: RoomSpan, unturned?: Camera): number {
+  return freeTexelScale(camera, span, unturned, FIGURE_TEXEL_MAX);
 }
 
 /** The depths of the corners of what the frame and its margin show of the room's box over `xs`. */

@@ -23,6 +23,7 @@ import {
   type FigureBox,
 } from './caseCull';
 import type { WallLayout, WallSlot } from './packCabinets';
+import { castDensity, castLayout, castPx, castShown, type CastFigure } from './castShadow';
 
 /** The most the scene's composited layers may cost, in viewports of the screen's pixels (e2e/case-budget). */
 export const SCENE_CEILING_VIEWPORTS = 3;
@@ -50,6 +51,8 @@ export interface BudgetFigure extends FigureBox {
   readonly tapMm: number;
   /** Its name plate where labels are on, a layer of its own at the figure's px per mm. */
   readonly plate: { readonly a: Vec3; readonly u: Vec3; readonly v: Vec3 } | null;
+  /** NAV-SHADE cast: what it casts (a read figure drawn as its own shape); none for any other. */
+  readonly cast?: CastFigure | null;
 }
 
 /** What the projection needs of the scene: its wall, framing and figures (listed only when a pose is first asked). */
@@ -82,6 +85,30 @@ export interface SceneCost {
   readonly mesh: number;
   readonly room: number;
   readonly faces: number;
+  /** NAV-SHADE cast: the shadow elements (castLayout), spent from the figures' budget. */
+  readonly casts: number;
+}
+
+const casting = (c: CastFigure | null | undefined): c is CastFigure => !!c;
+
+/**
+ * NAV-SHADE cast: the px per mm each figure is drawn at (figureScales) out of the figures' budget less what their
+ * shadows could cost, and the shadow elements of those whose layer is drawn tall enough to show one (castShown).
+ */
+export function castAndScales(
+  view: Parameters<typeof figureScales>[0],
+  boxes: readonly FigureBox[],
+  casts: readonly (CastFigure | null | undefined)[],
+  s: number,
+  zoomS: number,
+  budgetPx: number,
+  at?: { x: number; y: number },
+): { scales: number[]; casts: ReturnType<typeof castLayout> } {
+  const d = castDensity(s);
+  const most = castPx(castLayout(casts.filter(casting), d));
+  const scales = figureScales(view, boxes, zoomS, budgetPx - most, at);
+  const shown = casts.filter((c, n): c is CastFigure => casting(c) && castShown(boxes[n].y1 - boxes[n].y0, scales[n]));
+  return { scales, casts: castLayout(shown, d) };
 }
 
 const len = (u: Vec3) => Math.hypot(u[0], u[1], u[2]);
@@ -122,7 +149,14 @@ export function sceneCost(camera: Camera, scene: BudgetScene, figures: readonly 
     return p && trimFace(view, p.a, p.u, p.v, rect) ? p : null;
   });
   const boxes = shown.map((i, n) => ({ ...inDrawn[i], plateMm2: plates[n] ? len(plates[n].u) * len(plates[n].v) : 0 }));
-  const scales = figureScales(view, boxes, s, FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height);
+  const { scales, casts } = castAndScales(
+    view,
+    boxes,
+    shown.map((i) => inDrawn[i].cast),
+    s,
+    s,
+    FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height,
+  );
   let figurePx = 0;
   boxes.forEach((f, n) => {
     const k = scales[n];
@@ -138,7 +172,7 @@ export function sceneCost(camera: Camera, scene: BudgetScene, figures: readonly 
     }
   }
   const room = scene.room.filter(([a, u, v]) => trimFace(view, a, u, v, rect) !== null).length * scene.roomFacePx;
-  return { s, drawn, figuresDrawn: shown.length, figures: figurePx, shadows: SHADOW_PX * shown.length, mesh, room, faces: CABINET_FACES_PX * drawn.length };
+  return { s, drawn, figuresDrawn: shown.length, figures: figurePx, shadows: SHADOW_PX * shown.length, mesh, room, faces: CABINET_FACES_PX * drawn.length, casts: castPx(casts) };
 }
 
 /** A pose's projected cost: in viewports of the screen, its controls included, and its parts. */
@@ -150,7 +184,7 @@ export function projector(scene: BudgetScene): Projector {
   return (camera, unturned) => {
     figures ??= scene.figures();
     const cost = sceneCost(camera, scene, figures, unturned);
-    const px = cost.figures + cost.shadows + cost.mesh + cost.room + cost.faces;
+    const px = cost.figures + cost.shadows + cost.mesh + cost.room + cost.faces + cost.casts;
     return { vp: px / scene.viewportPx + CONTROLS_VIEWPORTS, cost };
   };
 }

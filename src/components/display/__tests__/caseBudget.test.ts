@@ -15,6 +15,7 @@ import {
   type BudgetFigure,
   type BudgetScene,
 } from '../caseBudget';
+import { castDensity, castLayout, castPx, castShown, type CastFigure } from '../castShadow';
 
 // NAV-1A (b), Ross 10-28: what the Free camera's scene would cost the GPU at a pose, before it is drawn there: each
 // composited layer's own element px (a figure's tap box and plate at its px per mm, its 16 x 16 shadow, a mesh shelf's
@@ -236,5 +237,74 @@ describe('projector: the scene\'s cost at a pose in viewports of the screen, the
     expect(list).not.toHaveBeenCalled();
     for (const yaw of [0, 10, 20, 30, -30]) project(turned(yaw));
     expect(list).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** NAV-SHADE cast: each figure casting onto its KLINGSBO's back pane and its surface. */
+function casting(figs: readonly BudgetFigure[]): BudgetFigure[] {
+  return figs.map((f) => {
+    const slot = WALL.cabinets[f.cab];
+    const cast: CastFigure = {
+      key: `${f.cab}:${f.y0}`,
+      x0: f.x0,
+      x1: f.x1,
+      yBottom: f.y0,
+      yTop: f.y1,
+      z: f.z,
+      floorY: f.y0,
+      floorX0: slot.leftMm,
+      floorX1: slot.rightMm,
+      floorBackZ: -335,
+      floorFrontZ: 0,
+      backZ: -367,
+      backX: [slot.leftMm, slot.rightMm],
+      cuts: true,
+      bitmap: { back: 'B', floor: 'F', widen: 1.7 },
+    };
+    return { ...f, cast };
+  });
+}
+
+describe('sceneCost: NAV-SHADE cast shadows spend the figures\' budget', () => {
+  it('costs the shadow elements of the figures drawn whose layer is at least CAST_MIN_PX tall, at castDensity', () => {
+    const figures = casting(figuresOf(8));
+    const scene = sceneOf(figures);
+    const cost = sceneCost(FRAMING.camera, scene, figures);
+    const view = { camera: FRAMING.camera, panPx: 0 };
+    const drawn = nearestCabinets(view, WALL, [], frameCap(FRAMING.camera, WALL, FRONTS, FRAMING.drawCap));
+    const set = new Set(drawn);
+    const inDrawn = figures.filter((f) => set.has(f.cab));
+    const { shown } = figuresToDraw(view, cullRect(FRAMING.camera.frame), inDrawn, set, scene.boards, figureCap(scene.counts, scene.kinds, drawn));
+    const kept = shown.map((i) => inDrawn[i]).filter((f) => castShown(f.y1 - f.y0, cost.s));
+    expect(kept.length).toBeGreaterThan(0);
+    expect(cost.casts).toBeCloseTo(castPx(castLayout(kept.map((f) => f.cast!), castDensity(cost.s))), 6);
+    expect(cost.casts).toBeGreaterThan(0);
+    // none cast where none is given one
+    expect(sceneCost(FRAMING.camera, sceneOf(figuresOf(8)), figuresOf(8)).casts).toBe(0);
+  });
+
+  it('where the budget binds, the figures and their shadows together cost about it, never past it but by rounding', () => {
+    const big: BudgetFigure[] = casting(
+      WALL.cabinets.flatMap((slot, cab) =>
+        slot.profile.surfaces.flatMap((surface) => [0, 1, 2].map((i) => ({ cab, x0: slot.leftMm + 40 + i * 120, x1: slot.leftMm + 140 + i * 120, y0: surface.topMm, y1: surface.topMm + 200, z: -150, tapMm: 100, plate: null }))),
+      ),
+    );
+    const near: Camera = { ...FRAMING.camera, z: FRAMING.camera.z - 2000 };
+    const withCast = sceneCost(near, sceneOf(big), big);
+    const bare = big.map((f) => ({ ...f, cast: null }));
+    const without = sceneCost(near, sceneOf(bare), bare);
+    const budget = FIGURE_BUDGET_VIEWPORTS * near.frame.width * near.frame.height;
+    expect(withCast.casts).toBeGreaterThan(0);
+    expect(withCast.figures + withCast.casts).toBeLessThanOrEqual(budget * 1.1);
+    // the shadows' px come out of the figures'
+    expect(withCast.figures).toBeLessThanOrEqual(without.figures);
+  });
+
+  it('the projector counts them', () => {
+    const figures = casting(figuresOf(8));
+    const scene = sceneOf(figures);
+    const c = sceneCost(turned(20), scene, figures);
+    const px = c.figures + c.shadows + c.mesh + c.room + c.faces + c.casts;
+    expect(projector(scene)(turned(20)).vp).toBeCloseTo(px / scene.viewportPx + CONTROLS_VIEWPORTS, 12);
   });
 });

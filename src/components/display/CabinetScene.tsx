@@ -53,7 +53,6 @@ import {
   byFrameCentre,
   cullRect,
   figureCap,
-  figureScales,
   figuresToDraw,
   freeTexelScale,
   nearestCabinets,
@@ -81,6 +80,9 @@ import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, poseOf, withPose, type Pose } from '
 import { cameraData, coneOf, useFreeCamera, type FreeScene } from './useFreeCamera';
 import { offerJog } from '../../stores/jog';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
+import { getAlphaMask } from './alphaMargin';
+import { castAndScales } from './caseBudget';
+import { castBitmaps, castOn, castPlaneOf, type CastElement, type CastFigure } from './castShadow';
 
 /** A sideways move this long (CSS px) turns a press into a swipe; shorter stays a tap. */
 export const SWIPE_START_PX = 8;
@@ -184,6 +186,34 @@ function Quad({ a, u, v, cls, style, grid }: { a: V3; u: V3; v: V3; cls: string;
     window = { backgroundSize: `${fmt(pu)}px ${fmt(pv)}px`, backgroundPosition: `${fmt(-cut.s0 * pu)}px ${fmt(-cut.t0 * pv)}px` };
   }
   return <div class={`q ${cls}`} style={{ ...q, ...window, ...style }} />;
+}
+
+/**
+ * NAV-SHADE cast: a surface's shadow element (castLayout), cut to the part that draws in the frame and its margin; each
+ * figure's shadow there a background layer of it, at its own size and place.
+ */
+function CastLayer({ el }: { el: CastElement }) {
+  const draw = useContext(DrawContext)!;
+  const cut = trimFace(draw.view, el.a, el.u, el.v, draw.rect);
+  if (!cut) return null;
+  const ds = cut.s1 - cut.s0;
+  const dt = cut.t1 - cut.t0;
+  const q = quadStyle(along(el.a, el.u, el.v, cut.s0, cut.t0), times(el.u, ds), times(el.v, dt), { u: el.pu * ds, v: el.pv * dt }, draw.s);
+  const shown = el.pieces.filter((p) => p.s0 < cut.s1 && p.s0 + p.ds > cut.s0 && p.t0 < cut.t1 && p.t0 + p.dt > cut.t0);
+  if (!q || shown.length === 0) return null;
+  const px = (f: number, n: number) => `${fmt(f * n)}px`;
+  return (
+    <div
+      class={`q cab-cast cab-cast--${el.kind}`}
+      style={{
+        ...q,
+        opacity: el.opacity,
+        backgroundImage: shown.map((p) => `url(${p.url})`).join(', '),
+        backgroundSize: shown.map((p) => `${px(p.ds, el.pu)} ${px(p.dt, el.pv)}`).join(', '),
+        backgroundPosition: shown.map((p) => `${px(p.s0 - cut.s0, el.pu)} ${px(p.t0 - cut.t0, el.pv)}`).join(', '),
+      }}
+    />
+  );
 }
 
 interface BoxProps {
@@ -605,6 +635,30 @@ function figureLayerBox(draw: FigureDraw, g: ReturnType<typeof figureGeometry>, 
     y0: draw.slot.topMm,
     y1: draw.slot.topMm + draw.placed.heightMm,
     z: draw.placed.zMm,
+  };
+}
+
+/** NAV-SHADE cast: what a figure casts when it is drawn as its own shape (a read cut-out or masked photo); none otherwise. */
+function castOf(draw: FigureDraw, art: FigureArt, g: ReturnType<typeof figureGeometry>, cab: number, ws: WallSlot, wallZ: number): CastFigure | null {
+  if ((g.drawnKind !== 'cutout' && g.drawnKind !== 'masked') || !art.alphaUrl) return null;
+  const bitmap = castBitmaps(art.alphaUrl, getAlphaMask(art.alphaUrl));
+  if (!bitmap) return null;
+  const { slot, placed } = draw;
+  const left = ws.centerMm - slot.widthMm / 2;
+  return {
+    key: `${cab}:${slot.surfaceIndex}`,
+    x0: g.artCx - g.boxW / 2,
+    x1: g.artCx + g.boxW / 2,
+    yBottom: g.yBottom,
+    yTop: g.yBottom + g.boxH,
+    z: placed.zMm,
+    floorY: slot.topMm,
+    floorX0: left,
+    floorX1: left + slot.widthMm,
+    floorBackZ: slot.frontZMm - slot.depthMm,
+    floorFrontZ: slot.lipZMm,
+    ...castPlaneOf(ws, slot, wallZ),
+    bitmap,
   };
 }
 
@@ -1526,9 +1580,19 @@ export function CabinetScene({
   // PINCH-1: Chrome rasters a layer under the perspective at the device pixel ratio per layer px, whatever the zoom
   // magnifies it by; so once a zoom settles the figures nearest the middle of the zoomed view are drawn at the zoom
   // times the scene's px per mm, out of the same budget (the rest coarser outward from it)
-  const scales = figureScales(
+  // NAV-SHADE cast (Ross 11-24): each figure drawn as its own shape casts its shadow, on its surface and the plane behind,
+  // out of the same budget; none from a figure drawn too small to show one
+  const wallZ = roomBox(wall, ceilingMm).zBack;
+  const castsOn = castOn();
+  const { scales, casts } = castAndScales(
     cull,
     showIdx.map((i, n) => ({ ...inDrawnBoxes[i], plateMm2: plates[n] ? plates[n].u[0] * LABEL_HEIGHT_MM : 0 })),
+    onShow.map(({ draw: fig, cab }) => {
+      if (!castsOn) return null;
+      const { art, aspect, margins } = drawing(fig.placed.item);
+      return castOf(fig, art, figureGeometry(fig, art, aspect, margins), cab, wall.cabinets[cab], wallZ);
+    }),
+    s,
     s * sharp.k,
     FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height,
     zoomedAt,
@@ -1599,7 +1663,8 @@ export function CabinetScene({
         draws.map(({ cab, draw: fig }) => {
           const { art, aspect, margins } = drawing(fig.placed.item);
           const g = figureGeometry(fig, art, aspect, margins);
-          return { ...figureLayerBox(fig, g, cab), tapMm: g.tapW, plate: labels ? plateOf(fig) : null };
+          const cast = castsOn ? castOf(fig, art, g, cab, wall.cabinets[cab], wallZ) : null;
+          return { ...figureLayerBox(fig, g, cab), tapMm: g.tapW, plate: labels ? plateOf(fig) : null, cast };
         }),
       room: [
         [[room.x0, room.y1, room.zBack], [roomW, 0, 0], [0, -room.y1, 0]],
@@ -1686,6 +1751,9 @@ export function CabinetScene({
                 <Quad cls="room-wall room-side" a={[room.x1, room.y1, room.zBack]} u={[0, 0, roomD]} v={[0, -room.y1, 0]} grid={ROOM_GRID} />
                 {visible.map(({ slot, i }) => (
                   <Cabinet key={`${i}:${slot.profile.id}`} slot={slot} index={i} />
+                ))}
+                {casts.map((el) => (
+                  <CastLayer key={`${el.key}:${el.kind}`} el={el} />
                 ))}
                 {onShow.map(({ draw: fig }, n) => {
                   const { figure, index } = fig.placed.item;
@@ -1861,6 +1929,8 @@ const styles = `
   .cabinet-scene .cab-shadow {
     background: radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.3) 45%, rgba(0, 0, 0, 0) 72%);
   }
+  /* NAV-SHADE cast: each figure's blurred silhouette, once, where its layer sets it */
+  .cabinet-scene .cab-cast { background-repeat: no-repeat; }
   /* SIZE-BASIS-1: a figure whose height or width is an estimate, outlined when the View card asks: quiet, dashed, no tap of its own */
   .cabinet-scene[data-show-estimated='1'] .cab-figure[data-size-estimated]:not([data-size-estimated='']) {
     outline: 1.5px dashed rgba(255, 193, 7, 0.85);

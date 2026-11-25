@@ -1087,7 +1087,7 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
     }
   }, 60_000);
 
-  it('the figures cost at most their budget of element px wherever the camera stands; the one nearest the frame centre drawn at the scene\'s px per mm, the coarser ones farther out', () => {
+  it('the figures cost at most their budget of element px wherever the camera stands; the one nearest the frame centre drawn at the figures\' px per mm, the coarser ones farther out', () => {
     const dense = spikeWall();
     let coarsened = 0;
     for (const frame of DENSE_FRAMES) {
@@ -1097,6 +1097,9 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
           if (dx !== 0) drag(host, dx);
           const at = `${frame.width}x${frame.height} ${view} ${dx}`;
           const s = pxPerMm(host);
+          // SHARP-2: the figures' px per mm (the scene's, or finer close up) and the coarsest octave under it a figure is drawn at
+          const fs = Number(host.dataset.figurePxPerMm);
+          const coarsest = fs / 2 ** Math.floor(Math.log2(fs * 64));
           let area = 0;
           let floor = 0;
           let atScene = 0;
@@ -1124,11 +1127,11 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
             // drawn at k px per mm (its own --s): its world size is what the scene's s draws
             const k = Number(b.style.getPropertyValue('--s'));
             expect(k, at).toBeGreaterThan(0);
-            expect(k, at).toBeLessThanOrEqual(s);
-            expect(Number.isInteger(Math.log2(s / k)), `${at} ${k}`).toBe(true);
+            expect(k, at).toBeLessThanOrEqual(fs);
+            expect(Number.isInteger(Math.log2(fs / k)), `${at} ${k}`).toBe(true);
             expect(sideMm(b, 'u'), at).toBeCloseTo((w / k) * s, 3);
-            floor += (lw / k) * (lh / k) * (1 / 64) ** 2;
-            if (k === s) atScene++;
+            floor += (lw / k) * (lh / k) * coarsest ** 2;
+            if (k === fs) atScene++;
           }
           expect(area, at).toBeLessThanOrEqual(FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height + floor + 1);
           expect(atScene, at).toBeGreaterThan(0);
@@ -1184,11 +1187,14 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
           const camera = cameraOf(host);
           const cull = { camera: { ...camera, x: Number(host.dataset.cullX) }, panPx: Number(host.dataset.cullPan) };
           const s = pxPerMm(host);
+          // SHARP-2: the coarsest octave under the figures' px per mm a figure the budget cannot hold is drawn at
+          const fs = Number(host.dataset.figurePxPerMm);
+          const coarsest = fs / 2 ** Math.floor(Math.log2(fs * 64));
           let area = 0;
           let floor = 0;
           const layer = (w: number, h: number, k: number) => {
             area += w * h;
-            floor += (w / k) * (h / k) * (1 / 64) ** 2;
+            floor += (w / k) * (h / k) * coarsest ** 2;
           };
           for (const b of figureButtons(host)) {
             const art = b.querySelector<HTMLElement>('.cab-figure__box')!;

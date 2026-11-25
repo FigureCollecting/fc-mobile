@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, cleanup } from '@testing-library/preact';
+import { render, cleanup, fireEvent } from '@testing-library/preact';
 import { CabinetScene } from '../CabinetScene';
 import { DEFAULT_CASE_PREFS } from '../casePrefs';
 import { FIXTURE_FIGURES } from '../../../dev-fixtures/fixtures';
@@ -103,6 +103,27 @@ describe('CabinetScene: the cast shadow (NAV-SHADE cast), on by default', () => 
     const off = scene();
     expect(castsOf(off)).toHaveLength(0);
     expect(figuresOf(off)).toEqual(on);
+  });
+
+  it('a look projects the shadows\' cost with the rest (the figures\' budget spends them), and publishes it', () => {
+    read.margins = { top: 0.1, bottom: 0.05, left: 0.1, right: 0.1 };
+    read.mask = fullMask(16, 32);
+    const c = scene();
+    const host = c.querySelector<HTMLElement>('.cabinet-scene')!;
+    const at = { pointerId: 1, clientX: 200, clientY: 200, button: 2, pointerType: 'mouse' };
+    fireEvent.pointerDown(host, at);
+    for (let i = 1; i <= 6; i++) fireEvent.pointerMove(host, { ...at, clientX: 200 + 30 * i });
+    fireEvent.pointerUp(host, { ...at, clientX: 380 });
+    const budget = JSON.parse(host.dataset.yawBudget!) as { start: { px: { casts: number } } };
+    expect(budget.start.px.casts).toBeGreaterThan(0);
+    cleanup();
+    // off: none projected
+    history.replaceState(null, '', '/?cast=0');
+    const off = scene().querySelector<HTMLElement>('.cabinet-scene')!;
+    fireEvent.pointerDown(off, at);
+    for (let i = 1; i <= 6; i++) fireEvent.pointerMove(off, { ...at, clientX: 200 + 30 * i });
+    fireEvent.pointerUp(off, { ...at, clientX: 380 });
+    expect((JSON.parse(off.dataset.yawBudget!) as { start: { px: { casts: number } } }).start.px.casts).toBe(0);
   });
 
   it('nothing cast by a figure still being read, or one whose picture has no mask (framed, plate)', () => {

@@ -297,7 +297,12 @@ function Panes({ slot }: { slot: WallSlot }) {
     out.push(<Pane key="r" cls="cab-pane cab-pane--side" a={[x1 - inset, hi, -D]} u={[0, 0, D]} v={[0, -h, 0]} />);
   }
   if (p.materials.back === 'glass') {
-    out.push(<Pane key="b" cls="cab-pane cab-pane--back" a={[x0, hi, -D + p.panels.backMm / 2]} u={[x1 - x0, 0, 0]} v={[0, -h, 0]} />);
+    const zb = -D + p.panels.backMm / 2;
+    out.push(<Pane key="b" cls="cab-pane cab-pane--back" a={[x0, hi, zb]} u={[x1 - x0, 0, 0]} v={[0, -h, 0]} />);
+    // Ross 11-24: the back's edges lie in the frame's posts and under the top and floor, so alone it read as open; a
+    // faint face between the side walls shows the glass. It stands behind every figure, so none is ever seen through it
+    const side = p.panels.sideMm;
+    out.push(<Quad key="bf" grid={FLAT_GRID} cls="cab-pane-fill cab-pane-fill--back" a={[x0 + side, hi, zb]} u={[x1 - x0 - 2 * side, 0, 0]} v={[0, -h, 0]} />);
   }
   if (p.materials.front === 'glassDoor') {
     out.push(<Pane key="d" cls="cab-pane cab-pane--door" a={[x0, hi, -1]} u={[x1 - x0, 0, 0]} v={[0, -h, 0]} />);
@@ -1852,12 +1857,14 @@ const styles = `
   .cabinet-scene .m-glass-top { background: rgba(190, 226, 230, 0.10); }
   .cabinet-scene .m-glass-edge { background: rgba(176, 232, 232, 0.8); }
   .cabinet-scene .cab-pane { background: rgba(190, 236, 236, 0.25); }
+  .cabinet-scene .cab-pane-fill { background: rgba(190, 226, 230, 0.07); }
   /* WALL-COLOUR-1: glass reads on a light wall: in the light theme its edges are a darker teal (the pale ones above vanish on cream) */
   [data-theme='light'] .cabinet-scene .m-glass-plate { background: rgba(40, 120, 130, 0.12); }
   [data-theme='light'] .cabinet-scene .m-glass-rim { background: rgba(40, 120, 130, 0.6); }
   [data-theme='light'] .cabinet-scene .m-glass-top { background: rgba(40, 120, 130, 0.1); }
   [data-theme='light'] .cabinet-scene .m-glass-edge { background: rgba(30, 110, 120, 0.8); }
   [data-theme='light'] .cabinet-scene .cab-pane { background: rgba(40, 120, 130, 0.14); }
+  [data-theme='light'] .cabinet-scene .cab-pane-fill { background: rgba(40, 120, 130, 0.12); }
   .cabinet-scene .cab-shadow {
     background: radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.3) 45%, rgba(0, 0, 0, 0) 72%);
   }

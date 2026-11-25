@@ -2,7 +2,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/preact';
 import { CabinetScene } from '../CabinetScene';
 import { DEFAULT_CASE_PREFS } from '../casePrefs';
-import { IKEA_KLINGSBO } from '../cabinetPresets';
+import { IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from '../cabinetPresets';
+import { wallLayout } from '../packCabinets';
 import { FIXTURE_FIGURES } from '../../../dev-fixtures/fixtures';
 
 /** The wall the case stands: a test may swap in its own cabinet. */
@@ -29,5 +30,59 @@ describe('CabinetScene: glass only where the cabinet has glass (CC13)', () => {
     wall.profiles = null;
     const glass = render(<CabinetScene figures={FIXTURE_FIGURES} onSelect={vi.fn()} prefs={DEFAULT_CASE_PREFS} />).container;
     for (const kind of ['side', 'back', 'door']) expect(glass.querySelectorAll(`.cab-pane--${kind}`).length).toBeGreaterThan(0);
+  });
+});
+
+/** A quad's side, mm: its element's side in px through its matrix's column, over the scene's px per mm. */
+function sideOf(q: HTMLElement, side: 'u' | 'v', pxPerMm: number): number {
+  const m = q.style.transform.replace(/^matrix3d\(|\)$/g, '').split(',').map(Number);
+  const k = side === 'u' ? 0 : 4;
+  return (parseFloat(side === 'u' ? q.style.width : q.style.height) * Math.hypot(m[k], m[k + 1], m[k + 2])) / pxPerMm;
+}
+
+/** The alpha of a CSS colour (rgb() is 1, transparent 0). */
+function alphaOf(colour: string): number {
+  if (!colour || colour === 'transparent') return 0;
+  const m = /rgba?\(([^)]*)\)/.exec(colour);
+  if (!m) return 1;
+  const parts = m[1].split(',').map((s) => parseFloat(s));
+  return parts.length === 4 ? parts[3] : 1;
+}
+
+describe('CabinetScene: a glass back reads as glass (Ross 11-24: KLINGSBO and DETOLF are not open at the back)', () => {
+  it.each([
+    ['KLINGSBO', IKEA_KLINGSBO],
+    ['DETOLF', IKEA_DETOLF],
+  ] as const)('%s draws its back pane as a faint glass face across the back, not only edges hidden in its frame', (_name, profile) => {
+    wall.profiles = [profile];
+    const { container } = render(<CabinetScene figures={FIXTURE_FIGURES} onSelect={vi.fn()} prefs={DEFAULT_CASE_PREFS} />);
+    const host = container.querySelector<HTMLElement>('.cabinet-scene')!;
+    const s = Number(host.dataset.pxPerMm);
+    const backs = Array.from(container.querySelectorAll<HTMLElement>('.q.cab-pane-fill--back'));
+    expect(backs).toHaveLength(1);
+    const [back] = backs;
+    const slot = wallLayout([profile]).cabinets[0];
+    // between the side walls (the KLINGSBO's corner posts), from the case floor to the top's underside
+    expect(sideOf(back, 'u', s)).toBeCloseTo(slot.rightMm - slot.leftMm - 2 * profile.panels.sideMm, 3);
+    expect(sideOf(back, 'v', s)).toBeGreaterThan(profile.outer.heightMm / 2);
+    // visible: a tinted face, never a clear one
+    const colour = getComputedStyle(back).backgroundColor || getComputedStyle(back).background;
+    expect(alphaOf(colour)).toBeGreaterThan(0);
+  });
+
+  it('the open rack draws no back glass; the glass back is behind every figure the cabinet holds', () => {
+    wall.profiles = [OPEN_STEEL_RACK];
+    const rack = render(<CabinetScene figures={FIXTURE_FIGURES} onSelect={vi.fn()} prefs={DEFAULT_CASE_PREFS} />).container;
+    expect(rack.querySelectorAll('.cab-pane-fill')).toHaveLength(0);
+    cleanup();
+    for (const profile of [IKEA_KLINGSBO, IKEA_DETOLF]) {
+      wall.profiles = [profile];
+      const { container } = render(<CabinetScene figures={FIXTURE_FIGURES} onSelect={vi.fn()} prefs={DEFAULT_CASE_PREFS} />);
+      const paneZ = -profile.outer.depthMm + profile.panels.backMm / 2;
+      const figures = Array.from(container.querySelectorAll<HTMLElement>('button.cab-figure'));
+      expect(figures.length).toBeGreaterThan(0);
+      for (const b of figures) expect((JSON.parse(b.dataset.world!) as { z: number }).z).toBeGreaterThan(paneZ);
+      cleanup();
+    }
   });
 });

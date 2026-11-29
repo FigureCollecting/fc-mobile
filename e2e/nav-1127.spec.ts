@@ -306,6 +306,39 @@ test.describe('on the Fold8 cover (touch)', () => {
     await fingers.up(1);
   });
 
+  test('(c2) R1: a hat Look held, then Z, the Look lifted (really turned under Z): a centre double-tap faces front at once, and the Z lift keeps it', async ({ page }) => {
+    test.setTimeout(90_000);
+    await openCase(page, COVER);
+    const e = await centreOf(eye(page));
+    await touchTap(page, e.x, e.y);
+    await expect(eye(page)).toHaveAttribute('aria-pressed', 'true');
+    const c = await centreOf(hat(page));
+    const z = await centreOf(depth(page));
+    const fingers = await touchFingers(page);
+    await fingers.down(1, c.x, c.y);
+    await fingers.to(1, c.x + JOG_FULL_PX, c.y, 6, 16);
+    await hold(page, 700);
+    await fingers.down(2, z.x, z.y);
+    await fingers.to(2, z.x, z.y - 30, 6, 16);
+    await hold(page, 150);
+    await fingers.up(1); // the Look lifted; the depth drive runs on, turned
+    await hold(page, SPRING_MS + 200);
+    const turned = await cameraOf(page);
+    expect(Math.abs(turned.yaw) / DEG, 'precondition: really turned while Z runs').toBeGreaterThan(3);
+    await fingers.down(3, c.x, c.y);
+    await fingers.up(3);
+    await page.waitForTimeout(80);
+    await fingers.down(3, c.x, c.y);
+    await fingers.up(3);
+    await hold(page, 300);
+    const mid = await cameraOf(page);
+    expect([mid.yaw, mid.pitch], 'front while Z is still held').toEqual([0, 0]);
+    await fingers.up(2);
+    await hold(page, 400);
+    const after = await cameraOf(page);
+    expect([after.yaw, after.pitch], 'front after the Z lift').toEqual([0, 0]);
+  });
+
   test('(f) R4: the Reset view chip, zoomed and turned: one tap gives 1x and front-facing', async ({ page }) => {
     await openCase(page, COVER);
     await turn(page, 15, 8);
@@ -347,6 +380,17 @@ test.describe('on the Fold8 cover (touch)', () => {
     await pinchOut(page);
     await page.waitForTimeout(NAV_HINT.afterMs + 800);
     await expect(hint(page), 'nor after a reload').toHaveCount(0);
+  });
+
+  test('(g2) the hint from a turn alone (15 deg, never zoomed): shown after NAV_HINT.afterMs; a 5 deg glance shows none', async ({ page }) => {
+    test.setTimeout(90_000);
+    await openCase(page, COVER);
+    await turn(page, 5, 0);
+    await page.waitForTimeout(NAV_HINT.afterMs + 800);
+    await expect(hint(page), 'a glance is not resettable').toHaveCount(0);
+    await turn(page, 15, 0);
+    expect(await zoomK(page)).toBe(1);
+    await expect(hint(page)).toHaveText('Double-tap the centre to reset', { timeout: NAV_HINT.afterMs + 2500 });
   });
 });
 

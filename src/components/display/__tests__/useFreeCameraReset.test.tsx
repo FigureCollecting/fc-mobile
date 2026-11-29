@@ -155,6 +155,29 @@ describe('N3: resetView: the place kept, facing front', () => {
     expect(p.yaw).not.toBe(0);
   });
 
+  it('R1: a hat Look held, then Z, the Look lifted (the view stays turned while Z runs): the reset faces front at once, under Z, and the Z lift keeps it', () => {
+    const m = mount();
+    turned(m, 0, 0);
+    m.fc().lookStart();
+    m.fc().lookAim(JOG_FULL_PX, 0);
+    m.run(40);
+    expect(m.fc().depthStart(1)).toBe(true);
+    m.fc().lookStop();
+    m.run(SPRING_MS / 16 + 4);
+    const before = m.shown();
+    expect(Math.abs(before.yaw), 'precondition: really turned while Z runs').toBeGreaterThan(3 * DEG);
+    m.fc().resetView();
+    expect([m.shown().yaw, m.shown().pitch]).toEqual([0, 0]);
+    m.run(20);
+    expect([m.shown().yaw, m.shown().pitch], 'front on every frame after').toEqual([0, 0]);
+    expect(m.shown().z).toBeLessThan(before.z);
+    const left = m.fc().depthStop()!;
+    expect([left.yaw, left.pitch]).toEqual([0, 0]);
+    near(m.shown(), left);
+    m.run(20);
+    expect([m.shown().yaw, m.shown().pitch], 'no overwrite at the lift').toEqual([0, 0]);
+  });
+
   it('a hat Move running: it walks on from the reset pose, along the front axis', () => {
     const m = mount();
     turned(m);
@@ -183,8 +206,11 @@ describe('N3: resetView: the place kept, facing front', () => {
     m.run(5);
     expect(m.shown().yaw).toBe(0);
     m.fc().lookAim(JOG_FULL_PX / 2, 0);
-    m.run(3);
+    m.run(1);
+    // the first frame after the re-aim is within one frame's turn of front, not a jump back to the old facing
     expect(m.shown().yaw).toBeGreaterThan(0);
+    expect(m.shown().yaw).toBeLessThan(1 * DEG);
+    m.run(2);
     expect(m.shown().yaw).toBeLessThan(5 * DEG);
   });
 

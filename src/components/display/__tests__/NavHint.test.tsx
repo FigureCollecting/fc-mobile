@@ -102,6 +102,28 @@ describe('NavHint', () => {
     expect(line()).toBeNull();
   });
 
+  it('once an episode: a view left resettable shows the hint once, though fingers go down and lift (the wait restarts) before it is reset', () => {
+    render(<NavHint />);
+    resettable(true);
+    wait(NAV_HINT.afterMs);
+    expect(line()).not.toBeNull();
+    wait(NAV_HINT.showMs);
+    expect(line()).toBeNull();
+    for (let i = 0; i < 2; i++) {
+      press('pointerdown', 7);
+      press('pointerup', 7);
+      wait(NAV_HINT.afterMs + NAV_HINT.showMs + 100);
+      expect(line(), `back to back after touch ${i + 1}`).toBeNull();
+    }
+    expect(localStorage.getItem(currentHintKey())).toBe('1');
+    // reset ends the episode: the next one may show
+    resettable(false);
+    resettable(true);
+    wait(NAV_HINT.afterMs);
+    expect(line()).not.toBeNull();
+    expect(localStorage.getItem(currentHintKey())).toBe('2');
+  });
+
   it(`at most ${NAV_HINT.times} times, and the count survives a reload (remount, storage kept)`, () => {
     const { unmount } = render(<NavHint />);
     const shown: boolean[] = [];

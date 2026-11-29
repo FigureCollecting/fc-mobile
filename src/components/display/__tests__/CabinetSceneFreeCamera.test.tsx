@@ -1659,6 +1659,26 @@ describe('the reset (NAV-1127 N3): the offered jog\'s reset and the Reset view c
     expect(pose()).toEqual(turned);
   });
 
+  it('N1 hint threshold at the scene: an unzoomed turn of 11 deg is resettable, one of 9 deg is not', () => {
+    const resettable = () => useNavHint.getState().resettable;
+    scene();
+    const turnTo = (deg: number) => {
+      act(() => jog().reset!());
+      tick(50);
+      drag({ x: 300, y: 200 }, { x: 300 - Math.tan(deg * DEG) * cam().focalPx, y: 200 }, { button: 2, steps: 4 });
+      tick(500);
+      return Math.abs(pose().yaw) / DEG;
+    };
+    const nine = turnTo(9);
+    expect(nine).toBeGreaterThan(8);
+    expect(nine).toBeLessThan(10);
+    expect(resettable(), `${nine} deg off front`).toBe(false);
+    const eleven = turnTo(11);
+    expect(eleven).toBeGreaterThan(10);
+    expect(eleven).toBeLessThan(12);
+    expect(resettable(), `${eleven} deg off front`).toBe(true);
+  });
+
   it('N1 hint: the scene says when the view is resettable: zoomed, or turned past 10 deg; not after the reset; not once gone', () => {
     const resettable = () => useNavHint.getState().resettable;
     const { unmount } = scene();

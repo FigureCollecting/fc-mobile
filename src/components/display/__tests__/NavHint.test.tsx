@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, cleanup, render } from '@testing-library/preact';
-import { NavHint, HINT_TEXT } from '../NavHint';
+import { NavHint, HINT_TEXT, currentHintKey } from '../NavHint';
 import { NAV_HINT } from '../navTuning';
 import { hintKey, setResettable, useNavHint } from '../../../stores/navHint';
 
@@ -112,7 +112,8 @@ describe('NavHint', () => {
     shown.push(episode());
     shown.push(episode());
     expect(shown).toEqual([...Array.from({ length: NAV_HINT.times }, () => true), false]);
-    expect(localStorage.getItem(hintKey())).toBe(String(NAV_HINT.times));
+    expect(localStorage.getItem(currentHintKey())).toBe(String(NAV_HINT.times));
+    expect(currentHintKey()).toBe(hintKey(undefined, false));
   });
 
   it('unmounted (the controls hidden: a card over the case) mid-wait or mid-show: nothing left behind', () => {

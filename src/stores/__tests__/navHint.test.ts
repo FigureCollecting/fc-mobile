@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { countHint, hintCount, hintKey, setResettable, useNavHint } from '../navHint';
+import { currentHintKey } from '../../components/display/NavHint';
 import { localSession, type LocalSession } from '../../local/session';
 import { setFixtureMode } from '../../dev-fixtures/fixtures';
 
@@ -16,15 +17,21 @@ afterEach(() => {
 
 describe('the hint\'s key', () => {
   it('the account subject when signed in; fixture mode and signed out each their own', () => {
+    expect(hintKey('sub-123', true)).toBe('fc-nav-reset-hint:sub-123');
+    expect(hintKey(undefined, true)).toBe('fc-nav-reset-hint:fixture');
+    expect(hintKey(undefined, false)).toBe('fc-nav-reset-hint:signed-out');
+  });
+
+  it('NavHint reads them from the session and fixture mode now', () => {
     localSession.value = session('sub-123');
-    expect(hintKey()).toBe('fc-nav-reset-hint:sub-123');
+    expect(currentHintKey()).toBe('fc-nav-reset-hint:sub-123');
     localSession.value = session(undefined);
     setFixtureMode(true);
-    expect(hintKey()).toBe('fc-nav-reset-hint:fixture');
+    expect(currentHintKey()).toBe('fc-nav-reset-hint:fixture');
     setFixtureMode(false);
-    expect(hintKey()).toBe('fc-nav-reset-hint:signed-out');
+    expect(currentHintKey()).toBe('fc-nav-reset-hint:signed-out');
     localSession.value = undefined;
-    expect(hintKey()).toBe('fc-nav-reset-hint:signed-out');
+    expect(currentHintKey()).toBe('fc-nav-reset-hint:signed-out');
   });
 });
 

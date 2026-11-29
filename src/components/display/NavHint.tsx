@@ -9,6 +9,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Style } from '../../styles/Style';
 import { countHint, hintCount, hintKey, useNavHint } from '../../stores/navHint';
+import { localSession } from '../../local/session';
+import { isFixtureMode } from '../../dev-fixtures/fixtures';
+
+/** The hint's count key for whoever uses this device now (R6 a): the account subject, else fixture mode or signed out. */
+export const currentHintKey = (): string => hintKey(localSession.value?.sub(), isFixtureMode());
 import { NAV_GLYPH, NAV_HINT } from './navTuning';
 
 export const HINT_TEXT = 'Double-tap the centre to reset';
@@ -49,7 +54,7 @@ export function NavHint() {
   // the wait: resettable and no finger down for NAV_HINT.afterMs, while showings are left
   useEffect(() => {
     if (!resettable || down > 0 || spent.current) return;
-    const key = hintKey();
+    const key = currentHintKey();
     if (hintCount(key) >= NAV_HINT.times) return;
     const timer = setTimeout(() => {
       spent.current = true;

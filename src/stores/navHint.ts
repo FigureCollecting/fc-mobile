@@ -1,12 +1,13 @@
 import { create } from 'zustand';
-import { localSession } from '../local/session';
-import { isFixtureMode } from '../dev-fixtures/fixtures';
 
 /**
  * NAV-1127 N1 hint (Ross 11-27 "a+b"; R6 a): the one-line "Double-tap the centre to reset" (NavHint) shows after the view
  * has stood zoomed or off-front a while, at most NAV_HINT.times times. Counted per device in localStorage, keyed by the
  * account subject (fixture mode and signed out each have a key of their own). Per-account sync needs a contract key and
  * is a later unit. `resettable`: the scene says whether the view is zoomed or off-front now (CabinetScene).
+ *
+ * (No session import here: the scene imports this store, and loading @preact/signals into the scene's module graph
+ * changes how its tests render. NavHint reads the session and hands the subject in.)
  */
 interface NavHintState {
   resettable: boolean;
@@ -22,9 +23,8 @@ export function setResettable(on: boolean): void {
 const PREFIX = 'fc-nav-reset-hint:';
 
 /** The count's storage key: the account subject's, else fixture mode's or signed out's. */
-export function hintKey(): string {
-  const sub = localSession.value?.sub();
-  return PREFIX + (sub ?? (isFixtureMode() ? 'fixture' : 'signed-out'));
+export function hintKey(sub: string | undefined, fixture: boolean): string {
+  return PREFIX + (sub ?? (fixture ? 'fixture' : 'signed-out'));
 }
 
 /** How many times the hint has shown under `key` (0 when unread, junk or storage is unavailable). */

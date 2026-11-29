@@ -1162,7 +1162,7 @@ for (const panel of FOLD8) {
     });
 
     // NAV-JOG: the jog moves the eye as a drag does, through the same rules: level, along the wall, up, a diagonal down and
-    // left, and held into each end of the wall (it stops there: jogOk); turned, toward the fronts each way (the px per mm
+    // left, and held into each end of the wall (it stops there: jogOk); turned, it faces front first (NAV-1127 N4; the px per mm
     // held where the turn left yaw 0). Every pose re-culled: <= 3 viewports, never sharper than the opening
     test(`budget ${panel.name}, ${wall.name}: the jog, level and turned, stays <= 3 viewports, never sharper than the opening`, async ({ page }, testInfo) => {
       test.setTimeout(240_000);
@@ -1241,9 +1241,10 @@ for (const panel of FOLD8) {
         await holdAndSweep(page, { x: x0, y }, [{ x: x1, y }]);
         await settle(page, 500);
         from = await cameraOf(page);
-        // turned right, the jog left walks the eye toward the fronts (and mirrored)
+        expect(from.yaw, `turned ${dir}`).not.toBe(0);
+        // NAV-1127 N4 (Ross 11-27): the jog faces front first, then walks along the wall (it no longer goes toward the fronts)
         await jogBy(page, dir === 'right' ? -JOG_FULL_PX : JOG_FULL_PX, 0, { holdMs: 1200 });
-        await record(`turned ${dir}, jog toward the fronts`, from);
+        await record(`turned ${dir}, jog faced front and walked along the wall`, from);
       }
       await takeBlank();
       const summary = { panel: panel.name, wall: wall.name, openingS, open: { x: open.x, z: open.z }, ends, rows, blank };
@@ -1269,8 +1270,9 @@ for (const panel of FOLD8) {
       expect(left.x, 'stopped at the left end, not past it').toBeGreaterThanOrEqual(ends.left);
       expect(left.x).toBeLessThan(ends.left + left.stepMm);
       for (const row of rows.filter((r) => r.what.startsWith('turned'))) {
-        expect(row.yaw, `${row.what}: turned`).not.toBe(0);
-        expect(row.dz, `${row.what}: toward the fronts`).toBeLessThan(0);
+        expect(row.yaw, `${row.what}: front-facing`).toBe(0);
+        expect(Math.abs(row.dz), `${row.what}: along the front axis`).toBeLessThanOrEqual(1);
+        expect(Math.abs(row.dx), `${row.what}: it walked`).toBeGreaterThan(100);
       }
     });
   }

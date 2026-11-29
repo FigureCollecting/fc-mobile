@@ -124,8 +124,9 @@ test.describe('on the Fold8 cover with a (faked) motion sensor', () => {
     }
     for (const y of yaws) expect(y - c0.yaw).toBeCloseTo(want, 4);
     expect(Math.max(...yaws) - Math.min(...yaws)).toBeLessThan(1e-5);
-    // the needle follows it (through the CSSOM)
-    expect(Number(await orb(page).evaluate((n) => n.style.getPropertyValue('--orb-turn')))).toBeGreaterThan(0);
+    // NAV-1127 N6: the orb is Ross's "Phone tilt": no needle, nothing in it follows the offset
+    expect(await orb(page).evaluate((n) => n.style.getPropertyValue('--orb-turn'))).toBe('');
+    await expect(orb(page).locator('.nav-orb__phone')).toHaveCount(1);
 
     // OFF: the view stays exactly where it was drawn, then and after
     const before = await cameraOf(page);

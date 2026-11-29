@@ -429,9 +429,9 @@ for (const panel of FOLD8) {
 
 // --- 15: Reset ----------------------------------------------------------------------------------------------------------
 
-// NAV-SCOPE (plan section 9, Ross 11-17: "reset view would only be used for pinch zoom"): the chip shows only while zoomed
-// and clears only the zoom; the eye stays where the walk and the look left it
-test('Reset: none after a 2,000 mm walk, none after a 15 deg look; there once pinched, and its tap clears only the zoom', async ({ page }) => {
+// NAV-SCOPE (plan section 9, Ross 11-17: "reset view would only be used for pinch zoom"): the chip shows only while zoomed.
+// NAV-1127 N3 (Ross 11-27, R4 a): its tap is the reset: the zoom AND the facing; the eye stays where the walk left it
+test('Reset: none after a 2,000 mm walk, none after a 15 deg look; there once pinched, and its tap clears the zoom and faces front where the eye stands', async ({ page }) => {
   await openFree(page, COVER);
   const start = await cameraOf(page);
   const f = await frameBox(page);
@@ -454,12 +454,14 @@ test('Reset: none after a 2,000 mm walk, none after a 15 deg look; there once pi
   await touchPinch(page, { x: m.x - 20, y: m.y }, { x: m.x + 20, y: m.y }, { x: m.x - 60, y: m.y }, { x: m.x + 60, y: m.y });
   await settle(page, 400);
   await expect(reset).toBeVisible();
-  const looked = await page.locator('.cabinet-scene').getAttribute('data-camera');
+  const looked = await cameraOf(page);
   await reset.tap();
   await settle(page);
   await expect(reset).toHaveCount(0);
   expect((JSON.parse((await page.locator('.cabinet-scene').getAttribute('data-zoom'))!) as { k: number }).k).toBe(1);
-  await expect(page.locator('.cabinet-scene'), 'the eye stays where it was').toHaveAttribute('data-camera', looked!);
+  const after = await cameraOf(page);
+  expect([after.x, after.y, after.z], 'the eye stays where it was').toEqual([looked.x, looked.y, looked.z]);
+  expect([after.yaw, after.pitch], 'facing front').toEqual([0, 0]);
 });
 
 // --- 16: no pull-to-refresh ---------------------------------------------------------------------------------------------

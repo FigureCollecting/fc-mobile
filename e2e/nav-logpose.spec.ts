@@ -173,7 +173,8 @@ test.describe('on the Fold8 cover with a (faked) motion sensor', () => {
     await expect(orb(page)).toHaveAttribute('aria-checked', 'true');
   });
 
-  test('NAV-LOGPOSE (g, the hat): a jog begun over the offset folds it: no jump at its start or after its lift', async ({ page }) => {
+  // NAV-1127 N4 (Ross 11-27): a Move faces front first, so the folded offset now eases away to front (never a snap)
+  test('NAV-LOGPOSE (g, the hat): a jog begun over the offset folds it and eases to front: no jump at its start or after its lift', async ({ page }) => {
     test.setTimeout(60_000);
     await fakeDevice(page);
     await openCase(page, COVER);
@@ -185,17 +186,35 @@ test.describe('on the Fold8 cover with a (faked) motion sensor', () => {
     const tilted = await cameraOf(page);
     expect(tilted.yaw - c0.yaw).toBeCloseTo((6 - TILT.deadDeg) * TILT.gain * DEG, 4);
     const h = await centreOf(hat(page));
+    // every frame's yaw from before the press until well after the ease
+    const frames = page.evaluate(
+      () =>
+        new Promise<number[]>((resolve) => {
+          const out: number[] = [];
+          const t0 = performance.now();
+          const host = document.querySelector<HTMLElement>('.cabinet-scene')!;
+          const frame = (now: number) => {
+            out.push((JSON.parse(host.dataset.camera!) as { yaw: number }).yaw);
+            if (now - t0 < 700) requestAnimationFrame(frame);
+            else resolve(out);
+          };
+          requestAnimationFrame(frame);
+        }),
+    );
     const f = await touchDown(page, h.x, h.y);
     await f.to(h.x + 30, h.y, 6, 16);
     await page.waitForTimeout(300);
-    // the jog moves the eye sideways; it turns nothing: the view keeps the yaw the tilt gave it
-    expect((await cameraOf(page)).yaw).toBeCloseTo(tilted.yaw, 6);
+    const yaws = await frames;
+    // no jump: the first frames show the tilted view, then it only ever eases toward front, and rests there
+    expect(yaws[0]).toBeCloseTo(tilted.yaw, 6);
+    for (let i = 1; i < yaws.length; i++) expect(Math.abs(yaws[i])).toBeLessThanOrEqual(Math.abs(yaws[i - 1]) + 1e-9);
+    expect((await cameraOf(page)).yaw).toBe(0);
     await f.end();
     await settle(page, 600);
-    expect((await cameraOf(page)).yaw).toBeCloseTo(tilted.yaw, 6);
+    expect((await cameraOf(page)).yaw).toBe(0);
     // the phone still at 6 deg: the new neutral, the view does not turn again
     await page.waitForTimeout(400);
-    expect((await cameraOf(page)).yaw).toBeCloseTo(tilted.yaw, 6);
+    expect((await cameraOf(page)).yaw).toBe(0);
   });
 
   test('NAV-LOGPOSE: a Z pull begun anywhere in the rail\'s top, even with a broad thumb, goes to the rail, never to the orb', async ({ page }) => {

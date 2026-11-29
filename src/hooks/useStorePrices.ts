@@ -65,7 +65,8 @@ export async function gatherStorePrices(ask: CompareAsk, headId: string, gtins: 
   }
   let redacted = own!.value.redacted.length > 0 || view.redacted.length > 0;
   let skipped = view.skipped;
-  const seen = new Set([headId, ...view.heads.map((h) => h.id)]);
+  // the figure's own editions too: edition_of is not a redirect, so a barcode of an edition answers the edition as a head
+  const seen = new Set([headId, ...view.heads.flatMap((h) => [h.id, ...h.editions.map((e) => e.id)])]);
   const sameBarcode: HeadView[] = [];
   let checked = 0;
   let failed = false;

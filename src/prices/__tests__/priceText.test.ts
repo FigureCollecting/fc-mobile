@@ -1,7 +1,7 @@
 // PRC-1: the words and numbers the Stores section shows. A price is formatted from its string amount, never through
 // Number(), so a long amount keeps every digit; an amount or a currency Intl cannot take is shown as it was sent.
 import { describe, expect, it } from 'vitest';
-import { availabilityText, conditionText, formatDay, formatMoney, moneyLabel, offerTypeText, shippingText, storeName, taxText } from '../priceText';
+import { availabilityText, conditionText, formatDay, formatMoney, moneyLabel, offerTypeText, orderabilityText, shippingText, storeName, taxText } from '../priceText';
 
 describe('formatMoney', () => {
   it('formats the native currency from the string amount', () => {
@@ -17,7 +17,16 @@ describe('formatMoney', () => {
     expect(formatMoney({ amount: '9.999', currency: 'USD' }, 'en-US')).toBe('$9.999');
   });
 
+  it('more fraction digits than Intl takes (100) are kept as sent, never rounded', () => {
+    const a = `1.${'0'.repeat(100)}9`;
+    expect(formatMoney({ amount: a, currency: 'USD' }, 'en-US')).toBe(`$${a}`);
+    expect(formatMoney({ amount: `1234.${'9'.repeat(101)}`, currency: 'JPY' }, 'en-US')).toBe(`¥1,234.${'9'.repeat(101)}`);
+    expect(formatMoney({ amount: `5.${'0'.repeat(100)}1`, currency: 'JPY' }, 'en-US')).toBe(`¥5.${'0'.repeat(100)}1`);
+    expect(moneyLabel({ amount: a, currency: 'USD' }, 'en-US')).toBe(`${a} US dollars`);
+  });
+
   it('an amount or a currency it cannot format is shown as sent', () => {
+    expect(formatMoney({ amount: '-5', currency: 'JPY' }, 'en-US')).toBe('-5 JPY');
     expect(formatMoney({ amount: 'abc', currency: 'JPY' }, 'en-US')).toBe('abc JPY');
     expect(formatMoney({ amount: '100', currency: 'NOT-A-CODE' }, 'en-US')).toBe('100 NOT-A-CODE');
   });
@@ -73,5 +82,17 @@ describe('labels', () => {
     expect(shippingText('excluded')).toBe('Shipping extra');
     expect(shippingText(undefined)).toBe('Shipping not stated');
     expect(shippingText('free_over_x')).toBe('Shipping: free over x');
+  });
+
+  it('the spine\'s orderability verdict in words: nothing for orderable, a "can\'t order" line otherwise', () => {
+    expect(orderabilityText('ORDERABLE', 'preorder')).toBeUndefined();
+    expect(orderabilityText('NOT_ORDERABLE', 'order_window_ended')).toBe("Can't order now: order window ended");
+    expect(orderabilityText('NOT_ORDERABLE', 'sold_out')).toBe("Can't order now: sold out");
+    expect(orderabilityText('NOT_ORDERABLE', 'order_closed')).toBe("Can't order now: orders closed");
+    expect(orderabilityText('NOT_ORDERABLE', 'not_yet_open')).toBe("Can't order yet: not open");
+    expect(orderabilityText('NOT_ORDERABLE', 'some_new_reason')).toBe("Can't order now: some new reason");
+    expect(orderabilityText('NOT_ORDERABLE', '')).toBe("Can't order now");
+    expect(orderabilityText('UNKNOWN', 'no_signal')).toBe("Can't confirm it can be ordered");
+    expect(orderabilityText('SOMETHING_NEW', 'x')).toBe("Can't confirm it can be ordered");
   });
 });

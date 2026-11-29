@@ -2,16 +2,17 @@ import { createPortal } from 'preact/compat';
 import type { Figure } from '@figurecollecting/fc-shared';
 import { Style } from '../../styles/Style';
 import { useBackToClose } from '../../hooks/useBackToClose';
-import { StorePricesError, useStorePrices, type StorePrices, type StorePricesFailure } from '../../hooks/useStorePrices';
+import { BARCODES_MAX, StorePricesError, useStorePrices, type StorePrices, type StorePricesFailure } from '../../hooks/useStorePrices';
 import type { LocalFigure } from '../../local/figures';
-import type { GroupView, HeadView, OfferView, StoreView } from '../../prices/compareView';
-import { availabilityText, conditionText, formatDay, formatMoney, moneyLabel, offerTypeText, shippingText, storeName, taxText } from '../../prices/priceText';
+import type { GroupView, HeadView, Money, OfferView, StoreView } from '../../prices/compareView';
+import { availabilityText, conditionText, formatDay, formatMoney, moneyLabel, offerTypeText, orderabilityText, shippingText, storeName, taxText } from '../../prices/priceText';
 
 /**
  * PRC-1 (STORES-TAB v1): the figure card's Stores section. One block per store, in the order the spine sends them, with
  * every offer: its native price (no conversion yet: PRC-2), tax and shipping as labels, a deposit as "deposit X, full price
- * unknown" when the full price is not known, condition and offer type, availability, and how old the price is; a stale
- * price says so, and the store shows its last known orderable price with that price's own date. MFC is the maker's list
+ * unknown" when the full price is not known, condition (the spine's effective one) and offer type, availability, the
+ * spine's verdict when it is not orderable, "may be another edition" when the spine flags it, and the day it was last
+ * seen; a stale offer says so, and the store shows its last known orderable price with that price's own date. MFC is the maker's list
  * price, not a store. Editions stand as their own blocks; heads the figure's barcode names that are not yet linked to it
  * stand in a collapsed "Same barcode, not yet linked" group. Nothing here picks across stores, editions or heads.
  *
@@ -93,6 +94,7 @@ function Failure({ reason, retry }: { reason: StorePricesFailure; retry: () => v
 function Prices({ data }: { data: StorePrices }) {
   const ownStores = data.own.flatMap((h) => h.stores);
   const editions = data.own.flatMap((h) => h.editions);
+  const notAsked = Math.max(0, data.barcodes.total - BARCODES_MAX);
   return (
     <>
       <div class="stores-sheet__group" role="group" aria-label="This figure">
@@ -103,6 +105,7 @@ function Prices({ data }: { data: StorePrices }) {
       ))}
       {data.skipped > 0 && <p class="stores-sheet__note">Some store entries could not be read.</p>}
       {data.barcodes.failed && <p class="stores-sheet__note">Couldn't check this figure's barcode for listings not yet linked.</p>}
+      {notAsked > 0 && <p class="stores-sheet__note">{`+${notAsked} more barcode${notAsked === 1 ? '' : 's'} not checked for listings not yet linked.`}</p>}
       {data.sameBarcode.length > 0 && <SameBarcode heads={data.sameBarcode} redacted={data.redacted} />}
     </>
   );
@@ -178,21 +181,21 @@ function StoreBlock({ store, redacted }: { store: StoreView; redacted: boolean }
   );
 }
 
+/** The price as drawn (hidden from screen readers) beside the words they read: a span takes no aria-label. */
+function Spoken({ class: cls, money, before = '', after = '', old }: { class: string; money: Money; before?: string; after?: string; old: boolean }) {
+  return (
+    <span class={cls}>
+      <span aria-hidden="true">{`${before}${formatMoney(money)}${after}`}</span>
+      <span class="sr-only">{`${before}${moneyLabel(money)}${after}${old ? ', an old price' : ''}`}</span>
+    </span>
+  );
+}
+
 function MainPrice({ offer, stale }: { offer: OfferView; stale: boolean }) {
-  if (offer.price !== undefined) {
-    return (
-      <span class="stores-sheet__price" aria-label={`${moneyLabel(offer.price)}${stale ? ', an old price' : ''}`}>
-        {formatMoney(offer.price)}
-      </span>
-    );
-  }
+  if (offer.price !== undefined) return <Spoken class="stores-sheet__price" money={offer.price} old={stale} />;
   if (offer.deposit !== undefined) {
     const tail = offer.deposit.fullKnown ? '' : ', full price unknown';
-    return (
-      <span class="stores-sheet__price stores-sheet__price--deposit" aria-label={`Deposit ${moneyLabel(offer.deposit)}${tail}`}>
-        {`Deposit ${formatMoney(offer.deposit)}${tail}`}
-      </span>
-    );
+    return <Spoken class="stores-sheet__price stores-sheet__price--deposit" money={offer.deposit} before="Deposit " after={tail} old={stale} />;
   }
   if (offer.reference !== undefined) return <span class="stores-sheet__price stores-sheet__price--list">{`${referenceWord(offer.reference.kind)} ${formatMoney(offer.reference)}`}</span>;
   return <span class="stores-sheet__note">No price listed</span>;
@@ -202,18 +205,26 @@ const referenceWord = (kind: string | undefined) => (kind === 'reference' ? 'Ref
 
 function OfferRow({ offer, redacted, mfc }: { offer: OfferView; redacted: boolean; mfc: boolean }) {
   const stale = offer.verdict?.freshness === 'stale';
-  const day = formatDay(offer.price?.asOf);
-  const labels = mfc
-    ? []
-    : [
-        conditionText(offer.condition),
-        offerTypeText(offer.offerType),
-        offer.price === undefined ? undefined : taxText(offer.price.taxInclusion),
-        offer.price === undefined ? undefined : shippingText(offer.price.shippingInclusion),
-        offer.availability === undefined ? undefined : availabilityText(offer.availability.state),
-      ].filter((l): l is string => l !== undefined);
+  // price_claim.as_of is the time of each observation: the day the price (or, with none, the deposit) was last seen
+  const day = formatDay(offer.price?.asOf ?? offer.deposit?.asOf);
+  const notOrderable = offer.verdict?.verdict === 'NOT_ORDERABLE';
+  // the stale line already says an old offer is unconfirmed; MFC is not a store
+  const verdict = mfc || offer.verdict === undefined || (stale && !notOrderable) ? undefined : orderabilityText(offer.verdict.verdict, offer.verdict.qualifier);
+  const labels = [
+    offer.editionAmbiguous ? 'May be another edition' : undefined,
+    ...(mfc
+      ? []
+      : [
+          conditionText(offer.condition),
+          offerTypeText(offer.offerType),
+          offer.price === undefined ? undefined : taxText(offer.price.taxInclusion),
+          offer.price === undefined ? undefined : shippingText(offer.price.shippingInclusion),
+          // a store's "preorder" is not drawn beside the spine's "can't order now"
+          offer.availability === undefined || notOrderable ? undefined : availabilityText(offer.availability.state),
+        ]),
+  ].filter((l): l is string => l !== undefined);
   return (
-    <li class="stores-sheet__offer" data-stale={String(stale)}>
+    <li class="stores-sheet__offer" data-stale={String(stale)} data-verdict={offer.verdict?.verdict} data-edition-ambiguous={offer.editionAmbiguous ? 'true' : undefined}>
       <div class="stores-sheet__amounts">
         <MainPrice offer={offer} stale={stale} />
         {offer.price !== undefined && offer.deposit !== undefined && <span class="stores-sheet__aside">{`Deposit ${formatMoney(offer.deposit)}`}</span>}
@@ -228,7 +239,8 @@ function OfferRow({ offer, redacted, mfc }: { offer: OfferView; redacted: boolea
           ))}
         </p>
       )}
-      {day !== undefined && <p class={stale ? 'stores-sheet__when stores-sheet__when--stale' : 'stores-sheet__when'}>{stale ? `Not seen recently: may have changed since ${day}` : `Price since ${day}`}</p>}
+      {verdict !== undefined && <p class="stores-sheet__verdict">{verdict}</p>}
+      {stale ? <p class="stores-sheet__when stores-sheet__when--stale">{day === undefined ? 'Not seen recently: may have changed' : `Not seen recently: may have changed since ${day}`}</p> : day !== undefined && <p class="stores-sheet__when">{`Seen ${day}`}</p>}
       {!mfc && redacted && <p class="stores-sheet__when">Stock count: not available to you</p>}
       {!mfc && !redacted && offer.stock !== undefined && <p class="stores-sheet__when">{`${offer.stock} in stock`}</p>}
     </li>
@@ -368,8 +380,16 @@ const CSS = `
     font-size: var(--font-sm);
   }
 
-  .stores-sheet__offer[data-stale='true'] .stores-sheet__price {
+  .stores-sheet__offer[data-stale='true'] .stores-sheet__price,
+  .stores-sheet__offer[data-verdict='NOT_ORDERABLE'] .stores-sheet__price {
     color: var(--text-secondary);
+  }
+
+  .stores-sheet__verdict {
+    margin: var(--space-1) 0 0;
+    font-size: var(--font-xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--accent-warning);
   }
 
   .stores-sheet__aside,

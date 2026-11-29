@@ -12,8 +12,11 @@ import { useOnlineStatus } from '../useOnlineStatus';
 import { localRig, queryWrapper } from '../../local/__tests__/localHarness';
 import { localSession } from '../../local/session';
 import { setFixtureMode } from '../../dev-fixtures/fixtures';
-import { FX_GTIN, FX_HEAD, FX_LOSER, FX_OTHER_HEAD, STORE_FIXTURES, head, result, store } from '../../dev-fixtures/storeFixtures';
+import { FX_EDITION, FX_GTIN, FX_HEAD, FX_LOSER, FX_OTHER_HEAD, STORE_FIXTURES, head, result, store } from '../../dev-fixtures/storeFixtures';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { ComponentChildren } from 'preact';
+import { appQueryClient } from '../../queryClient';
 
 const answer = (json: string, redacted: string[] = []) => ({ json, redacted });
 const askFrom = (byHead: string, byGtin: Record<string, string> = {}): CompareAsk & ReturnType<typeof vi.fn> =>
@@ -57,6 +60,15 @@ describe('gatherStorePrices', () => {
     const got = await gatherStorePrices(askFrom(byHead, byGtin), FX_LOSER, [FX_GTIN]);
     expect(got.own.map((h) => h.id)).toEqual([FX_HEAD]);
     expect(got.sameBarcode).toEqual([]);
+  });
+
+  it('a barcode that names one of this figure\'s own editions (edition_of is not a redirect) does not draw it again as "not yet linked"', async () => {
+    const edition = { productId: FX_EDITION, editionLabel: 'Limited', productIds: [FX_EDITION], editionAmbiguous: false, perStore: [store('hlj', 'JPY', [])] };
+    const byHead = JSON.stringify(result([head(FX_HEAD, [store('amiami', 'JPY', [])], [edition])]));
+    const byGtin = { [FX_GTIN]: JSON.stringify(result([head(FX_EDITION, [store('hlj', 'JPY', [])]), otherHead(FX_OTHER_HEAD)], { gtin14: FX_GTIN })) };
+    const got = await gatherStorePrices(askFrom(byHead, byGtin), FX_HEAD, [FX_GTIN]);
+    expect(got.own[0]!.editions.map((e) => e.id)).toEqual([FX_EDITION]);
+    expect(got.sameBarcode.map((h) => h.id)).toEqual([FX_OTHER_HEAD]);
   });
 
   it('at most four barcodes, each asked once, and a head two barcodes name is shown once', async () => {
@@ -184,8 +196,12 @@ describe('useStorePrices', () => {
     const dbsBefore = (await indexedDB.databases()).map((d) => d.name).sort();
     const local = { ...localStorage };
     const session = { ...sessionStorage };
-    const { result: h } = renderHook(() => useStorePrices(FX_HEAD, []), { wrapper: queryWrapper() });
+    // the app's own QueryClient, so a persister added to it later turns this red
+    const wrapper = ({ children }: { children: ComponentChildren }) => <QueryClientProvider client={appQueryClient}>{children}</QueryClientProvider>;
+    const { result: h } = renderHook(() => useStorePrices(FX_HEAD, []), { wrapper });
     await waitFor(() => expect(h.current.data).toBeDefined());
+    expect(appQueryClient.getQueryCache().findAll({ queryKey: ['online', 'stores', FX_HEAD] })).toHaveLength(1);
+    await new Promise((ok) => setTimeout(ok, 50));
     expect((await indexedDB.databases()).map((d) => d.name).sort()).toEqual(dbsBefore);
     expect({ ...localStorage }).toEqual(local);
     expect({ ...sessionStorage }).toEqual(session);
@@ -196,6 +212,7 @@ describe('useStorePrices', () => {
       expect(dump, name).not.toContain('stockOnHand');
       expect(dump, name).not.toContain('12800');
     }
+    appQueryClient.clear();
   });
 });
 

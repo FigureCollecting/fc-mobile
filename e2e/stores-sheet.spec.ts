@@ -54,6 +54,8 @@ async function checkSheet(page: Page) {
   const own = sheet.getByRole('group', { name: 'This figure' });
   await expect(own.getByRole('region')).toHaveText([/^AmiAmi/, /^HobbySearch/, /^Solaris Japan/, /^HLJ/, /^MyFigureCollection/]);
   await expect(own.getByRole('region', { name: 'AmiAmi' })).toContainText('Deposit ¥3,000, full price unknown');
+  await expect(own.getByRole('region', { name: 'AmiAmi' })).toContainText("Can't order now: order window ended");
+  await expect(own.getByRole('region', { name: 'AmiAmi' })).toContainText('May be another edition');
   await expect(own.getByRole('region', { name: 'HLJ' })).toContainText('Not seen recently');
   await expect(own.getByRole('region', { name: 'MyFigureCollection list price' })).toContainText('List price ¥14,300');
   await expect(sheet.getByRole('group', { name: 'Edition: Limited edition' })).toContainText('¥18,000');
@@ -62,6 +64,8 @@ async function checkSheet(page: Page) {
   await expect(sheet.getByText('Suruga-ya')).toBeHidden();
   const axe = await new AxeBuilder({ page }).include('.stores-sheet').analyze();
   expect(axe.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+  // an aria-label where it is prohibited is only "incomplete" to axe, and screen readers may skip it
+  expect(axe.incomplete.filter((v) => v.id === 'aria-prohibited-attr').map((v) => v.nodes.map((n) => n.html))).toEqual([]);
   return { sheet, same };
 }
 

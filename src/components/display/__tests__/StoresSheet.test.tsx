@@ -14,6 +14,7 @@ import { localSession } from '../../../local/session';
 import { useOnlineStatus } from '../../../hooks/useOnlineStatus';
 import { FX_EDITION, FX_GTIN, FX_HEAD, FX_OTHER_HEAD, STORE_FIXTURES, head, offer, result, store, type StoreFixture } from '../../../dev-fixtures/storeFixtures';
 import { renderHook } from '@testing-library/preact';
+import axe from 'axe-core';
 
 /** A figure with a local item under `headId`, or (null) one with none. */
 const figure = (gtins: string[] = [], headId: string | null = FX_HEAD): Figure =>
@@ -74,14 +75,25 @@ describe('StoresSheet', () => {
     expect(solaris[0]).toHaveTextContent('New');
     expect(solaris[0]).toHaveTextContent('Regular');
     expect(solaris[0]).toHaveTextContent('In stock');
-    expect(solaris[0]).toHaveTextContent('Price since Nov 20, 2026');
+    expect(solaris[0]).toHaveTextContent('Seen Nov 20, 2026');
+    expect(solaris[0]).not.toHaveTextContent('Price since');
     expect(solaris[1]).toHaveTextContent('$189.50');
     expect(solaris[1]).toHaveTextContent('Used');
   });
 
-  it('a price is spoken with its currency', async () => {
+  it('a price is spoken with its currency: screen-reader text beside the drawn price, which is hidden from it', async () => {
     await openWith(STORE_FIXTURES.threeStores);
-    expect(within(block('HobbySearch')).getByLabelText('11,520 Japanese yen')).toHaveTextContent('¥11,520');
+    const spoken = within(block('HobbySearch')).getByText('11,520 Japanese yen');
+    expect(spoken).toHaveClass('sr-only');
+    expect(spoken.parentElement).toHaveTextContent('¥11,520');
+    expect(within(block('HobbySearch')).getByText('¥11,520')).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('axe finds nothing on the sheet, and no aria-label sits where it is prohibited (axe "incomplete" too)', async () => {
+    await openWith(STORE_FIXTURES.showcase);
+    const res = await axe.run(document.querySelector('.stores-sheet')!, { resultTypes: ['violations', 'incomplete'] });
+    expect(res.violations.map((v) => v.id)).toEqual([]);
+    expect(res.incomplete.filter((v) => v.id === 'aria-prohibited-attr').map((v) => v.nodes.map((n) => n.html))).toEqual([]);
   });
 
   it('MFC is the maker\'s list price, labelled as not a store', async () => {
@@ -95,8 +107,58 @@ describe('StoresSheet', () => {
     await openWith(STORE_FIXTURES.depositOnly);
     const row = rows('AmiAmi')[0]!;
     expect(row).toHaveTextContent('Deposit ¥3,000, full price unknown');
-    expect(within(row).queryByLabelText('3,000 Japanese yen')).toBeNull();
-    expect(within(row).getByLabelText('Deposit 3,000 Japanese yen, full price unknown')).toBeInTheDocument();
+    expect(within(row).queryByText('3,000 Japanese yen')).toBeNull();
+    expect(within(row).getByText('Deposit 3,000 Japanese yen, full price unknown')).toHaveClass('sr-only');
+    // a deposit-only offer has no price row: its "seen" day is the deposit's own
+    expect(row).toHaveTextContent('Seen Nov 20, 2026');
+  });
+
+  it('a stale deposit-only offer says it is old, with the deposit\'s date', async () => {
+    const o = offer({ deposit: { amount: '3000', currency: 'JPY', fullKnown: false }, verdict: { freshness: 'stale', depositOnly: true } });
+    await openWith({ gtins: [], byHead: JSON.stringify(result([head(FX_HEAD, [store('amiami', 'JPY', [o])])])), byGtin: {} });
+    const row = rows('AmiAmi')[0]!;
+    expect(row).toHaveAttribute('data-stale', 'true');
+    expect(row).toHaveTextContent('Not seen recently: may have changed since Nov 20, 2026');
+    expect(within(row).getByText('Deposit 3,000 Japanese yen, full price unknown, an old price')).toHaveClass('sr-only');
+  });
+
+  it('a stale offer with no date still says it is old', async () => {
+    const o = offer({ reference: { amount: '9800', currency: 'JPY' }, verdict: { freshness: 'stale' } });
+    await openWith({ gtins: [], byHead: JSON.stringify(result([head(FX_HEAD, [store('hlj', 'JPY', [o])])])), byGtin: {} });
+    expect(rows('HLJ')[0]).toHaveTextContent('Not seen recently: may have changed');
+    expect(rows('HLJ')[0]).not.toHaveTextContent('since');
+  });
+
+  it('the condition shown is the spine\'s effective one: a store\'s unstated condition it resolved to new reads New', async () => {
+    const o = { ...offer({ price: { amount: '12800', currency: 'JPY' } }), condition: 'unknown', conditionEffective: 'new', conditionProvenance: 'store_default' };
+    await openWith({ gtins: [], byHead: JSON.stringify(result([head(FX_HEAD, [store('amiami', 'JPY', [o])])])), byGtin: {} });
+    expect(rows('AmiAmi')[0]).toHaveTextContent('New');
+    expect(rows('AmiAmi')[0]).not.toHaveTextContent('Condition not stated');
+  });
+
+  it('an offer the spine flags edition-ambiguous is marked "may be another edition", and a plain one is not', async () => {
+    const o = { ...offer({ price: { amount: '19800', currency: 'JPY' } }), editionAmbiguous: true };
+    await openWith({ gtins: [], byHead: JSON.stringify(result([head(FX_HEAD, [store('amiami', 'JPY', [o, offer({ price: { amount: '1', currency: 'JPY' } })]), store('mfc', 'JPY', [{ ...offer({ reference: { amount: '2', currency: 'JPY' } }), editionAmbiguous: true }])])])), byGtin: {} });
+    expect(rows('AmiAmi')[0]).toHaveAttribute('data-edition-ambiguous', 'true');
+    expect(rows('AmiAmi')[0]).toHaveTextContent('May be another edition');
+    expect(rows('AmiAmi')[1]).not.toHaveTextContent('May be another edition');
+    expect(rows('MyFigureCollection list price')[0]).toHaveTextContent('May be another edition');
+  });
+
+  it('the orderability verdict is drawn: an ended preorder reads "can\'t order", never as an open preorder', async () => {
+    const ended = offer({ offerType: 'early_bird', price: { amount: '11000', currency: 'JPY' }, availability: { state: 'preorder' }, verdict: { verdict: 'NOT_ORDERABLE', qualifier: 'order_window_ended' } });
+    const unsure = offer({ price: { amount: '9000', currency: 'JPY' }, availability: { state: 'in_stock' }, verdict: { verdict: 'UNKNOWN', qualifier: 'no_signal' } });
+    const staleUnsure = offer({ price: { amount: '8000', currency: 'JPY' }, verdict: { verdict: 'UNKNOWN', qualifier: 'stale', freshness: 'stale' } });
+    await openWith({ gtins: [], byHead: JSON.stringify(result([head(FX_HEAD, [store('amiami', 'JPY', [ended, unsure, staleUnsure]), store('mfc', 'JPY', [offer({ reference: { amount: '2', currency: 'JPY' }, verdict: { verdict: 'UNKNOWN', qualifier: 'no_signal' } })])])])), byGtin: {} });
+    const [r0, r1, r2] = rows('AmiAmi');
+    expect(r0).toHaveAttribute('data-verdict', 'NOT_ORDERABLE');
+    expect(r0).toHaveTextContent("Can't order now: order window ended");
+    expect(r0).not.toHaveTextContent('Preorder');
+    expect(r1).toHaveTextContent("Can't confirm it can be ordered");
+    expect(r1).toHaveTextContent('In stock');
+    // the stale line already says it; MFC is not a store
+    expect(r2).not.toHaveTextContent("Can't confirm");
+    expect(rows('MyFigureCollection list price')[0]).not.toHaveTextContent("Can't confirm");
   });
 
   it('a deposit beside a known price is shown as the deposit, after the price', async () => {
@@ -113,7 +175,7 @@ describe('StoresSheet', () => {
     const row = rows('HLJ')[0]!;
     expect(row).toHaveAttribute('data-stale', 'true');
     expect(row).toHaveTextContent('Not seen recently: may have changed since Aug 2, 2026');
-    expect(within(row).getByLabelText('9,800 Japanese yen, an old price')).toBeInTheDocument();
+    expect(within(row).getByText('9,800 Japanese yen, an old price')).toHaveClass('sr-only');
     expect(block('HLJ')).toHaveTextContent('Last known orderable (New): ¥9,800 on Aug 2, 2026');
   });
 
@@ -205,6 +267,18 @@ describe('StoresSheet', () => {
     );
     await waitFor(() => expect(screen.getByText('Couldn\'t check this figure\'s barcode for listings not yet linked.')).toBeInTheDocument());
     expect(screen.getAllByRole('region')).toHaveLength(4);
+  });
+
+  it('barcodes past the four it asks about are counted, not dropped silently', async () => {
+    const gtins = ['1', '2', '3', '4', '5', '6'].map((d) => d.padStart(14, '0'));
+    await openWith({ gtins, byHead: STORE_FIXTURES.threeStores.byHead, byGtin: {} });
+    expect(screen.getByText('+2 more barcodes not checked for listings not yet linked.')).toBeInTheDocument();
+    cleanup();
+    await openWith({ gtins: gtins.slice(0, 5), byHead: STORE_FIXTURES.threeStores.byHead, byGtin: {} });
+    expect(screen.getByText('+1 more barcode not checked for listings not yet linked.')).toBeInTheDocument();
+    cleanup();
+    await openWith({ gtins: gtins.slice(0, 4), byHead: STORE_FIXTURES.threeStores.byHead, byGtin: {} });
+    expect(screen.queryByText(/more barcode/)).toBeNull();
   });
 
   it('offline: "connect to see store prices", never an empty list', async () => {

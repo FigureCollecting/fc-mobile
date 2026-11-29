@@ -4,8 +4,8 @@
 // cannot take is shown as sent, never dropped and never guessed. No conversion to another currency (that is PRC-2).
 import type { Money } from './compareView';
 
-const DECIMAL = /^-?\d+(\.\d+)?$/;
-/** Intl's own ceiling on fraction digits. */
+const DECIMAL = /^\d+(\.\d+)?$/;
+/** Intl's own ceiling on fraction digits: past it, the digits Intl drew are swapped for the ones sent. */
 const MAX_FRACTION = 100;
 
 /** The app's words are English (as SyncBadge's dates); the reader's time zone still sets the day. */
@@ -13,12 +13,20 @@ const LOCALE = 'en-US';
 
 function moneyWith(m: Money, locale: string, currencyDisplay: 'symbol' | 'name'): string {
   if (!DECIMAL.test(m.amount)) return `${m.amount} ${m.currency}`;
-  const sent = m.amount.split('.')[1]?.length ?? 0;
+  const fraction = m.amount.split('.')[1] ?? '';
+  const sent = fraction.length;
   try {
     const base = new Intl.NumberFormat(locale, { style: 'currency', currency: m.currency, currencyDisplay });
     const min = base.resolvedOptions().minimumFractionDigits ?? 0;
     const fmt = new Intl.NumberFormat(locale, { style: 'currency', currency: m.currency, currencyDisplay, minimumFractionDigits: min, maximumFractionDigits: Math.min(MAX_FRACTION, Math.max(min, sent)) });
-    return fmt.format(m.amount as Intl.StringNumericLiteral);
+    if (sent <= MAX_FRACTION) return fmt.format(m.amount as Intl.StringNumericLiteral);
+    // cut (never round) to the digits Intl takes, draw all of them, then put back every digit sent
+    const cut = `${m.amount.split('.')[0]}.${fraction.slice(0, MAX_FRACTION)}`;
+    const all = new Intl.NumberFormat(locale, { style: 'currency', currency: m.currency, currencyDisplay, minimumFractionDigits: MAX_FRACTION, maximumFractionDigits: MAX_FRACTION });
+    return all
+      .formatToParts(cut as Intl.StringNumericLiteral)
+      .map((p) => (p.type === 'fraction' ? fraction : p.value))
+      .join('');
   } catch {
     // a currency code Intl does not take (the spine only stores ISO codes today, but this is the client's own guard)
     return `${m.amount} ${m.currency}`;
@@ -97,4 +105,14 @@ function inclusion(what: 'Tax' | 'Shipping', v: string | undefined): string {
   return `${what}: ${words(v)}`;
 }
 export const taxText = (v: string | undefined): string => inclusion('Tax', v);
+
+const NOT_ORDERABLE: Record<string, string> = { order_closed: 'orders closed', not_yet_open: 'not open' };
+/** The spine's orderability verdict, for an offer that is not plainly orderable: undefined when it is ORDERABLE. */
+export function orderabilityText(verdict: string, qualifier: string): string | undefined {
+  if (verdict === 'ORDERABLE') return undefined;
+  if (verdict !== 'NOT_ORDERABLE') return "Can't confirm it can be ordered";
+  if (qualifier === '') return "Can't order now";
+  const why = Object.hasOwn(NOT_ORDERABLE, qualifier) ? NOT_ORDERABLE[qualifier]! : words(qualifier);
+  return qualifier === 'not_yet_open' ? `Can't order yet: ${why}` : `Can't order now: ${why}`;
+}
 export const shippingText = (v: string | undefined): string => inclusion('Shipping', v);

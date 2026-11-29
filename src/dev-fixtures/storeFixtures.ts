@@ -128,6 +128,17 @@ const amiami = store(
   ],
   { lowestOrderable: { new: pick('12800', 'JPY') } },
 );
+/** The showcase's AmiAmi: also an ended early-bird preorder (NOT_ORDERABLE) and an offer the spine flags edition-ambiguous. */
+const amiamiShowcase = store(
+  'amiami',
+  'JPY',
+  [
+    ...(amiami.offers as unknown[]),
+    offer({ offerType: 'early_bird', price: { amount: '11000', currency: 'JPY' }, availability: { state: 'preorder' }, verdict: { verdict: 'NOT_ORDERABLE', qualifier: 'order_window_ended' } }),
+    { ...offer({ price: { amount: '19800', currency: 'JPY' }, availability: { state: 'preorder' } }), editionAmbiguous: true },
+  ],
+  { lowestOrderable: { new: pick('12800', 'JPY') } },
+);
 const hobbysearch = store('hobbysearch', 'JPY', [offer({ price: { amount: '11520', currency: 'JPY', tax: 'included', shipping: 'excluded' }, availability: { state: 'in_stock' }, verdict: { qualifier: 'in_hand' } })], {
   lowestOrderable: { new: pick('11520', 'JPY') },
 });
@@ -193,7 +204,7 @@ export const STORE_FIXTURES = {
   unknownStore: only(result([head(FX_HEAD, [store('zz-newstore', 'EUR', [offer({ price: { amount: '149.99', currency: 'EUR' }, availability: { state: 'in_stock' } })])])])),
   malformed: { gtins: [], byHead: '{"heads": "nope"', byGtin: {} } as StoreFixture,
   /** The screenshots' case: most of the above on one figure. */
-  showcase: only(result([head(FX_HEAD, [amiami, hobbysearch, solaris, hljStale, mfc], [goodsmileEdition])], { headId: FX_HEAD }, ['inventory_levels']), [FX_GTIN], {
+  showcase: only(result([head(FX_HEAD, [amiamiShowcase, hobbysearch, solaris, hljStale, mfc], [goodsmileEdition])], { headId: FX_HEAD }, ['inventory_levels']), [FX_GTIN], {
     [FX_GTIN]: result([head(FX_HEAD, [hobbysearch]), head(FX_OTHER_HEAD, [surugayaOther])], { gtin14: FX_GTIN }),
   }),
 } satisfies Record<string, StoreFixture>;

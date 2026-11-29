@@ -1,7 +1,8 @@
 import { useState, useCallback, useRef } from 'preact/hooks';
 import { lazy, Suspense } from 'preact/compat';
 import { useLocation } from 'wouter';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { appQueryClient } from './queryClient';
 import { AppShell } from './components/layout/AppShell';
 import { ToastContainer } from './components/ui/Toast';
 import { Onboarding } from './pages/Onboarding';
@@ -16,18 +17,6 @@ import { UpdatedNotice } from './pwa/UpdatedNotice';
 const OidcSession = lazy(() => import('./components/auth/OidcSession'));
 
 const ONBOARDING_KEY = 'onboarding_complete';
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      refetchOnWindowFocus: false,
-      staleTime: 60_000,
-      gcTime: 1000 * 60 * 30, // 30 min garbage collection
-      networkMode: 'offlineFirst',
-    },
-  },
-});
 
 /** /privacy as it gets typed or pasted: in any letter case, with or without slashes after it. */
 function isPrivacyAddress(location: string): boolean {
@@ -79,7 +68,7 @@ function AppInner() {
 
 export function App() {
   return (
-    <QueryClientProvider client={queryClient}>
+    <QueryClientProvider client={appQueryClient}>
       <AppInner />
       <ToastContainer />
       {/* Outside AppInner so it shows over onboarding too. The iOS install

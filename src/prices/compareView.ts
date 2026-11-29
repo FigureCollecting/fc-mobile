@@ -19,11 +19,13 @@ export interface Money {
 
 export interface OfferView {
   offerType?: string;
-  /** new | used | unknown (the spine's own word for "not stated"). */
+  /** new | used | unknown: the spine's conditionEffective (a store's unstated condition resolved at read), else the observed one. */
   condition: string;
+  /** The spine flags the offer as possibly another edition's (it keeps it out of its own picks). */
+  editionAmbiguous?: true;
   price?: Money & { asOf?: string; taxInclusion?: string; shippingInclusion?: string; endsAt?: string };
   reference?: Money & { kind?: string };
-  deposit?: Money & { fullKnown: boolean };
+  deposit?: Money & { asOf?: string; fullKnown: boolean };
   availability?: { state: string; inherited?: boolean };
   verdict?: { verdict: string; qualifier: string; freshness?: 'fresh' | 'aging' | 'stale'; asOf?: string };
   /** Units on hand, only when the caller may see it (inventory_levels). */
@@ -65,7 +67,8 @@ export interface CompareView {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-const DECIMAL = /^-?\d+(\.\d+)?$/;
+/** A price is a plain decimal string, never negative: a JSON number has already lost digits in JSON.parse. */
+const DECIMAL = /^\d+(\.\d+)?$/;
 const FRESHNESS = new Set(['fresh', 'aging', 'stale']);
 const CONDITIONS = ['new', 'used', 'unknown'] as const;
 
@@ -76,7 +79,7 @@ class Reader {
   /** A money piece: absent stays absent; present but unreadable is left out and counted. */
   money(v: unknown): Money | undefined {
     if (v === undefined) return undefined;
-    const amount = isObj(v) ? (typeof v.amount === 'number' && Number.isFinite(v.amount) ? String(v.amount) : str(v.amount)) : undefined;
+    const amount = isObj(v) ? str(v.amount) : undefined;
     const currency = isObj(v) ? str(v.currency) : undefined;
     if (amount === undefined || currency === undefined || !DECIMAL.test(amount)) {
       this.skipped++;
@@ -90,9 +93,10 @@ class Reader {
       this.skipped++;
       return undefined;
     }
-    const out: OfferView = { condition: str(o.condition) ?? 'unknown' };
+    const out: OfferView = { condition: str(o.conditionEffective) ?? str(o.condition) ?? 'unknown' };
     const offerType = str(o.offerType);
     if (offerType !== undefined) out.offerType = offerType;
+    if (o.editionAmbiguous === true) out.editionAmbiguous = true;
     const price = this.money(o.price);
     if (price !== undefined) {
       const p = o.price as Obj;
@@ -101,7 +105,7 @@ class Reader {
     const reference = this.money(o.reference);
     if (reference !== undefined) out.reference = { ...reference, ...opt('kind', (o.reference as Obj).kind) };
     const deposit = this.money(o.deposit);
-    if (deposit !== undefined) out.deposit = { ...deposit, fullKnown: (o.deposit as Obj).fullKnown === true };
+    if (deposit !== undefined) out.deposit = { ...deposit, ...opt('asOf', (o.deposit as Obj).asOf), fullKnown: (o.deposit as Obj).fullKnown === true };
     if (o.availability !== undefined) {
       const state = isObj(o.availability) ? str(o.availability.state) : undefined;
       if (state === undefined) this.skipped++;
@@ -126,11 +130,15 @@ class Reader {
     const lastKnown: LastKnownView[] = [];
     if (isObj(s.lastKnownOrderable)) {
       for (const condition of CONDITIONS) {
-        const pick = s.lastKnownOrderable[condition];
-        if (!isObj(pick)) continue;
+        const raw = s.lastKnownOrderable[condition];
+        if (raw === undefined || raw === null) continue;
+        const pick: Obj = isObj(raw) ? raw : {};
         const amount = str(pick.amount);
         const currency = str(pick.currency);
-        if (amount === undefined || currency === undefined || !DECIMAL.test(amount)) continue;
+        if (amount === undefined || currency === undefined || !DECIMAL.test(amount)) {
+          this.skipped++;
+          continue;
+        }
         lastKnown.push({ condition, amount, currency, ...opt('asOf', pick.lastKnownAsOf) });
       }
     }

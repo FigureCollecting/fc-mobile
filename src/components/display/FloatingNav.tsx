@@ -16,6 +16,7 @@ import { Style } from '../../styles/Style';
 import { CASE_TABS_HEIGHT_PX } from './CaseTabs';
 import { NavDepth } from './NavDepth';
 import { NavHat } from './NavHat';
+import { NavHint } from './NavHint';
 import { NavOrb } from './NavOrb';
 import { EYE, EYE_GLYPH_BOX, EYE_HIT } from './navEyeShape';
 import { DEPTH_RAIL_PX, HAT_KNOB_PX, HAT_RING_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_TEAL } from './navTuning';
@@ -69,6 +70,7 @@ export function FloatingNav({ within, hidden = false }: FloatingNavProps) {
       {target.tilt && <NavOrb tilt={target.tilt} />}
       {target.depth && <NavDepth depth={target.depth} />}
       <NavHat jog={target} />
+      {target.reset && <NavHint />}
       <Style css={styles} />
     </div>,
     document.body,

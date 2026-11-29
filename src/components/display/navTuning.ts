@@ -46,6 +46,11 @@ export const HAT_DOUBLE_TAP = { tapMs: 250, gapMs: 300 } as const;
  * Scaled with the knob as drawn (the mouse scale draws both smaller).
  */
 export const HAT_CENTRE_PX = HAT_KNOB_PX / 2;
+/**
+ * NAV-1127 N1 hint (Ross 11-27): "Double-tap the centre to reset" shows once the view has stood zoomed or off-front this
+ * long (ms) with no finger down, for `showMs` (fading in and out), at most `times` times on a device (R6 a).
+ */
+export const NAV_HINT = { afterMs: 3000, showMs: 4000, times: 3 } as const;
 /** Look's accent (an HSL triple; NAV_OPACITY.look): a thin outline on the eye and the ring while the hat drives Look. */
 export const NAV_TEAL = '172 55% 50%';
 

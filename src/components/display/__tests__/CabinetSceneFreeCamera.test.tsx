@@ -7,6 +7,7 @@ import { __clearAlphaMarginCache } from '../alphaMargin';
 import { AXIS_UNLOCK_PX, DRAG_WALK_GAIN_X, DRAG_WALK_GAIN_Y, EYE_MARGIN_MM, JOG_FRAMES_PER_S, JOG_FULL_PX, JOG_MAX_STEP_MS, JOG_MAX_X, LOOK_HOLD_MS, PITCH, jogSpeed, jogStep, move as movePose, yawLimits } from '../casePose';
 import { coneOf } from '../useFreeCamera';
 import { useJogStore } from '../../../stores/jog';
+import { useNavHint } from '../../../stores/navHint';
 import { CABINET_FACES_PX, CONTROLS_VIEWPORTS, SCENE_CEILING_VIEWPORTS, SHADOW_PX } from '../caseBudget';
 import { wallLayout } from '../packCabinets';
 import { IKEA_KLINGSBO } from '../cabinetPresets';
@@ -1641,5 +1642,27 @@ describe('the reset (NAV-1127 N3): the offered jog\'s reset and the Reset view c
     tick(1000);
     expect(zoomK()).toBe(1);
     expect(pose()).toEqual(turned);
+  });
+
+  it('N1 hint: the scene says when the view is resettable: zoomed, or turned past 10 deg; not after the reset; not once gone', () => {
+    const resettable = () => useNavHint.getState().resettable;
+    const { unmount } = scene();
+    expect(resettable()).toBe(false);
+    // a 5 deg look is a glance: not off-front
+    drag({ x: 300, y: 200 }, { x: 300 - Math.tan(5 * DEG) * cam().focalPx, y: 200 }, { button: 2, steps: 4 });
+    tick(500);
+    expect(Math.abs(pose().yaw)).toBeGreaterThan(3 * DEG);
+    expect(resettable()).toBe(false);
+    act(() => jog().reset!());
+    turnedAndZoomed();
+    expect(resettable()).toBe(true);
+    act(() => jog().reset!());
+    tick(50);
+    expect(resettable()).toBe(false);
+    drag({ x: 400, y: 200 }, { x: 60, y: 200 }, { button: 2, steps: 10 });
+    tick(500);
+    expect(resettable()).toBe(true);
+    unmount();
+    expect(resettable()).toBe(false);
   });
 });

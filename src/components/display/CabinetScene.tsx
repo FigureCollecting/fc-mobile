@@ -77,9 +77,10 @@ import { useLayoutBasis } from './layoutBasis';
 import { goToFigure, type GoToScene } from './caseGoTo';
 import { setPhotoFits } from './photoFit';
 import { UNZOOMED, ZOOM_DOUBLE_TAP, glideZoom, isZoomed, panZoom, pinchZoom, settleZoom, toPicture, wheelZoom, zoomAt, zoomTransform, type Point, type Zoom } from './caseZoom';
-import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, poseOf, withPose, type Pose } from './casePose';
+import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, offFront, poseOf, withPose, type Pose } from './casePose';
 import { cameraData, coneOf, useFreeCamera, type FreeScene } from './useFreeCamera';
 import { offerJog } from '../../stores/jog';
+import { setResettable } from '../../stores/navHint';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
 
 /** A sideways move this long (CSS px) turns a press into a swipe; shorter stays a tap. */
@@ -1234,6 +1235,13 @@ export function CabinetScene({
     const left = fc.resetView();
     if (left !== null) setFocus(centreCabinet(withPose(freeScene.current!.base, left), freeScene.current!.wall));
   }, [showZoom]);
+  // NAV-1127 N1 hint: after every render (a drive's or a finger's lift, a zoom set, a reset each render), whether the view
+  // can be reset: zoomed, or the pose held off front; nothing once the scene goes
+  useEffect(() => {
+    const held = fc.held();
+    setResettable(isZoomed(zoom.current) || (held !== null && offFront(held)));
+  });
+  useEffect(() => () => setResettable(false), []);
   // a new wall, filter, arrangement (PACK1) or frame starts the picture at 1x, at once
   useLayoutEffect(() => {
     if (zoom.current !== UNZOOMED) showZoom(UNZOOMED, 'still');

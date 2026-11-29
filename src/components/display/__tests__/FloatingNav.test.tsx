@@ -6,6 +6,8 @@ import { EYE, EYE_GLYPH_BOX, EYE_HIT } from '../navEyeShape';
 import { DEPTH_RAIL_PX, EYE_HIT_PX, HAT_KNOB_PX, HAT_RING_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_TEAL } from '../navTuning';
 import { DEPTH_FULL_PX } from '../caseDepth';
 import { offerJog, useJogStore, type DepthDrive, type JogTarget } from '../../../stores/jog';
+import { setResettable } from '../../../stores/navHint';
+import { NAV_HINT } from '../navTuning';
 
 // NAV-FLOAT (handoff FINAL 11-17): the two controls float over the case, in document.body: the right XY hat and the left Z
 // rail, shown only while a Free camera case offers its jog. The layer takes no touch; only the hat's circle and the
@@ -81,6 +83,35 @@ describe('the floating controls: when they show', () => {
     expect(hat()).not.toBeNull();
     expect(rail()).not.toBeNull();
     expect(hat()!.hasAttribute('data-jogging')).toBe(false);
+  });
+
+  // NAV-1127 N1 hint: a part of the floating controls, so it is never shown while they are hidden (a card over the case)
+  it('the reset hint floats with the controls: shown with them once resettable; never while they are hidden', () => {
+    vi.useFakeTimers();
+    try {
+      const hint = () => document.querySelector('[data-nav="hint"]');
+      // a jog that offers no reset has no hint to give
+      render(<FloatingNav />);
+      const bare = offer(jogOf());
+      act(() => setResettable(true));
+      act(() => void vi.advanceTimersByTime(NAV_HINT.afterMs * 2));
+      expect(hint()).toBeNull();
+      bare();
+      cleanup();
+      const { rerender } = render(<FloatingNav hidden />);
+      offer({ ...jogOf(), reset: vi.fn() });
+      act(() => void vi.advanceTimersByTime(NAV_HINT.afterMs * 2));
+      expect(hint()).toBeNull();
+      rerender(<FloatingNav hidden={false} />);
+      act(() => void vi.advanceTimersByTime(NAV_HINT.afterMs));
+      expect(hint()).not.toBeNull();
+      expect(layer()!.contains(hint())).toBe(true);
+      rerender(<FloatingNav hidden />);
+      expect(hint()).toBeNull();
+    } finally {
+      act(() => setResettable(false));
+      vi.useRealTimers();
+    }
   });
 });
 

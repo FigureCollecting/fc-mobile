@@ -1631,6 +1631,21 @@ describe('the reset (NAV-1127 N3): the offered jog\'s reset and the Reset view c
     expect(pose()).toEqual({ ...turned, yaw: 0 });
   });
 
+  it('a finger on the scene has the view: the reset is refused, the facing and the focus left to that finger\'s lift', () => {
+    scene();
+    drag({ x: 400, y: 200 }, { x: 60, y: 200 }, { button: 2, steps: 10 });
+    tick(500);
+    const turned = pose();
+    const focus = host().dataset.focus;
+    down(5, { x: 200, y: 200 });
+    act(() => jog().reset!());
+    expect(pose()).toEqual(turned);
+    expect(host().dataset.focus).toBe(focus);
+    up(5, { x: 200, y: 200 });
+    tick(500);
+    expect(pose()).toEqual(turned);
+  });
+
   it('R5 a: the room\'s double-tap, zoomed and turned, goes back to 1x and leaves the facing alone', () => {
     scene();
     const turned = turnedAndZoomed();

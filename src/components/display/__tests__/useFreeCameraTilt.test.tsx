@@ -190,7 +190,7 @@ describe('(g) any other start folds the offset first: one rubber band, never two
     expect(m.shown()!.yaw).toBeCloseTo(soft, 6);
   });
 
-  it('a jog, the depth and a finger on the scene each fold it: their first frame draws what was drawn', () => {
+  it('a jog, the depth and a finger on the scene each fold it: their first frame draws what was drawn (a jog or the depth then eases to front: NAV-1127 N4)', () => {
     for (const start of ['jog', 'depth', 'press'] as const) {
       const m = mount();
       const p0 = m.drawn();
@@ -203,14 +203,24 @@ describe('(g) any other start folds the offset first: one rubber band, never two
       else if (start === 'depth') expect(m.fc().depthStart(0)).toBe(true);
       else act(() => m.fc().press({ pointerId: 1, clientX: 400, clientY: 200 }, { x: 400, y: 200 }));
       same(m.fc().held()!, before);
-      m.run(3);
       same(m.shown(), before);
       same(m.drawn(), before);
+      m.run(1);
+      const first = m.shown()!;
+      if (start === 'press') same(first, before);
+      else {
+        // the first frame is a step of the ease from what was drawn, never a jump to front
+        expect(first.yaw).toBeLessThan(before.yaw);
+        expect(first.yaw).toBeGreaterThan(before.yaw / 2);
+      }
+      m.run(Math.ceil(SPRING_MS / 16) + 2);
+      const settled = start === 'press' ? before : { ...before, yaw: 0, pitch: 0 };
+      same(m.shown(), settled);
       // refused while it has the view: the 1st by the fold's one-shot new neutral, the 2nd and 3rd by the drive or finger
       expect(m.fc().tiltSet(4 * DEG, -2 * DEG), start).toBe(false);
       expect(m.fc().tiltSet(6 * DEG, -3 * DEG), `${start}: 2nd`).toBe(false);
       expect(m.fc().tiltSet(8 * DEG, 1 * DEG), `${start}: 3rd`).toBe(false);
-      same(m.shown(), before);
+      same(m.shown(), settled);
     }
   });
 

@@ -1166,36 +1166,22 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
     end();
   });
 
-  it('turned on a wall longer than the case draws at once, a jog backing away keeps to the Classic cap: it stops where a swipe does', () => {
-    const backAway = (how: 'swipe' | 'jog') => {
-      const { unmount } = scene({}, { figures: LONG });
-      lookRight();
-      up(1, { x: 0, y: 200 });
-      tick(500);
-      const rest = pose();
-      if (how === 'swipe') {
-        // turned right, a finger right to left walks the eye back, as far as the cap lets it
-        for (let i = 0; i < 3; i++) {
-          drag({ x: 400, y: 300 }, { x: 40, y: 300 }, { id: 30 + i });
-          tick(100);
-        }
-      } else {
-        begin();
-        run(JOG_FULL_PX, 0, 100);
-        end();
-      }
-      const at = pose();
-      unmount();
-      return { rest, at };
-    };
-    const swipe = backAway('swipe');
-    const jogged = backAway('jog');
-    expect(jogged.rest).toEqual(swipe.rest);
-    expect(swipe.at.z).toBeGreaterThan(swipe.rest.z + 1000);
-    // a swipe's steps are coarse (60 px a move): it stops up to one short of the cap; the jog's finer steps get closer
-    expect(jogged.at.z).toBeGreaterThanOrEqual(swipe.at.z);
-    expect(jogged.at.z - swipe.at.z).toBeLessThan(300);
-    // (the 1,300-figure wall drawn twice: slow under coverage on a loaded host)
+  // NAV-1127 N4 (Ross 11-27): a jog from a turned view faces front first, so it walks along the wall, never backs away
+  it('turned on a wall longer than the case draws at once, a jog faces front first and walks along the wall, within the Classic cap', () => {
+    scene({}, { figures: LONG });
+    lookRight();
+    up(1, { x: 0, y: 200 });
+    tick(500);
+    const rest = pose();
+    expect(rest.yaw).toBeGreaterThan(0);
+    begin();
+    run(JOG_FULL_PX, 0, 100);
+    const at = pose();
+    end();
+    expect([at.yaw, at.pitch]).toEqual([0, 0]);
+    expect(Math.abs(at.z - rest.z)).toBeLessThanOrEqual(1);
+    expect(at.x).toBeGreaterThan(rest.x + 500);
+    expect(Number(host().dataset.drawnCap)).toBeLessThanOrEqual(DRAWN_CABINETS_LIMIT);
   }, 30_000);
 
   it('a finger on the scene owns the camera: the jog refuses meanwhile; a finger pressed while the jog runs moves nothing of its own', () => {
@@ -1221,7 +1207,7 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
     end();
   });
 
-  it('turned, a jog keeps the turn and never draws sharper than where the turn left yaw 0 (a)', () => {
+  it('turned, a jog eases to front first (NAV-1127 N4), walks along the wall, and never draws sharper than where the turn left yaw 0 (a)', () => {
     scene();
     const opening = pxPerMm();
     lookRight();
@@ -1230,20 +1216,18 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
     const rest = pose();
     expect(rest.yaw).toBeGreaterThan(0);
     begin();
-    // turned right, the jog left walks the eye toward the fronts
-    let nearest = rest.z;
     for (let i = 0; i < 6; i++) {
       run(-JOG_FULL_PX, 0, 10);
-      nearest = Math.min(nearest, pose().z);
-      expect(pose().yaw).toBe(rest.yaw);
-      expect(pxPerMm(), `jog ${i + 1} while turned`).toBeLessThanOrEqual(opening);
+      expect(Math.abs(pose().z - rest.z), `jog ${i + 1}: along the front axis`).toBeLessThanOrEqual(1);
+      expect(pxPerMm(), `jog ${i + 1}`).toBeLessThanOrEqual(opening);
     }
+    expect(pose().yaw).toBe(0);
+    expect(pose().x).toBeLessThan(rest.x - 100);
     end();
-    expect(nearest).toBeLessThan(rest.z - 100);
-    expect(pxPerMm(), 'let go turned').toBeLessThanOrEqual(opening);
+    expect(pxPerMm(), 'let go').toBeLessThanOrEqual(opening);
   });
 
-  it('a jog while a look eases back starts from where the ease rests (the soft limit), the view easing on to it under the jog (NAV-LOOKDRIVE: no jump)', () => {
+  it('a jog while a look eases back starts from where it is drawn, the view easing on to front under the jog (NAV-1127 N4; NAV-LOOKDRIVE: no jump)', () => {
     scene();
     const cone = JSON.parse(host().dataset.cone!) as { soft: number; hard: number };
     drag({ x: 440, y: 200 }, { x: 0, y: 200 }, { button: 2, steps: 20, lift: false });
@@ -1256,16 +1240,16 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
       ok = jog().start();
     });
     expect(ok).toBe(true);
-    // drawn where the ease had it, and a frame on a little nearer its rest
+    // drawn where the ease had it, and a frame on a little nearer front
     expect(pose().yaw).toBe(easing);
     frames(1);
     expect(pose().yaw).toBeLessThan(easing);
-    expect(pose().yaw / DEG).toBeGreaterThan(cone.soft);
+    expect(pose().yaw).toBeGreaterThan(easing / 2);
     run(JOG_FULL_PX, 0, 20);
-    expect(pose().yaw / DEG).toBeCloseTo(cone.soft, 3);
+    expect(pose().yaw).toBe(0);
     end();
     tick(500);
-    expect(pose().yaw / DEG).toBeCloseTo(cone.soft, 3);
+    expect(pose().yaw).toBe(0);
   });
 
   it('zoomed, a jog drops the magnification and moves the camera', () => {

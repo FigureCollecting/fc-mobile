@@ -635,7 +635,8 @@ describe('(h) a drive or a drag begun while a look eases back never makes the vi
     return { m, rest: rest!, mid };
   };
 
-  it('the depth pushed 48 ms after the lift: the view stays where it is drawn, goes on easing as the eye moves, and rests at the soft limit', () => {
+  // NAV-1127 N4 (Ross 11-27): a depth or a Move start faces front first, so the ease now runs to front, not to the soft limit
+  it('the depth pushed 48 ms after the lift: the view stays where it is drawn, eases to front as the eye moves, and dollies straight ahead', () => {
     const { m, rest, mid } = easing(48);
     const before = writes.mock.calls.length;
     expect(m.fc().depthStart(1)).toBe(true);
@@ -643,27 +644,28 @@ describe('(h) a drive or a drag begun while a look eases back never makes the vi
     expect(m.pose()).toEqual(mid);
     expect(writes.mock.calls.length).toBe(before);
     let last = mid;
-    m.run(9, 16, () => {
+    m.run(11, 16, () => {
       const p = m.pose();
-      // toward its rest, never past it, a little a frame
-      expect(p.yaw).toBeGreaterThan(last.yaw);
-      expect(p.yaw).toBeLessThan(rest.yaw);
-      expect(p.yaw - last.yaw).toBeLessThan(0.45 * (rest.yaw - mid.yaw));
+      // toward front, never past it, a little a frame
+      expect(Math.abs(p.yaw)).toBeLessThan(Math.abs(last.yaw));
+      expect(Math.sign(p.yaw)).toBe(Math.sign(mid.yaw));
+      expect(Math.abs(p.yaw - last.yaw)).toBeLessThan(0.45 * Math.abs(mid.yaw));
       last = p;
     });
     expect(m.pose().z).toBeLessThan(mid.z);
-    m.run(1);
-    expect(m.pose().yaw).toBe(rest.yaw);
+    m.run(2);
+    expect(m.pose().yaw).toBe(0);
     m.run(10);
-    expect(m.pose().yaw).toBe(rest.yaw);
-    // the dolly went along the heading at rest all the while
+    expect(m.pose().yaw).toBe(0);
+    // the dolly went along the front axis all the while
     const p = m.pose();
-    expect(Math.atan2(p.x - mid.x, -(p.z - mid.z))).toBeCloseTo(rest.yaw, 6);
+    expect(p.x).toBeCloseTo(mid.x, 6);
     expect(m.stop('depthStop')).toEqual(p);
+    expect(rest.yaw).not.toBe(0);
   });
 
-  it('the jog started mid-ease: the same; let go before the ease is over, the ease runs on to its rest where the jog left the eye', () => {
-    const { m, rest, mid } = easing(48);
+  it('the jog started mid-ease: the same; let go before the ease is over, the ease runs on to front where the jog left the eye', () => {
+    const { m, mid } = easing(48);
     expect(m.fc().jogStart()).toBe(true);
     expect(m.pose()).toEqual(mid);
     m.fc().jogAim(0, -JOG_FULL_PX);
@@ -671,10 +673,10 @@ describe('(h) a drive or a drag begun while a look eases back never makes the vi
     m.run(4);
     const p = m.pose();
     expect(p.y).toBeGreaterThan(mid.y);
-    expect(p.yaw).toBeGreaterThan(mid.yaw);
-    expect(p.yaw).toBeLessThan(rest.yaw);
+    expect(Math.abs(p.yaw)).toBeLessThan(Math.abs(mid.yaw));
+    expect(Math.abs(p.yaw)).toBeGreaterThan(0);
     const left = m.stop('jogStop')!;
-    expect(left.yaw).toBe(rest.yaw);
+    expect(left.yaw).toBe(0);
     expect(left.y).toBe(p.y);
     // no jump at the lift either
     expect(m.pose().yaw).toBeCloseTo(p.yaw, 3);

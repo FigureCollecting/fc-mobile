@@ -853,6 +853,51 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
   };
 
   /**
+   * NAV-1127 N4 (Ross 11-27): a Move or a depth start faces the eye front first. The committed pose is front at once, so
+   * the drive walks or dollies along the front axis from its first frame (the path never curves); what is drawn eases
+   * there from where it was over SPRING_MS (the loop's ease under a drive), at once under reduced motion. Never under a
+   * held Look (R2 a, U5 c: Z under a held Look keeps the Look).
+   */
+  const faceFront = (d: Drives) => {
+    if (d.look || (d.pose.yaw === 0 && d.pose.pitch === 0)) return;
+    const to = { ...d.pose, yaw: 0, pitch: 0 };
+    d.pose = to;
+    if (scene.current.reducedMotion) {
+      spring.current = null;
+      d.shown = to;
+      write(cameraOf(to));
+    } else spring.current = { from: d.shown, to, t0: performance.now() };
+  };
+
+  /**
+   * NAV-1127 N3 (Ross 11-27): reset the view: the eye stays where it stands and faces front (yaw 0, pitch 0: the Free
+   * framings are level), at once. The tilt's offset is dropped and its source takes a new neutral; a look easing back
+   * stops. A drive running goes on from the reset pose (a hat Look from front), so its lift never brings the old facing
+   * back. Refused (null) while a finger on the scene has the view: its lift decides. Returns the pose reset to.
+   */
+  const resetView = useCallback((): Pose | null => {
+    if (gesture.current !== null) return null;
+    tilt.current = { yaw: 0, pitch: 0, cone: null, stale: true };
+    spring.current = null;
+    const s = scene.current;
+    const d = drives.current;
+    const at = d ? d.pose : held.current;
+    const to = at === null ? null : { ...at, yaw: 0, pitch: 0 };
+    if (d) {
+      d.pose = to!;
+      d.shown = to!;
+      if (d.hat) d.hat.anchor = hatAnchor(s, to!);
+      if (d.look) {
+        d.look.crossed = false;
+        rebase(s, d.look, to!, to!, performance.now(), true);
+      }
+    } else held.current = to;
+    write(cameraOf(to));
+    onRender();
+    return to ?? poseOf(s.base);
+  }, []);
+
+  /**
    * NAV-JOG: a thumb has started the bottom-centre button's jog: from the pose held now (a look easing back goes on to
    * its rest under it; a depth drive running, from where it has got), at the depth the frame centre looks at. Refused
    * (false) while a finger is on the scene or the hat runs (a jog, or its Look).
@@ -861,6 +906,7 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     if (gesture.current !== null || drives.current?.hat || drives.current?.look) return false;
     const s = scene.current;
     const d = beginDrives();
+    faceFront(d);
     d.hat = { aim: { x: 0, y: 0 }, last: undefined, anchor: hatAnchor(s, d.pose), span: spanOf(s, cameraOf(d.pose)) };
     setGesture('jog');
     return true;
@@ -935,6 +981,7 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
   const depthStart = useCallback((r: number): boolean => {
     if (gesture.current !== null || drives.current?.depth) return false;
     const d = beginDrives();
+    faceFront(d);
     d.depth = { r, last: undefined, span: spanOf(scene.current, cameraOf(d.pose)), v0: undefined, at: null, project: null, stuck: null };
     if (!d.hat && !d.look) setGesture('depth');
     return true;
@@ -988,6 +1035,7 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     depthStop,
     tiltSet,
     tiltFold,
+    resetView,
     /** Write the drawn pose to the DOM again (after a render, which may have rewritten it). */
     sync: () => {
       const pose = drawn();

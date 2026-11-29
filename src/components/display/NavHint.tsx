@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Style } from '../../styles/Style';
 import { countHint, hintCount, hintKey, useNavHint } from '../../stores/navHint';
-import { NAV_EDGE_PX, NAV_GLYPH, NAV_HINT } from './navTuning';
+import { NAV_GLYPH, NAV_HINT } from './navTuning';
 
 export const HINT_TEXT = 'Double-tap the centre to reset';
 
@@ -86,7 +86,7 @@ const styles = `
   .nav-hint {
     position: fixed;
     z-index: 98;
-    right: calc(max(var(--safe-area-right, 0px), var(--nav-right, 0px)) + ${NAV_EDGE_PX}px);
+    right: calc(max(var(--safe-area-right, 0px), var(--nav-right, 0px)) + var(--hat-right));
     bottom: calc(var(--nav-base) + var(--hat-size) + 24px);
     max-width: 60vw;
     padding: 4px 10px;

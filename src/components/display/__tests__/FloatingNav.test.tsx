@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/preact
 import { useRef } from 'preact/hooks';
 import { FloatingNav } from '../FloatingNav';
 import { EYE, EYE_GLYPH_BOX, EYE_HIT } from '../navEyeShape';
-import { DEPTH_RAIL_PX, EYE_HIT_PX, HAT_KNOB_PX, HAT_RING_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_TEAL } from '../navTuning';
+import { DEPTH_RAIL_PX, EYE_HIT_PX, HAT_KNOB_PX, HAT_RING_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_TEAL, THUMB_EDGE_PX } from '../navTuning';
+import { JOG_FULL_PX } from '../casePose';
 import { DEPTH_FULL_PX } from '../caseDepth';
 import { offerJog, useJogStore, type DepthDrive, type JogTarget } from '../../../stores/jog';
 import { setResettable } from '../../../stores/navHint';
@@ -234,7 +235,8 @@ describe('the floating controls: what takes a touch, and how they look', () => {
     expect(css()).not.toMatch(/@media \(min-width/);
     // a mouse-only desktop: both shown, smaller
     expect(css()).toMatch(/@media \(hover: hover\) and \(pointer: fine\)\s*\{\s*:root\s*\{\s*--nav-k: 0\.85;/);
-    expect(rule('.nav-hat')).toContain('right: calc(max(var(--safe-area-right, 0px), var(--nav-right, 0px)) + 20px);');
+    // NAV-1127 N7: the hat stands in by --hat-right (20 px, or more so a right drag reaches full speed)
+    expect(rule('.nav-hat')).toContain('right: calc(max(var(--safe-area-right, 0px), var(--nav-right, 0px)) + var(--hat-right));');
     expect(rule('.nav-hat')).toContain('bottom: var(--nav-base);');
     expect(rule('.nav-hat')).toContain('width: var(--hat-size);');
     // the rail's drawn box starts 20 px in and 16 px up; its larger target reaches round it
@@ -249,9 +251,27 @@ describe('the floating controls: what takes a touch, and how they look', () => {
     expect(rule('.nav-depth__knob')).toContain('translateY(calc(var(--depth-k, 0) * 34px * var(--nav-k)))');
   });
 
+  // NAV-1127 N7 (Ross 11-27): the right set nudged left, so a drag to the right reaches the top speed a drag to the left
+  // does: the hat's centre stands JOG_FULL_PX (full speed) + THUMB_EDGE_PX (what a thumb's contact loses at the screen's
+  // edge, until H0 measures it) in from the safe area's right, on every ring and scale; never nearer the edge than 20 px
+  it('N7: --hat-right keeps the hat centre JOG_FULL_PX + THUMB_EDGE_PX in from the right, never less than NAV_EDGE_PX; the hint and the Reset chip move with it', () => {
+    expect(THUMB_EDGE_PX).toBe(24);
+    expect(rule(':root')).toContain(`--hat-right: max(${NAV_EDGE_PX}px, ${JOG_FULL_PX + THUMB_EDGE_PX}px - var(--hat-size) / 2);`);
+    // the numbers, as the browser works them out: compact 104, wide 120, and both at the mouse scale
+    const centreIn = (ring: number, k: number) => Math.max(NAV_EDGE_PX, JOG_FULL_PX + THUMB_EDGE_PX - (ring * k) / 2) + (ring * k) / 2;
+    for (const ring of [HAT_RING_PX.compact, HAT_RING_PX.wide]) {
+      for (const k of [1, NAV_MOUSE_SCALE]) expect(centreIn(ring, k), `${ring} at ${k}`).toBeGreaterThanOrEqual(JOG_FULL_PX + THUMB_EDGE_PX);
+    }
+    expect(centreIn(HAT_RING_PX.compact, 1)).toBe(88);
+    // (the hint is drawn for a jog that offers the reset)
+    offer({ ...jogOf(), reset: vi.fn() });
+    expect(rule('.nav-hint')).toContain('right: calc(max(var(--safe-area-right, 0px), var(--nav-right, 0px)) + var(--hat-right));');
+  });
+
   it('the scene\'s own low chips stand inboard of the two controls while they float, so neither is covered', () => {
     expect(NAV_CHIP_GAP_PX).toBe(12);
-    expect(rule('.cabinet-scene .cabinet-scene__reset')).toContain('right: calc(var(--safe-area-right, 0px) + 20px + var(--hat-size) + 12px);');
+    // NAV-1127 N7: the Reset chip's anchor goes through the hat's own --hat-right (failure class 6: never the old 20 px)
+    expect(rule('.cabinet-scene .cabinet-scene__reset')).toContain('right: calc(var(--safe-area-right, 0px) + var(--hat-right) + var(--hat-size) + 12px);');
     expect(rule('.cabinet-scene .cabinet-scene__misfit')).toContain('left: calc(var(--safe-area-left, 0px) + 20px + 42px * var(--nav-k) + 12px);');
   });
 });

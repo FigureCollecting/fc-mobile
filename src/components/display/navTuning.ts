@@ -75,6 +75,13 @@ export const ORB_PALE = '205 15% 82%';
 
 /** Each control's drawn edge, in from the safe area's side (px). */
 export const NAV_EDGE_PX = 20;
+/**
+ * NAV-1127 N7 (Ross 11-27): what a thumb loses at the screen's right edge (px): its contact's centre stops short of the
+ * edge, and the phone may reject a touch right at it. The hat's centre stands JOG_FULL_PX (a drag's full speed) plus
+ * this in from the safe area's right, so a right drag reaches the top speed a left drag does (FloatingNav's
+ * --hat-right). A starting value: the H0 device capture (D11) retunes it.
+ */
+export const THUMB_EDGE_PX = 24;
 /** Each control's drawn bottom, above the case's pull-up tabs (px). */
 export const NAV_LIFT_PX = 16;
 /** The gap (px) the scene's own low chips keep from a control beside them. */

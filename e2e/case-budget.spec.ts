@@ -124,10 +124,10 @@ const VIEW_STATES: State[] = [
 
 async function swipe(page: Page, dx: number) {
   const scene = (await page.locator('.cabinet-scene').boundingBox())!;
-  // (0.7, not 0.75: NAV-1127 N7 moved the hat and its eye 16 px inboard, and on the cover held sideways the eye's hit
-  // area now takes a press at 0.75 of the width, mid-height: a swipe begun on a control walks nothing)
-  const x = scene.x + scene.width * (dx < 0 ? 0.7 : 0.25);
-  const y = scene.y + scene.height / 2;
+  const x = scene.x + scene.width * (dx < 0 ? 0.75 : 0.25);
+  // (0.3, not mid-height: NAV-1127 N7 moved the hat and its eye 16 px inboard, and on the cover held sideways the eye's
+  // hit area takes a press at 0.75 of the width, mid-height: a swipe begun on a control walks nothing)
+  const y = scene.y + scene.height * 0.3;
   await page.mouse.move(x, y);
   await page.mouse.down();
   for (let i = 1; i <= 8; i++) await page.mouse.move(x + (dx * i) / 8, y);

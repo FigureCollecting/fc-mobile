@@ -280,6 +280,25 @@ describe('N4: a Move or a depth start eases the facing to front first', () => {
     expect(m.shown().yaw).toBeCloseTo(looked, 6);
   });
 
+  it('R2: Z under a held Look that goes on turning, both let go inside SPRING_MS: the lift shows where the Look got (no ease back to the facing at the Z start)', () => {
+    const m = mount();
+    turned(m, 0, 0);
+    m.fc().lookStart();
+    m.fc().lookAim(JOG_FULL_PX / 2, 0);
+    m.run(6);
+    const atZ = m.shown().yaw;
+    expect(m.fc().depthStart(1)).toBe(true);
+    m.run(6);
+    const got = m.shown().yaw;
+    expect(got).toBeGreaterThan(atZ + 0.5 * DEG);
+    m.fc().lookStop();
+    const left = m.fc().depthStop()!;
+    expect(left.yaw).toBeCloseTo(got, 6);
+    expect(m.shown().yaw).toBeCloseTo(got, 6);
+    m.run(SPRING_MS / 16 + 2);
+    expect(m.shown().yaw).toBeCloseTo(got, 6);
+  });
+
   it('already front: no ease at all; a Move joining a depth already eased starts no second ease', () => {
     const m = mount();
     const p0 = poseOf(m.ref.current.base);

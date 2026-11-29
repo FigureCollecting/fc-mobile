@@ -70,6 +70,29 @@ const recordFrames = (page: Page, ms: number) =>
     ms,
   );
 
+type Frame = { t: number; cam: { x: number; y: number; z: number; yaw: number; pitch: number } };
+/** Every frame's data-camera from now until stopRecording (frame times from the first frame recorded). */
+const startRecording = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { __rec: { on: boolean; out: { t: number; cam: object }[] } };
+    w.__rec = { on: true, out: [] };
+    const host = document.querySelector<HTMLElement>('.cabinet-scene')!;
+    let t0: number | undefined;
+    const frame = (now: number) => {
+      if (!w.__rec.on) return;
+      t0 ??= now;
+      w.__rec.out.push({ t: now - t0, cam: JSON.parse(host.dataset.camera!) });
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+const stopRecording = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { __rec: { on: boolean; out: Frame[] } };
+    w.__rec.on = false;
+    return w.__rec.out;
+  });
+
 /** A phone held upright (beta 90), turned `yaw` deg right (the orb's event path; nav-logpose's fake device). */
 const tiltTo = (page: Page, yaw: number) => page.evaluate((yaw) => void ((window as unknown as { __tilt: object }).__tilt = { alpha: -yaw, beta: 90, gamma: 0 }), yaw);
 async function fakeDevice(page: Page) {
@@ -224,13 +247,15 @@ test.describe('on the Fold8 cover (touch)', () => {
     await pinchOut(page);
     const turned = await cameraOf(page);
     const c = await centreOf(hat(page));
-    const frames = recordFrames(page, 1200);
+    // recorded from before the press until after the lift, however slowly a loaded runner gets through the drag
+    await startRecording(page);
     const thumb = await touchDown(page, c.x, c.y);
     await thumb.to(c.x + JOG_FULL_PX, c.y, 6, 16);
-    await hold(page, 900);
+    await hold(page, SPRING_MS + 700);
     const k = await zoomK(page);
     await thumb.end();
-    const seen = await frames;
+    await hold(page, 100);
+    const seen = await stopRecording(page);
     expect(k, 'the zoom dropped at the start').toBe(1);
     const moving = seen.filter((f) => f.cam.x !== turned.x || f.cam.yaw !== turned.yaw);
     expect(moving.length).toBeGreaterThan(1);

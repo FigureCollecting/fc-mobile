@@ -14,9 +14,11 @@ import { localSession } from '../../local/session';
 import { setFixtureMode } from '../../dev-fixtures/fixtures';
 import { FX_EDITION, FX_GTIN, FX_HEAD, FX_LOSER, FX_OTHER_HEAD, STORE_FIXTURES, head, result, store } from '../../dev-fixtures/storeFixtures';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
-import { QueryClientProvider } from '@tanstack/react-query';
 import type { ComponentChildren } from 'preact';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { appQueryClient } from '../../queryClient';
+import { App, AppQueryProvider } from '../../app';
 
 const answer = (json: string, redacted: string[] = []) => ({ json, redacted });
 const askFrom = (byHead: string, byGtin: Record<string, string> = {}): CompareAsk & ReturnType<typeof vi.fn> =>
@@ -196,8 +198,8 @@ describe('useStorePrices', () => {
     const dbsBefore = (await indexedDB.databases()).map((d) => d.name).sort();
     const local = { ...localStorage };
     const session = { ...sessionStorage };
-    // the app's own QueryClient, so a persister added to it later turns this red
-    const wrapper = ({ children }: { children: ComponentChildren }) => <QueryClientProvider client={appQueryClient}>{children}</QueryClientProvider>;
+    // the app's own query wiring (app.tsx renders this provider), so a persister wired there or on the client turns this red
+    const wrapper = ({ children }: { children: ComponentChildren }) => <AppQueryProvider>{children}</AppQueryProvider>;
     const { result: h } = renderHook(() => useStorePrices(FX_HEAD, []), { wrapper });
     await waitFor(() => expect(h.current.data).toBeDefined());
     expect(appQueryClient.getQueryCache().findAll({ queryKey: ['online', 'stores', FX_HEAD] })).toHaveLength(1);
@@ -213,6 +215,20 @@ describe('useStorePrices', () => {
       expect(dump, name).not.toContain('12800');
     }
     appQueryClient.clear();
+  });
+});
+
+describe('the app\'s query wiring holds answers in memory only', () => {
+  it('App renders everything inside AppQueryProvider (the provider the storage test above runs under)', () => {
+    expect((App() as { type: unknown }).type).toBe(AppQueryProvider);
+  });
+
+  it('no app source wires a query persister or dehydrates the cache', () => {
+    const PERSIST = /query-persist|persistQueryClient|PersistQueryClientProvider|StoragePersister|\bdehydrate\s*\(/;
+    const src = join(import.meta.dirname, '../..');
+    const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.(ts|tsx)$/.test(f) && !/(__tests__|\.test\.|\.spec\.)/.test(f));
+    expect(files.length).toBeGreaterThan(50);
+    expect(files.filter((f) => PERSIST.test(readFileSync(join(src, f), 'utf8')))).toEqual([]);
   });
 });
 

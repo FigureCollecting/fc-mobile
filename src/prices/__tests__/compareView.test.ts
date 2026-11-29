@@ -156,6 +156,19 @@ describe('readCompare', () => {
     expect(v.heads[0]!.stores[0]!.offers.map((o) => o.condition)).toEqual(['new', 'used']);
   });
 
+  it('an effective condition that is not a string is not taken: the observed one is', () => {
+    const odd = [5, null, { c: 'new' }].map((conditionEffective) => ({ ...offer({ price: { amount: '1', currency: 'JPY' } }), condition: 'used', conditionEffective }));
+    const v = read(result([head(FX_HEAD, [store('amiami', 'JPY', odd)])]));
+    expect(v.heads[0]!.stores[0]!.offers.map((o) => o.condition)).toEqual(['used', 'used', 'used']);
+  });
+
+  it('a condition with no last known price (null, as the spine writes an empty pick in lowestOrderable) is no entry and nothing skipped', () => {
+    const lk = { new: null, used: { amount: '7000', currency: 'JPY', lastKnownAsOf: '2026-08-02T12:00:00.000Z' }, unknown: null };
+    const v = read(result([head(FX_HEAD, [store('hlj', 'JPY', [], { lastKnownOrderable: lk })])]));
+    expect(v.heads[0]!.stores[0]!.lastKnown).toEqual([{ condition: 'used', amount: '7000', currency: 'JPY', asOf: '2026-08-02T12:00:00.000Z' }]);
+    expect(v.skipped).toBe(0);
+  });
+
   it('an offer the spine flags edition-ambiguous says so; only a true flag counts', () => {
     const base = offer({ price: { amount: '1', currency: 'JPY' } });
     const v = read(result([head(FX_HEAD, [store('amiami', 'JPY', [{ ...base, editionAmbiguous: true }, base, { ...base, editionAmbiguous: 'yes' }])])]));

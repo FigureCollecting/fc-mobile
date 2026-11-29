@@ -48,6 +48,8 @@ export interface StoreView {
 export interface GroupView {
   id: string;
   label?: string;
+  /** Drawn beside a head it is not an edition of: the main listing that lists it (or a head sharing its edition). */
+  kind?: 'parent';
   stores: StoreView[];
 }
 

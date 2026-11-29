@@ -54,7 +54,11 @@ async function checkSheet(page: Page) {
   const own = sheet.getByRole('group', { name: 'This figure' });
   await expect(own.getByRole('region')).toHaveText([/^AmiAmi/, /^HobbySearch/, /^Solaris Japan/, /^HLJ/, /^MyFigureCollection/]);
   await expect(own.getByRole('region', { name: 'AmiAmi' })).toContainText('Deposit ¥3,000, full price unknown');
-  await expect(own.getByRole('region', { name: 'AmiAmi' })).toContainText("Can't order now: order window ended");
+  // the ended early bird, as the spine sends it (UNKNOWN + order_window_ended): ended, and not a "Preorder"
+  const ended = own.getByRole('region', { name: 'AmiAmi' }).getByRole('listitem').filter({ hasText: '¥11,000' });
+  await expect(ended).toContainText('Order window ended');
+  await expect(ended).toContainText('Early bird');
+  await expect(ended).not.toContainText('Preorder');
   await expect(own.getByRole('region', { name: 'AmiAmi' })).toContainText('May be another edition');
   await expect(own.getByRole('region', { name: 'HLJ' })).toContainText('Not seen recently');
   await expect(own.getByRole('region', { name: 'MyFigureCollection list price' })).toContainText('List price ¥14,300');

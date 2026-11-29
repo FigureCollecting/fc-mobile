@@ -145,20 +145,40 @@ describe('StoresSheet', () => {
     expect(rows('MyFigureCollection list price')[0]).toHaveTextContent('May be another edition');
   });
 
-  it('the orderability verdict is drawn: an ended preorder reads "can\'t order", never as an open preorder', async () => {
-    const ended = offer({ offerType: 'early_bird', price: { amount: '11000', currency: 'JPY' }, availability: { state: 'preorder' }, verdict: { verdict: 'NOT_ORDERABLE', qualifier: 'order_window_ended' } });
+  it('the orderability verdict is drawn: an ended window (UNKNOWN + order_window_ended, as the spine sends it) reads as ended, never as an open preorder', async () => {
+    const ended = offer({ offerType: 'early_bird', price: { amount: '11000', currency: 'JPY', endsAt: '2026-11-10T12:00:00.000Z' }, availability: { state: 'preorder' }, verdict: { verdict: 'UNKNOWN', qualifier: 'order_window_ended' } });
     const unsure = offer({ price: { amount: '9000', currency: 'JPY' }, availability: { state: 'in_stock' }, verdict: { verdict: 'UNKNOWN', qualifier: 'no_signal' } });
     const staleUnsure = offer({ price: { amount: '8000', currency: 'JPY' }, verdict: { verdict: 'UNKNOWN', qualifier: 'stale', freshness: 'stale' } });
-    await openWith({ gtins: [], byHead: JSON.stringify(result([head(FX_HEAD, [store('amiami', 'JPY', [ended, unsure, staleUnsure]), store('mfc', 'JPY', [offer({ reference: { amount: '2', currency: 'JPY' }, verdict: { verdict: 'UNKNOWN', qualifier: 'no_signal' } })])])])), byGtin: {} });
-    const [r0, r1, r2] = rows('AmiAmi');
-    expect(r0).toHaveAttribute('data-verdict', 'NOT_ORDERABLE');
-    expect(r0).toHaveTextContent("Can't order now: order window ended");
+    const staleEnded = offer({ price: { amount: '7000', currency: 'JPY' }, availability: { state: 'preorder' }, verdict: { verdict: 'UNKNOWN', qualifier: 'order_window_ended', freshness: 'stale' } });
+    const soldOut = offer({ price: { amount: '6000', currency: 'JPY' }, availability: { state: 'out_of_stock' }, verdict: { verdict: 'NOT_ORDERABLE', qualifier: 'sold_out' } });
+    await openWith({ gtins: [], byHead: JSON.stringify(result([head(FX_HEAD, [store('amiami', 'JPY', [ended, unsure, staleUnsure, staleEnded, soldOut]), store('mfc', 'JPY', [offer({ reference: { amount: '2', currency: 'JPY' }, verdict: { verdict: 'UNKNOWN', qualifier: 'no_signal' } })])])])), byGtin: {} });
+    const [r0, r1, r2, r3, r4] = rows('AmiAmi');
+    expect(r0).toHaveAttribute('data-verdict', 'UNKNOWN');
+    expect(r0).toHaveTextContent('Order window ended');
+    expect(r0).toHaveTextContent('Early bird');
     expect(r0).not.toHaveTextContent('Preorder');
+    expect(r0).not.toHaveTextContent("Can't confirm");
+    expect(r0).toHaveAttribute('data-blocked', 'true');
     expect(r1).toHaveTextContent("Can't confirm it can be ordered");
     expect(r1).toHaveTextContent('In stock');
-    // the stale line already says it; MFC is not a store
+    expect(r1).not.toHaveAttribute('data-blocked');
+    // the stale line already says it is unconfirmed; an ended window is a fact of its own, stale or not
     expect(r2).not.toHaveTextContent("Can't confirm");
+    expect(r3).toHaveTextContent('Order window ended');
+    expect(r3).not.toHaveTextContent('Preorder');
+    expect(r4).toHaveTextContent("Can't order now: sold out");
+    expect(r4).not.toHaveTextContent('Sold outCan');
+    expect(within(r4).queryByText('Sold out')).toBeNull();
+    // MFC is not a store
     expect(rows('MyFigureCollection list price')[0]).not.toHaveTextContent("Can't confirm");
+  });
+
+  it('the day seen is the price\'s own; a deposit\'s date is used only when there is no price', async () => {
+    const o = { ...offer({ price: { amount: '12800', currency: 'JPY', asOf: '2026-11-21T12:00:00.000Z' }, deposit: { amount: '3000', currency: 'JPY', fullKnown: true } }) };
+    (o.deposit as Record<string, unknown>).asOf = '2026-10-02T12:00:00.000Z';
+    await openWith({ gtins: [], byHead: JSON.stringify(result([head(FX_HEAD, [store('amiami', 'JPY', [o])])])), byGtin: {} });
+    expect(rows('AmiAmi')[0]).toHaveTextContent('Seen Nov 21, 2026');
+    expect(rows('AmiAmi')[0]).not.toHaveTextContent('Oct 2');
   });
 
   it('a deposit beside a known price is shown as the deposit, after the price', async () => {

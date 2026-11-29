@@ -10,6 +10,7 @@ import { localSession } from '../local/session';
 import { useAuthPhase } from '../local/useLocal';
 import { useOnlineStatus } from './useOnlineStatus';
 import { CompareShapeError, readCompare, type CompareView, type HeadView } from '../prices/compareView';
+import { groupStores } from '../prices/storeGroups';
 import { isFixtureMode } from '../dev-fixtures/fixtures';
 import { getFixtureStores, type StoreFixture } from '../dev-fixtures/storeFixtures';
 
@@ -34,9 +35,9 @@ export class StorePricesError extends Error {
 }
 
 export interface StorePrices {
-  /** The figure's own head (or the survivor it was merged into), with its stores and editions. */
+  /** The figure's own head (or the survivor it was merged into), with its stores and the rest of its own set (groupStores). */
   own: HeadView[];
-  /** Heads the figure's barcodes name that are not this figure: shown apart, with no pick across them. */
+  /** The other heads the figure's barcodes name, one per edition_of group: shown apart, with no pick across them. */
   sameBarcode: HeadView[];
   /** Something was withheld from this caller (coverage.redacted). */
   redacted: boolean;
@@ -65,9 +66,7 @@ export async function gatherStorePrices(ask: CompareAsk, headId: string, gtins: 
   }
   let redacted = own!.value.redacted.length > 0 || view.redacted.length > 0;
   let skipped = view.skipped;
-  // the figure's own editions too: edition_of is not a redirect, so a barcode of an edition answers the edition as a head
-  const seen = new Set([headId, ...view.heads.flatMap((h) => [h.id, ...h.editions.map((e) => e.id)])]);
-  const sameBarcode: HeadView[] = [];
+  const answers: HeadView[][] = [];
   let checked = 0;
   let failed = false;
   for (const answer of byGtin) {
@@ -85,13 +84,10 @@ export async function gatherStorePrices(ask: CompareAsk, headId: string, gtins: 
     checked++;
     skipped += other.skipped;
     redacted ||= answer.value.redacted.length > 0 || other.redacted.length > 0;
-    for (const h of other.heads) {
-      if (seen.has(h.id)) continue;
-      seen.add(h.id);
-      sameBarcode.push(h);
-    }
+    answers.push(other.heads);
   }
-  return { own: view.heads, sameBarcode, redacted, skipped, barcodes: { checked, total: unique.length, failed } };
+  // one pass over every answer: the figure's own set first, every other id in exactly one same-barcode group
+  return { ...groupStores(headId, view.heads, answers), redacted, skipped, barcodes: { checked, total: unique.length, failed } };
 }
 
 /** The dev fixtures' answers (?fxstores=<case>): by head, whatever the head; by barcode, the case's own. */

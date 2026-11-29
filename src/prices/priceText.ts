@@ -106,13 +106,50 @@ function inclusion(what: 'Tax' | 'Shipping', v: string | undefined): string {
 }
 export const taxText = (v: string | undefined): string => inclusion('Tax', v);
 
-const NOT_ORDERABLE: Record<string, string> = { order_closed: 'orders closed', not_yet_open: 'not open' };
-/** The spine's orderability verdict, for an offer that is not plainly orderable: undefined when it is ORDERABLE. */
-export function orderabilityText(verdict: string, qualifier: string): string | undefined {
-  if (verdict === 'ORDERABLE') return undefined;
-  if (verdict !== 'NOT_ORDERABLE') return "Can't confirm it can be ordered";
-  if (qualifier === '') return "Can't order now";
-  const why = Object.hasOwn(NOT_ORDERABLE, qualifier) ? NOT_ORDERABLE[qualifier]! : words(qualifier);
-  return qualifier === 'not_yet_open' ? `Can't order yet: ${why}` : `Can't order now: ${why}`;
+export interface VerdictWords {
+  /** The verdict line; absent when there is nothing to say (an orderable offer). */
+  text?: string;
+  /** The store's own availability label would contradict the line (a "Preorder" beside an ended window): left out. */
+  hideAvailability: boolean;
+  /** Says no more than a stale row's "not seen recently" line already does: left out there. */
+  quietWhenStale: boolean;
+}
+
+const UNCONFIRMED = "Can't confirm it can be ordered";
+const orderable: VerdictWords = { hideAvailability: false, quietWhenStale: true };
+const blocked = (text: string): VerdictWords => ({ text, hideAvailability: true, quietWhenStale: false });
+const unconfirmed = (text = UNCONFIRMED): VerdictWords => ({ text, hideAvailability: false, quietWhenStale: true });
+
+/**
+ * Every verdict + qualifier pair fc-aggregation's orderability ladder emits (src/read/orderability.ts), in words. A
+ * blocking verdict, an ended order window (step 6 sends UNKNOWN + order_window_ended, whatever the store's state said)
+ * and a store asking to confirm each replace the store's availability label; the "can't confirm" ones stay quiet on a
+ * stale row, whose own line already says the offer is unconfirmed.
+ */
+export const VERDICT_WORDS: Record<string, Record<string, VerdictWords>> = {
+  ORDERABLE: { in_hand: orderable, preorder: orderable, backorder: orderable, made_to_order: orderable, open_order: orderable },
+  NOT_ORDERABLE: {
+    sold_out: blocked("Can't order now: sold out"),
+    discontinued: blocked("Can't order now: discontinued"),
+    order_closed: blocked("Can't order now: orders closed"),
+    not_yet_open: blocked('Not open for orders yet'),
+  },
+  UNKNOWN: {
+    order_window_ended: blocked('Order window ended'),
+    check_required: blocked('The store must confirm it can be ordered'),
+    no_signal: unconfirmed(),
+    unobserved: unconfirmed(),
+    not_reobserved: unconfirmed("Not re-checked: can't confirm it can be ordered"),
+    stale: unconfirmed(),
+  },
+};
+
+/** The words for the spine's verdict; a pair the table does not know reads by its verdict alone. */
+export function verdictWords(verdict: string, qualifier: string): VerdictWords {
+  const byVerdict = Object.hasOwn(VERDICT_WORDS, verdict) ? VERDICT_WORDS[verdict]! : undefined;
+  if (byVerdict !== undefined && Object.hasOwn(byVerdict, qualifier)) return byVerdict[qualifier]!;
+  if (verdict === 'ORDERABLE') return orderable;
+  if (verdict === 'NOT_ORDERABLE') return blocked(qualifier === '' ? "Can't order now" : `Can't order now: ${words(qualifier)}`);
+  return unconfirmed();
 }
 export const shippingText = (v: string | undefined): string => inclusion('Shipping', v);

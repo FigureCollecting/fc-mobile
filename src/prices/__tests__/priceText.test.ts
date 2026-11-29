@@ -1,7 +1,7 @@
 // PRC-1: the words and numbers the Stores section shows. A price is formatted from its string amount, never through
 // Number(), so a long amount keeps every digit; an amount or a currency Intl cannot take is shown as it was sent.
 import { describe, expect, it } from 'vitest';
-import { availabilityText, conditionText, formatDay, formatMoney, moneyLabel, offerTypeText, orderabilityText, shippingText, storeName, taxText } from '../priceText';
+import { VERDICT_WORDS, availabilityText, conditionText, formatDay, formatMoney, moneyLabel, offerTypeText, shippingText, storeName, taxText, verdictWords } from '../priceText';
 
 describe('formatMoney', () => {
   it('formats the native currency from the string amount', () => {
@@ -84,15 +84,48 @@ describe('labels', () => {
     expect(shippingText('free_over_x')).toBe('Shipping: free over x');
   });
 
-  it('the spine\'s orderability verdict in words: nothing for orderable, a "can\'t order" line otherwise', () => {
-    expect(orderabilityText('ORDERABLE', 'preorder')).toBeUndefined();
-    expect(orderabilityText('NOT_ORDERABLE', 'order_window_ended')).toBe("Can't order now: order window ended");
-    expect(orderabilityText('NOT_ORDERABLE', 'sold_out')).toBe("Can't order now: sold out");
-    expect(orderabilityText('NOT_ORDERABLE', 'order_closed')).toBe("Can't order now: orders closed");
-    expect(orderabilityText('NOT_ORDERABLE', 'not_yet_open')).toBe("Can't order yet: not open");
-    expect(orderabilityText('NOT_ORDERABLE', 'some_new_reason')).toBe("Can't order now: some new reason");
-    expect(orderabilityText('NOT_ORDERABLE', '')).toBe("Can't order now");
-    expect(orderabilityText('UNKNOWN', 'no_signal')).toBe("Can't confirm it can be ordered");
-    expect(orderabilityText('SOMETHING_NEW', 'x')).toBe("Can't confirm it can be ordered");
+});
+
+// Every verdict + qualifier pair the spine can emit (fc-aggregation src/read/orderability.ts at ade0949):
+//   ORDERABLE: step 3 in_hand / backorder, step 4 open_order, step 5 in_hand (in_stock) / preorder / backorder / made_to_order;
+//   NOT_ORDERABLE: step 2 ceiling and step 5 sold_out / discontinued / order_closed, step 5 not_yet_open (step 6 never re-labels these);
+//   UNKNOWN: step 0 unobserved, step 1 / 2 not_reobserved, step 5 no_signal / check_required, step 6 order_window_ended
+//   (any ended window or passed deadline, whatever the rung above said), step 8 stale, step 9 unobserved.
+// (The Qualifier type also names available_unspecified and listing_level; no rung emits them.)
+// [verdict, qualifier, the line drawn (undefined = none), the store's availability label hidden, quiet on a stale row]
+const SPINE_PAIRS: Array<[string, string, string | undefined, boolean, boolean]> = [
+  ['ORDERABLE', 'in_hand', undefined, false, true],
+  ['ORDERABLE', 'preorder', undefined, false, true],
+  ['ORDERABLE', 'backorder', undefined, false, true],
+  ['ORDERABLE', 'made_to_order', undefined, false, true],
+  ['ORDERABLE', 'open_order', undefined, false, true],
+  ['NOT_ORDERABLE', 'sold_out', "Can't order now: sold out", true, false],
+  ['NOT_ORDERABLE', 'discontinued', "Can't order now: discontinued", true, false],
+  ['NOT_ORDERABLE', 'order_closed', "Can't order now: orders closed", true, false],
+  ['NOT_ORDERABLE', 'not_yet_open', 'Not open for orders yet', true, false],
+  ['UNKNOWN', 'order_window_ended', 'Order window ended', true, false],
+  ['UNKNOWN', 'check_required', 'The store must confirm it can be ordered', true, false],
+  ['UNKNOWN', 'no_signal', "Can't confirm it can be ordered", false, true],
+  ['UNKNOWN', 'unobserved', "Can't confirm it can be ordered", false, true],
+  ['UNKNOWN', 'not_reobserved', "Not re-checked: can't confirm it can be ordered", false, true],
+  ['UNKNOWN', 'stale', "Can't confirm it can be ordered", false, true],
+];
+
+describe('verdictWords: the spine\'s orderability verdict, from one table', () => {
+  it.each(SPINE_PAIRS)('%s + %s', (verdict, qualifier, text, hideAvailability, quietWhenStale) => {
+    expect(verdictWords(verdict, qualifier)).toEqual({ ...(text === undefined ? {} : { text }), hideAvailability, quietWhenStale });
+  });
+
+  it('the table is exactly the pairs the spine emits: no pair missing, none it never sends', () => {
+    expect(Object.entries(VERDICT_WORDS).flatMap(([v, qs]) => Object.keys(qs).map((q) => `${v}+${q}`)).sort()).toEqual(SPINE_PAIRS.map(([v, q]) => `${v}+${q}`).sort());
+  });
+
+  it('a pair the table does not know reads by its verdict, its qualifier in plain words', () => {
+    expect(verdictWords('NOT_ORDERABLE', 'some_new_reason')).toEqual({ text: "Can't order now: some new reason", hideAvailability: true, quietWhenStale: false });
+    expect(verdictWords('NOT_ORDERABLE', '')).toEqual({ text: "Can't order now", hideAvailability: true, quietWhenStale: false });
+    expect(verdictWords('UNKNOWN', 'some_new_reason')).toEqual({ text: "Can't confirm it can be ordered", hideAvailability: false, quietWhenStale: true });
+    expect(verdictWords('ORDERABLE', 'some_new_reason')).toEqual({ hideAvailability: false, quietWhenStale: true });
+    expect(verdictWords('SOMETHING_NEW', 'x')).toEqual({ text: "Can't confirm it can be ordered", hideAvailability: false, quietWhenStale: true });
+    expect(verdictWords('UNKNOWN', 'toString')).toEqual({ text: "Can't confirm it can be ordered", hideAvailability: false, quietWhenStale: true });
   });
 });

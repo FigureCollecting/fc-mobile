@@ -1,6 +1,7 @@
 // PRC-1 (STORES-TAB v1): Compare answers for the figure card's Stores section, hand-written from the spine's shapes
 // (fc-aggregation src/read/compare.ts CompareResult / HeadGroup / StoreOffers / Offer, orderability.ts
-// OrderabilityVerdict) until PRC-0's golden vectors exist. The vitest suites read them, and so does the dev fixture mode
+// OrderabilityVerdict) until PRC-0's golden vectors exist; the edge cases (editions, ended windows, stale deposits) are also
+// covered by the spine's own output in spineCompare.ts. The vitest suites read them, and so does the dev fixture mode
 // (`?fxstores=<case>` with `?fxphotos=1`, which gives every fixture figure a local item): no session, no coordinator.
 // Amounts are strings, timestamps ISO-8601 UTC, as JSON.stringify of the spine's CompareResult gives them; every one at
 // noon UTC, so its day is the same day in any reader's time zone the tests run in.
@@ -128,13 +129,13 @@ const amiami = store(
   ],
   { lowestOrderable: { new: pick('12800', 'JPY') } },
 );
-/** The showcase's AmiAmi: also an ended early-bird preorder (NOT_ORDERABLE) and an offer the spine flags edition-ambiguous. */
+/** The showcase's AmiAmi: also an early bird whose window ended (UNKNOWN + order_window_ended, the spine's step 6) and an offer the spine flags edition-ambiguous. */
 const amiamiShowcase = store(
   'amiami',
   'JPY',
   [
     ...(amiami.offers as unknown[]),
-    offer({ offerType: 'early_bird', price: { amount: '11000', currency: 'JPY' }, availability: { state: 'preorder' }, verdict: { verdict: 'NOT_ORDERABLE', qualifier: 'order_window_ended' } }),
+    offer({ offerType: 'early_bird', price: { amount: '11000', currency: 'JPY', endsAt: '2026-11-10T12:00:00.000Z' }, availability: { state: 'preorder' }, verdict: { verdict: 'UNKNOWN', qualifier: 'order_window_ended' } }),
     { ...offer({ price: { amount: '19800', currency: 'JPY' }, availability: { state: 'preorder' } }), editionAmbiguous: true },
   ],
   { lowestOrderable: { new: pick('12800', 'JPY') } },

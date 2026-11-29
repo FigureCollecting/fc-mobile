@@ -5,7 +5,7 @@ import { useBackToClose } from '../../hooks/useBackToClose';
 import { BARCODES_MAX, StorePricesError, useStorePrices, type StorePrices, type StorePricesFailure } from '../../hooks/useStorePrices';
 import type { LocalFigure } from '../../local/figures';
 import type { GroupView, HeadView, Money, OfferView, StoreView } from '../../prices/compareView';
-import { availabilityText, conditionText, formatDay, formatMoney, moneyLabel, offerTypeText, orderabilityText, shippingText, storeName, taxText } from '../../prices/priceText';
+import { availabilityText, conditionText, formatDay, formatMoney, moneyLabel, offerTypeText, shippingText, storeName, taxText, verdictWords } from '../../prices/priceText';
 
 /**
  * PRC-1 (STORES-TAB v1): the figure card's Stores section. One block per store, in the order the spine sends them, with
@@ -112,7 +112,7 @@ function Prices({ data }: { data: StorePrices }) {
 }
 
 function Edition({ edition, redacted }: { edition: GroupView; redacted: boolean }) {
-  const label = edition.label ?? 'Another edition';
+  const label = edition.label ?? (edition.kind === 'parent' ? 'Main listing' : 'Another edition');
   return (
     <div class="stores-sheet__group stores-sheet__edition" role="group" aria-label={`Edition: ${label}`}>
       <h3 class="stores-sheet__group-title">{label}</h3>
@@ -207,9 +207,11 @@ function OfferRow({ offer, redacted, mfc }: { offer: OfferView; redacted: boolea
   const stale = offer.verdict?.freshness === 'stale';
   // price_claim.as_of is the time of each observation: the day the price (or, with none, the deposit) was last seen
   const day = formatDay(offer.price?.asOf ?? offer.deposit?.asOf);
-  const notOrderable = offer.verdict?.verdict === 'NOT_ORDERABLE';
-  // the stale line already says an old offer is unconfirmed; MFC is not a store
-  const verdict = mfc || offer.verdict === undefined || (stale && !notOrderable) ? undefined : orderabilityText(offer.verdict.verdict, offer.verdict.qualifier);
+  // the spine's verdict in words (one table: priceText VERDICT_WORDS); MFC is not a store
+  const words = mfc || offer.verdict === undefined ? undefined : verdictWords(offer.verdict.verdict, offer.verdict.qualifier);
+  const blocked = words?.hideAvailability === true;
+  // the stale line already says an old offer is unconfirmed
+  const verdict = words === undefined || (stale && words.quietWhenStale) ? undefined : words.text;
   const labels = [
     offer.editionAmbiguous ? 'May be another edition' : undefined,
     ...(mfc
@@ -219,12 +221,12 @@ function OfferRow({ offer, redacted, mfc }: { offer: OfferView; redacted: boolea
           offerTypeText(offer.offerType),
           offer.price === undefined ? undefined : taxText(offer.price.taxInclusion),
           offer.price === undefined ? undefined : shippingText(offer.price.shippingInclusion),
-          // a store's "preorder" is not drawn beside the spine's "can't order now"
-          offer.availability === undefined || notOrderable ? undefined : availabilityText(offer.availability.state),
+          // a store's "preorder" is not drawn beside the spine's "can't order now" or "order window ended"
+          offer.availability === undefined || blocked ? undefined : availabilityText(offer.availability.state),
         ]),
   ].filter((l): l is string => l !== undefined);
   return (
-    <li class="stores-sheet__offer" data-stale={String(stale)} data-verdict={offer.verdict?.verdict} data-edition-ambiguous={offer.editionAmbiguous ? 'true' : undefined}>
+    <li class="stores-sheet__offer" data-stale={String(stale)} data-verdict={offer.verdict?.verdict} data-blocked={blocked ? 'true' : undefined} data-edition-ambiguous={offer.editionAmbiguous ? 'true' : undefined}>
       <div class="stores-sheet__amounts">
         <MainPrice offer={offer} stale={stale} />
         {offer.price !== undefined && offer.deposit !== undefined && <span class="stores-sheet__aside">{`Deposit ${formatMoney(offer.deposit)}`}</span>}
@@ -381,7 +383,7 @@ const CSS = `
   }
 
   .stores-sheet__offer[data-stale='true'] .stores-sheet__price,
-  .stores-sheet__offer[data-verdict='NOT_ORDERABLE'] .stores-sheet__price {
+  .stores-sheet__offer[data-blocked='true'] .stores-sheet__price {
     color: var(--text-secondary);
   }
 

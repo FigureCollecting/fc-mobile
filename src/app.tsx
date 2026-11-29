@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef } from 'preact/hooks';
 import { lazy, Suspense } from 'preact/compat';
+import type { ComponentChildren } from 'preact';
 import { useLocation } from 'wouter';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { appQueryClient } from './queryClient';
@@ -66,9 +67,14 @@ function AppInner() {
   );
 }
 
+/** The app's query wiring: its one QueryClient, with no persister (answers live in memory only; the Stores section relies on that). */
+export function AppQueryProvider({ children }: { children: ComponentChildren }) {
+  return <QueryClientProvider client={appQueryClient}>{children}</QueryClientProvider>;
+}
+
 export function App() {
   return (
-    <QueryClientProvider client={appQueryClient}>
+    <AppQueryProvider>
       <AppInner />
       <ToastContainer />
       {/* Outside AppInner so it shows over onboarding too. The iOS install
@@ -77,6 +83,6 @@ export function App() {
         <UpdatePrompt />
         <UpdatedNotice />
       </div>
-    </QueryClientProvider>
+    </AppQueryProvider>
   );
 }

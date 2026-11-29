@@ -47,6 +47,12 @@ export const HAT_DOUBLE_TAP = { tapMs: 250, gapMs: 300 } as const;
  */
 export const HAT_CENTRE_PX = HAT_KNOB_PX / 2;
 /**
+ * NAV-1127 N1 (b), R7 (Ross, open): the reset's cue on the hat (NavHatFace): (a) the knob carries the reset arrow and the
+ * ring's arrows show the mode, or (b) the knob keeps the mode's glyph with a small reset arrow at its centre.
+ */
+export type HatResetGlyph = 'a' | 'b';
+export const HAT_RESET_GLYPH: HatResetGlyph = 'a';
+/**
  * NAV-1127 N1 hint (Ross 11-27): "Double-tap the centre to reset" shows once the view has stood zoomed or off-front this
  * long (ms) with no finger down, for `showMs` (fading in and out), at most `times` times on a device (R6 a).
  */

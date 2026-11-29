@@ -162,6 +162,8 @@ const styles = `
     color: ${NAV_GLYPH};
     pointer-events: none;
   }
+  /* NAV-1127 R7 (b) only: the small reset arrow at the knob's centre, on a disc of the knob's own colour over the mode's glyph */
+  .nav-hat__glyph.nav-hat__reset { inset: 33%; width: 34%; height: 34%; border-radius: 50%; background: var(--nav-knob); }
   /* NAV-EYE: Look's thin teal outline on the whole fused outline, the ring and the eye's bubble, and the seam */
   .nav-hat[data-mode='look'] .nav-hat__outline, .nav-hat[data-mode='look'] .nav-hat__seam { stroke: var(--nav-teal); }
   /* the eye: its box is its bubble (navEyeShape's EYE), outside the ring at EYE_SLOT_DEG; a share of the hat's box, as

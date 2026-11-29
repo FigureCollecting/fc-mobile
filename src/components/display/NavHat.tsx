@@ -20,6 +20,7 @@ import type { JogTarget, LookDrive } from '../../stores/jog';
 import { navModeNow, setTempLook, toggleNavMode, useNavMode, type NavMode } from '../../stores/navMode';
 import { JOG_DEAD_PX, JOG_FULL_PX, jogDetents, jogSpeed } from './casePose';
 import { NavEye } from './NavEye';
+import { HatFace } from './NavHatFace';
 import { FUSED_PATH, RING_PATH, SEAM_PATH } from './navEyeShape';
 import { HAT_CENTRE_PX, HAT_DOUBLE_TAP, HAT_KNOB_PX } from './navTuning';
 
@@ -56,28 +57,7 @@ interface Drive {
   band: number;
 }
 
-/** The four arrows, by the way each points (degrees anticlockwise from the right): on the axes, clear of the eye's shoulder. */
-const ARROWS: readonly (readonly [number, string])[] = [
-  [0, '9 6 15 12 9 18'],
-  [90, '6 15 12 9 18 15'],
-  [180, '15 6 9 12 15 18'],
-  [270, '6 9 12 15 18 9'],
-];
-
 const LABEL: Record<NavMode, string> = { move: 'Move the camera: hold and drag', look: 'Look around: hold and drag' };
-
-/** The knob's glyph, the mode's cue that is no colour: a four-way cross for Move, a turning arrow for Look. */
-function Glyph({ mode }: { mode: NavMode }) {
-  return (
-    <svg class="nav-hat__glyph" data-glyph={mode} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      {mode === 'move' ? (
-        <path d="M12 4v16M4 12h16M9 7l3-3 3 3M9 17l3 3 3-3M7 9l-3 3 3 3M17 9l3 3-3 3" />
-      ) : (
-        <path d="M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4" />
-      )}
-    </svg>
-  );
-}
 
 /** NAV-1127 N1: whether (x, y) is on the hat's centre: within HAT_CENTRE_PX of the knob at rest, at its drawn scale. */
 function onCentre(hat: HTMLElement, x: number, y: number): boolean {
@@ -212,14 +192,7 @@ export function NavHat({ jog }: { jog: JogTarget }) {
         <path class="nav-hat__outline" d={look ? FUSED_PATH : RING_PATH} />
         {look && <path class="nav-hat__seam" d={SEAM_PATH} />}
       </svg>
-      {ARROWS.map(([deg, points]) => (
-        <svg key={deg} class={`nav-hat__arrow nav-hat__arrow--${deg}`} data-deg={deg} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points={points} />
-        </svg>
-      ))}
-      <span class="nav-hat__knob" aria-hidden="true">
-        <Glyph mode={mode} />
-      </span>
+      <HatFace mode={mode} />
       {look && <NavEye pressed={latched === 'look'} held={temp} onToggle={toggle} onSlide={adopt} />}
     </div>
   );

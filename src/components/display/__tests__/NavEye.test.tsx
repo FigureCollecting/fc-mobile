@@ -70,8 +70,9 @@ describe('the eye: what it is', () => {
     expect(b.getAttribute('aria-pressed')).toBe('false');
     expect(hat().dataset.mode).toBe('move');
     expect(hat().getAttribute('aria-label')).toMatch(/move the camera/i);
-    expect(hat().querySelector('[data-glyph="move"]')).not.toBeNull();
-    expect(hat().querySelector('[data-glyph="look"]')).toBeNull();
+    // NAV-1127 R7 a: the knob carries the reset arrow; Move's straight chevrons say the mode
+    expect(hat().querySelector('.nav-hat__knob [data-glyph="reset"]')).not.toBeNull();
+    expect(hat().querySelectorAll('.nav-hat__arrow[data-shape="chevron"]')).toHaveLength(4);
   });
 
   it('no Look offered: no eye, and the hat drives the jog whatever was latched', () => {
@@ -88,7 +89,7 @@ describe('the eye: what it is', () => {
 });
 
 describe('NAV-EYE (a): one tap on the eye latches Look', () => {
-  it('a tap sets aria-pressed, the teal cue, the rotate glyph, the Look label and a light haptic; the next hat drag turns (the Look drive), not moves', () => {
+  it('a tap sets aria-pressed, the teal cue, the curved arrows (NAV-1127 R7 a), the Look label and a light haptic; the next hat drag turns (the Look drive), not moves', () => {
     const t = jogOf();
     render(<NavHat jog={t} />);
     eyeDown(EYE);
@@ -98,7 +99,7 @@ describe('NAV-EYE (a): one tap on the eye latches Look', () => {
     expect(latched()).toBe('look');
     expect(hat().dataset.mode).toBe('look');
     expect(hat().getAttribute('aria-label')).toMatch(/look around/i);
-    expect(hat().querySelector('[data-glyph="look"]')).not.toBeNull();
+    expect(hat().querySelectorAll('.nav-hat__arrow[data-shape="curve"]')).toHaveLength(4);
     expect(hapticLight).toHaveBeenCalledTimes(1);
     hatDown(C);
     hatMove({ x: C.x + 30, y: C.y });

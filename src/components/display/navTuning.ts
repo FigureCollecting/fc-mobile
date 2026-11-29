@@ -36,10 +36,16 @@ export const EYE_HIT_PX = 48;
 /** A tap on the eye: at most this much travel (px) and this long (ms) from press to lift. */
 export const EYE_TAP = { slopPx: 10, ms: 500 } as const;
 /**
- * NAVLOOK 3b: a double tap on the hat toggles Move <-> Look: each tap at most `tapMs` long and still (inside the jog's
- * dead zone: a tap that starts a jog never counts), the second pressed at most `gapMs` after the first lifted.
+ * NAV-1127 N1 (was NAVLOOK 3b's toggle): a double tap on the hat's centre resets the view: each tap at most `tapMs` long
+ * and still (inside the jog's dead zone: a tap that starts a jog never counts), the second pressed at most `gapMs` after
+ * the first lifted.
  */
 export const HAT_DOUBLE_TAP = { tapMs: 250, gapMs: 300 } as const;
+/**
+ * NAV-1127 N1: the hat's centre, where a double tap resets (px from the knob's centre, at --nav-k 1): the knob's radius.
+ * Scaled with the knob as drawn (the mouse scale draws both smaller).
+ */
+export const HAT_CENTRE_PX = HAT_KNOB_PX / 2;
 /** Look's accent (an HSL triple; NAV_OPACITY.look): a thin outline on the eye and the ring while the hat drives Look. */
 export const NAV_TEAL = '172 55% 50%';
 

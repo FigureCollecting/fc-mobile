@@ -1569,3 +1569,77 @@ describe('the depth rocker\'s drive (NAV-DEPTH-3): the offered jog\'s depth move
     expect(host().dataset.focus).toBe('0');
   });
 });
+
+// NAV-1127 N3 (Ross 11-27): one reset, the hat's centre double-tap (the offered jog's reset) and the Reset view chip alike:
+// unzoomed AND front-facing, the eye where it stands; the focus from the frame centre. R5 a: the room's double-tap stays
+// the zoom's toggle and leaves the facing alone.
+describe('the reset (NAV-1127 N3): the offered jog\'s reset and the Reset view chip', () => {
+  const jog = () => useJogStore.getState().target!;
+  const zoomK = () => (JSON.parse(host().dataset.zoom!) as { k: number }).k;
+  /** A right-button look up and to the right, let go; then a pinch out: turned, pitched and zoomed. */
+  const turnedAndZoomed = () => {
+    drag({ x: 300, y: 150 }, { x: 120, y: 260 }, { button: 2, steps: 10 });
+    tick(500);
+    const turned = pose();
+    expect(Math.abs(turned.yaw)).toBeGreaterThan(5 * DEG);
+    expect(Math.abs(turned.pitch)).toBeGreaterThan(2 * DEG);
+    down(11, { x: 180, y: 260 });
+    down(12, { x: 260, y: 260 });
+    move(11, { x: 140, y: 260 });
+    move(12, { x: 300, y: 260 });
+    up(11, { x: 140, y: 260 });
+    up(12, { x: 300, y: 260 });
+    tick(500);
+    expect(zoomK()).toBeGreaterThan(1);
+    return turned;
+  };
+
+  beforeEach(() => useJogStore.setState({ target: null }));
+
+  it('(a) the jog offers a reset: from turned, pitched and zoomed it gives 1x, yaw 0 and pitch 0 at the same x/y/z', () => {
+    scene();
+    const turned = turnedAndZoomed();
+    expect(jog().reset).toBeTypeOf('function');
+    act(() => jog().reset!());
+    tick(50);
+    expect(zoomK()).toBe(1);
+    expect(pose()).toEqual({ ...turned, yaw: 0, pitch: 0 });
+    expect(screen.queryByRole('button', { name: 'Reset view' })).toBeNull();
+  });
+
+  it('(f) R4 a: the Reset view chip, zoomed and turned: one tap gives 1x and front-facing', () => {
+    scene();
+    const turned = turnedAndZoomed();
+    const chip = screen.getByRole('button', { name: 'Reset view' });
+    act(() => void fireEvent.click(chip));
+    tick(50);
+    expect(zoomK()).toBe(1);
+    expect(pose()).toEqual({ ...turned, yaw: 0, pitch: 0 });
+  });
+
+  it('the reset, unzoomed and turned: front-facing at once, the zoom untouched, and it stays there', () => {
+    scene();
+    drag({ x: 400, y: 200 }, { x: 60, y: 200 }, { button: 2, steps: 10 });
+    tick(500);
+    const turned = pose();
+    expect(turned.yaw).toBeGreaterThan(5 * DEG);
+    act(() => jog().reset!());
+    expect(pose()).toEqual({ ...turned, yaw: 0 });
+    expect(zoomK()).toBe(1);
+    tick(1000);
+    expect(pose()).toEqual({ ...turned, yaw: 0 });
+  });
+
+  it('R5 a: the room\'s double-tap, zoomed and turned, goes back to 1x and leaves the facing alone', () => {
+    scene();
+    const turned = turnedAndZoomed();
+    for (let i = 0; i < 2; i++) {
+      down(21 + i, { x: 220, y: 200 }, { pointerType: 'touch' });
+      up(21 + i, { x: 220, y: 200 });
+      tick(60);
+    }
+    tick(1000);
+    expect(zoomK()).toBe(1);
+    expect(pose()).toEqual(turned);
+  });
+});

@@ -15,6 +15,20 @@ import { project } from '../caseCamera';
 import { DRAWN_CABINETS_LIMIT, texelScale } from '../caseCull';
 import { DEPTH_DEAD } from '../caseDepth';
 
+// The scene's fit (NAV-DOLLY's sceneFit) as CabinetScene reads it, its cost passed through a test's hook when one is set
+// (none: the real fit, unchanged)
+const fitHook = vi.hoisted(() => ({ cost: null as null | ((cost: import('../caseBudget').SceneCost) => import('../caseBudget').SceneCost) }));
+vi.mock('../caseBudget', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../caseBudget')>();
+  return {
+    ...real,
+    sceneFit: (...args: Parameters<typeof real.sceneFit>) => {
+      const fit = real.sceneFit(...args);
+      return fitHook.cost ? { ...fit, cost: fitHook.cost(fit.cost) } : fit;
+    },
+  };
+});
+
 // NAV-1A, the Free camera, in the scene: MOVE and LOOK from one finger, the hold that arms Look without swallowing
 // a tap, the realism cone and its ease back, the pose held across a fold, the arrows and Reset from the frame-centre
 // cabinet, the side walls, and PINCH-1 as it was. jsdom lays nothing out: a client point is a frame point.
@@ -69,6 +83,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  fitHook.cost = null;
 });
 
 describe('Free camera (the only camera, NAV-GRAD): what the scene publishes and draws', () => {
@@ -1732,6 +1747,36 @@ describe('the depth rocker\'s drive (NAV-DEPTH-3): the offered jog\'s depth move
     expect(host().dataset.gesture).toBeUndefined();
     expect(root()).toBeGreaterThan(room);
     expect(root()).toBe(sharpest());
+  });
+
+  // APEX F1: on a walk in the fit can raise the figures' px per mm while it draws the mesh shelves coarser (the recheck's
+  // z 2151: fit.s 0.0884 to 0.125, fit.meshS 0.0884 to 0.0625); a step-up keeping the sharper mesh draws over the ceiling
+  it('LOD-STEP x NAV-DOLLY: a step-up where the fit wants the mesh coarser than the kept draws the mesh at the fit\'s', () => {
+    scene();
+    const far = sharpest();
+    const meshPx = () => Number(host().dataset.meshPxPerMm);
+    const kept = meshPx();
+    // from here on the fit draws the mesh two octaves under the opening's (fake: the figures' fit left as it is)
+    const coarse = kept / 4;
+    fitHook.cost = (cost) => ({ ...cost, meshS: Math.min(cost.meshS, coarse) });
+    press(1);
+    let stepped = -1;
+    const before: number[] = [];
+    for (let i = 0; i < 60 && stepped < 0; i++) {
+      before.push(meshPx());
+      frames(1);
+      if (sharpest() >= 1.5 * far) stepped = i;
+    }
+    expect(stepped).toBeGreaterThan(0);
+    // the walk in held the opening's mesh till the step-up, which draws it at the fit's, not at the kept sharper one
+    expect(before.every((m) => m === kept)).toBe(true);
+    expect(meshPx()).toBe(coarse);
+    const z = pose().z;
+    frames(1);
+    expect(pose().z).toBeLessThan(z);
+    act(() => depth().rate(0));
+    frames(10);
+    expect(meshPx()).toBe(coarse);
   });
 
   it('a stop with no depth drive running (after the hat alone) changes nothing', () => {

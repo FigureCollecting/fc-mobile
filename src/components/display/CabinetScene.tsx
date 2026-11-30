@@ -1584,10 +1584,11 @@ export function CabinetScene({
   // sharpens it)
   const fit = sceneFit(camera, budget, budget.figures(), fc.unturned(base.camera)).cost;
   // LOD-STEP (Ross 11-24): a held approach's step-up draws the figures at the fitted px per mm and keeps the room's and
-  // the mesh's (the last full render's: their faces re-rastered at the rest render, not at every step)
+  // the mesh's (the last full render's: their faces re-rastered at the rest render, not at every step), the mesh's never
+  // sharper than the fit's (APEX F1: a walk in can raise the figures' px per mm while the fit coarsens the mesh)
   const stepping = moving && fc.stepping();
   const s = stepping ? freeScene.current!.s : fit.s;
-  const meshS = stepping ? (freeScene.current!.meshS ?? fit.meshS) : fit.meshS;
+  const meshS = stepping ? Math.min(freeScene.current!.meshS ?? fit.meshS, fit.meshS) : fit.meshS;
   const draw: Draw = { view: cull, rect, s, meshS };
   // PINCH-1: Chrome rasters a layer under the perspective at the device pixel ratio per layer px, whatever the zoom
   // magnifies it by; so once a zoom settles the figures nearest the middle of the zoomed view are drawn at the zoom

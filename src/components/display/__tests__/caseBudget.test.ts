@@ -22,7 +22,8 @@ import {
   type Projector,
 } from '../caseBudget';
 import { EYE_MARGIN_MM, poseOf, withPose } from '../casePose';
-import type { FreeScene } from '../useFreeCamera';
+import { STEP_RATIO, type FreeScene } from '../useFreeCamera';
+import type { WallLayout } from '../packCabinets';
 import { COVER, COVER_PX, KLINGSBO_WALL, ROSS_WALL, freeSceneOf } from './freeDrivesScene';
 
 // NAV-1A (b), Ross 10-28: what the Free camera's scene would cost the GPU at a pose, before it is drawn there: each
@@ -466,5 +467,75 @@ describe('NAV-DOLLY: fitScale and meshScale', () => {
     // never under the coarsest a face is drawn at
     expect(meshScale(0.05, () => false)).toBe(0.025);
     expect(0.0125).toBeLessThan(1 / 64);
+  });
+});
+
+// APEX F1 (the batch recheck's sweep): a held walk in's step-up draws the figures at the fit's px per mm, the room's faces
+// at the last full render's (fixed px: no cost) and the mesh shelves at CabinetScene's choice, the kept px per mm unless
+// the fit wants them coarser. On a short frame with 1000+ small figures the fit raises the figures while it coarsens the
+// mesh; keeping the sharper mesh there drew up to 3.067 viewports.
+describe('APEX F1: a held walk in\'s step-ups stay under the ceiling the fit keeps', () => {
+  function rng(seed: number) {
+    let s = seed >>> 0;
+    return () => (s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  }
+  /** The recheck's small figures (40 to 60 mm wide, three rows a shelf, every front row plated), seeded. */
+  function smallFigures(wall: WallLayout, limit: number): BudgetFigure[] {
+    const r = rng(7);
+    const figures: BudgetFigure[] = [];
+    wall.cabinets.forEach((slot, cab) =>
+      slot.profile.surfaces.forEach((surface, i, all) => {
+        const clear = i + 1 < all.length ? all[i + 1].topMm - surface.topMm - 30 : 300;
+        for (let row = 0; row < 3; row++) {
+          for (let x = slot.leftMm + slot.profile.panels.sideMm + 5 + (row % 2) * 25; figures.length < limit; ) {
+            const w = 40 + r() * 20;
+            if (x + w > slot.rightMm - slot.profile.panels.sideMm) break;
+            const h = Math.min(clear, 90 + r() * 50);
+            const plate = row === 0 ? { a: [x, surface.topMm, 10] as Vec3, u: [w, 0, 0] as Vec3, v: [0, -17.2, 0] as Vec3 } : null;
+            figures.push({ cab, x0: x, x1: x + w, y0: surface.topMm, y1: surface.topMm + h, z: -60 - row * 110, tapMm: w, plate });
+            x += w + 10;
+          }
+        }
+      }),
+    );
+    return figures;
+  }
+  /** CabinetScene's mesh px per mm at a step-up (CabinetScene.tsx, LOD-STEP x NAV-DOLLY). */
+  const stepMeshS = (kept: number, fit: number) => Math.min(kept, fit);
+
+  it.each([
+    ['K7, 1000 figures, 443 x 300 (the worst: 3.067 kept)', KLINGSBO_WALL, 1000, 443, 300, 443 * 420, -400, 300],
+    ['K7, 1300 figures, 443 x 140', KLINGSBO_WALL, 1300, 443, 140, 443 * 280, 0, 0],
+    ['ROSS, 1300 figures, 443 x 220', ROSS_WALL, 1300, 443, 220, 443 * 360, 0, 0],
+    ['ROSS, 1000 figures, 443 x 220, eye 400 low', ROSS_WALL, 1000, 443, 220, 443 * 360, -400, 300],
+  ] as const)('%s', (_, wall, count, width, height, viewportPx, dy, dx) => {
+    const figures = smallFigures(wall, count);
+    const base = freeSceneOf({ wall, frame: { width, height }, viewportPx });
+    const budget = { ...base.budget, counts: wall.cabinets.map((_c, cab) => figures.filter((f) => f.cab === cab).length), figures: () => figures };
+    const project = projector(budget);
+    const p0 = poseOf(base.base);
+    const from = { ...p0, x: p0.x + dx, y: p0.y + dy };
+    const margin = Math.max(...base.boxes.map((b) => b.z1)) + EYE_MARGIN_MM;
+    const kept = project(withPose(base.base, from)).cost.meshS;
+    let figureS = freeTexelScale(withPose(base.base, from), budget.span);
+    let steps = 0;
+    let keptOver = 0;
+    for (let z = Math.round(from.z) - 5; z >= margin; z -= 5) {
+      const camera = withPose(base.base, { ...from, z });
+      const need = freeTexelScale(camera, budget.span);
+      if (need < STEP_RATIO * figureS) continue;
+      figureS = need;
+      steps++;
+      const { vp, cost } = project(camera);
+      // the fit's own walk is under the ceiling at every step-up
+      expect(vp, `fit at z ${z}`).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+      const meshMm2 = cost.mesh / (cost.meshS * cost.meshS);
+      const drawnAt = (meshS: number) => vp + (meshMm2 * meshS * meshS - cost.mesh) / budget.viewportPx;
+      expect(drawnAt(stepMeshS(kept, cost.meshS)), `step-up at z ${z}`).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+      if (drawnAt(kept) > SCENE_CEILING_VIEWPORTS) keptOver++;
+    }
+    expect(steps).toBeGreaterThan(1);
+    // the walk is one where keeping the sharper mesh would have drawn over it
+    expect(keptOver).toBeGreaterThan(0);
   });
 });

@@ -20,10 +20,11 @@ import { depth } from './navControls';
  * drops a glass shelf's thin front edge here and there, a few hundred px, which the page draws.) Full-page captures
  * only: a clipped capture re-renders through a viewport override, which hides the loss (NAV-OCCL verify, finding 4).
  *
- * That edge also draws differently from one capture to the next: a single step loses 300 to 617 px with nothing wrong, and
- * no one px threshold splits that from a vanish on the Fold8 (0.7k to 4k). So the walk fails on two things: a run of two
- * or more steps in a row over LOST_PX (a vanish lasts for many steps), or any one step over HARD_PX (above the noise, below
- * the smallest desktop vanish). A walk with a lone noisy step passes.
+ * That edge also draws differently from one capture to the next: with nothing wrong, a single step can lose up to 607 px
+ * (111 runs), more than a vanish loses at some Fold8 steps (345 to 800 px), so no count of lost pixels splits the two.
+ * Their shape does: the edge is a line 1 or 2 px wide, a vanish is a solid patch of a figure or a board. So only lost
+ * pixels inside a fully lost 3 x 3 block count (a 3 x 3 morphological opening of the lost-pixel mask), and any step that
+ * loses more than LOST_PX of those fails the walk.
  */
 
 test.describe.configure({ mode: 'parallel' });
@@ -37,23 +38,16 @@ const DELTA = 48;
 /** Steps of about this many mm (the vanish runs at the band ends are 50 to 150 mm long). */
 const STEP_MM = 30;
 
-/** A step "loses" parts above this many px. Before the fix a vanish lost 8k to 29k px on the desktop and 0.7k to 4k on the
- * Fold8's open panel; a glass shelf's thin edge, drawn differently from one capture to the next, loses 300 to 617 px at a
- * lone step (measured over 80 runs on three heads); after the fix a step loses 0 or 1 px. */
-const LOST_PX = 300;
-/** One step losing more than this fails the walk alone: above the highest edge noise (617 px), below the smallest desktop vanish (8k). */
-const HARD_PX = 2000;
+/** A step "loses" parts when more than this many px are lost after the 3 x 3 opening. Measured: with nothing wrong, the
+ * noisiest steps (up to 362 px before the opening, 30 runs) keep 0; a vanish keeps 343 px or more at a step on the Fold8's
+ * open panel and 300 or more on the desktop. (A glass edge 1 or 2 px thick that the old plane lost drops out too; the walk
+ * still fails on the figures and boards lost around it.) */
+const LOST_PX = 150;
 
-type Row = { z: number; s: number; plane: number; lost: number };
-/** The walk fails at a step that loses more than HARD_PX, or that loses more than LOST_PX with a neighbouring step also over it
- * (a vanish lasts for a run of steps; edge noise hits one step). */
-function lostSteps(rows: readonly Row[]): string[] {
-  return rows.flatMap((row, i) => {
-    const hard = row.lost > HARD_PX;
-    const run = row.lost > LOST_PX && ((rows[i - 1]?.lost ?? 0) > LOST_PX || (rows[i + 1]?.lost ?? 0) > LOST_PX);
-    return hard || run ? [`z ${row.z} (s ${row.s}, plane at ${row.plane} mm): ${row.lost} px lost${hard ? ' (over HARD_PX)' : ' (2+ steps in a row)'}`] : [];
-  });
-}
+type Row = { z: number; s: number; plane: number; raw: number; lost: number };
+/** The steps that lost more than LOST_PX px after the opening. */
+const lostSteps = (rows: readonly Row[]): string[] =>
+  rows.filter((row) => row.lost > LOST_PX).map((row) => `z ${row.z} (s ${row.s}, plane at ${row.plane} mm): ${row.lost} px lost (${row.raw} before the opening)`);
 const SIZES = [
   // what the canary drew for Ross (desktop, ~2000 px wide), and the Fold8's open panel
   { name: 'desktop 1920x1000', width: 1920, height: 1000, stopZ: 1000 },
@@ -103,17 +97,47 @@ const hideTabs = (page: Page) =>
 const differs = (a: Rgba, b: Rgba, i: number) =>
   Math.abs(a.data[i] - b.data[i]) > DELTA || Math.abs(a.data[i + 1] - b.data[i + 1]) > DELTA || Math.abs(a.data[i + 2] - b.data[i + 2]) > DELTA;
 
-/** Pixels inside `box` (CSS px at DPR 1) where `a` differs by more than DELTA on a channel from both references. */
-function lostPx(a: Rgba, [r1, r2]: readonly [Rgba, Rgba], box: { x: number; y: number; width: number; height: number }): number {
-  let n = 0;
-  const x1 = Math.min(a.width, Math.floor(box.x + box.width));
-  const y1 = Math.min(a.height, Math.floor(box.y + box.height));
+/**
+ * The pixels inside `box` (CSS px at DPR 1) where `a` differs by more than DELTA on a channel from both references (`raw`),
+ * and how many of them lie inside a 3 x 3 block that is lost whole (`lost`: the mask after a 3 x 3 opening, an erosion then
+ * a dilation; a line 1 or 2 px wide drops out, a solid patch keeps all but its ragged rim).
+ */
+function lostPx(a: Rgba, [r1, r2]: readonly [Rgba, Rgba], box: { x: number; y: number; width: number; height: number }): { raw: number; lost: number } {
+  const { width: w, height: h } = a;
+  const mask = new Uint8Array(w * h);
+  let raw = 0;
+  const x1 = Math.min(w, Math.floor(box.x + box.width));
+  const y1 = Math.min(h, Math.floor(box.y + box.height));
   for (let y = Math.max(0, Math.ceil(box.y)); y < y1; y++)
     for (let x = Math.max(0, Math.ceil(box.x)); x < x1; x++) {
-      const i = (y * a.width + x) * 4;
-      if (differs(a, r1, i) && differs(a, r2, i)) n++;
+      const i = (y * w + x) * 4;
+      if (differs(a, r1, i) && differs(a, r2, i)) {
+        mask[y * w + x] = 1;
+        raw++;
+      }
     }
-  return n;
+  // erosion: the centres of the 3 x 3 blocks lost whole
+  const whole = (x: number, y: number) => {
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (!mask[(y + dy) * w + x + dx]) return false;
+    return true;
+  };
+  const centre = new Uint8Array(w * h);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) if (mask[y * w + x] && whole(x, y)) centre[y * w + x] = 1;
+  // dilation: a lost pixel counts when a centre lies within 1 px of it
+  let lost = 0;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      if (!mask[y * w + x]) continue;
+      search: for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const [cx, cy] = [x + dx, y + dy];
+          if (cx >= 0 && cy >= 0 && cx < w && cy < h && centre[cy * w + cx]) {
+            lost++;
+            break search;
+          }
+        }
+    }
+  return { raw, lost };
 }
 
 async function open(page: Page, size: { width: number; height: number }) {
@@ -157,8 +181,8 @@ for (const size of SIZES) {
     const frame = (await page.locator('.cabinet-scene__frame').boundingBox())!;
     const box = { x: frame.x, y: frame.y, width: frame.width, height: Math.min(frame.height, size.height - frame.y) };
     const wall = JSON.parse((await page.locator('.cabinet-scene').getAttribute('data-wall'))!) as number[][];
-    const rows: { z: number; s: number; plane: number; lost: number; elements: number }[] = [];
-    const control: { z: number; plane: number; lost: number }[] = [];
+    const rows: (Row & { elements: number })[] = [];
+    const control: { z: number; plane: number; raw: number; lost: number }[] = [];
     let st = await state(page);
     const z0 = st.cam.z;
     let hold = 120;
@@ -183,12 +207,11 @@ for (const size of SIZES) {
       if (oldPlane >= 60 && oldPlane <= 180 && control.length < 4) {
         await setTransform(page, withScale(st.transform, 1));
         await settle(page, 150);
-        control.push({ z: Math.round(st.cam.z), plane: Math.round(oldPlane), lost: lostPx(decodePng(await page.screenshot()), refs, box) });
+        control.push({ z: Math.round(st.cam.z), plane: Math.round(oldPlane), ...lostPx(decodePng(await page.screenshot()), refs, box) });
       }
       await setTransform(page, st.transform);
       await settle(page, 150);
-      const lost = lostPx(a, refs, box);
-      rows.push({ z: Math.round(st.cam.z), s: st.s, plane: Math.round(st.cam.z - st.cam.focalPx / (k * st.s)), lost, elements: st.elements });
+      rows.push({ z: Math.round(st.cam.z), s: st.s, plane: Math.round(st.cam.z - st.cam.focalPx / (k * st.s)), ...lostPx(a, refs, box), elements: st.elements });
       const before = st.cam.z;
       await push(page, hold);
       st = await state(page);

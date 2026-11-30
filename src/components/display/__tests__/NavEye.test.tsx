@@ -490,6 +490,50 @@ describe('NAV-1127 N1: a double tap on the hat centre resets the view; the mode 
     expect(t.reset).not.toHaveBeenCalled();
   });
 
+  it('two 320 ms presses 150 ms apart on the centre reset the view (a phone-speed double tap)', () => {
+    const t = mount();
+    tap(C, 320);
+    wait(150);
+    tap(C, 320);
+    expect(t.reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 450 ms press is a hold, not a tap: it never pairs, before or after a tap', () => {
+    const t = mount();
+    tap(C, 450);
+    wait(100);
+    tap();
+    wait(100);
+    tap(C, 450);
+    expect(t.reset).not.toHaveBeenCalled();
+  });
+
+  it('a slow drag past the dead zone never counts, even under the tap time', () => {
+    const t = mount();
+    const far = { x: C.x + JOG_DEAD_PX + 2, y: C.y };
+    for (let i = 0; i < 2; i++) {
+      hatDown(C);
+      hatMove(far);
+      wait(300);
+      hatUp(far);
+      wait(100);
+    }
+    expect(t.reset).not.toHaveBeenCalled();
+  });
+
+  it('a 350 ms hold that moves 5 px stays inside the dead zone: it starts no jog and still counts as a tap', () => {
+    const t = mount();
+    for (let i = 0; i < 2; i++) {
+      hatDown(C);
+      hatMove({ x: C.x + 5, y: C.y });
+      wait(350);
+      hatUp({ x: C.x + 5, y: C.y });
+      wait(100);
+    }
+    expect(t.start).not.toHaveBeenCalled();
+    expect(t.reset).toHaveBeenCalledTimes(1);
+  });
+
   it('two taps with more than 10 px of travel (a steering correction) do not reset: each started a jog', () => {
     const t = mount();
     for (let i = 0; i < 2; i++) {

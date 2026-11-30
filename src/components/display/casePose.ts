@@ -465,6 +465,11 @@ export function resetApplies(pose: Pose, framing: Pose): boolean {
   );
 }
 
+/** NAV-1127 N1 hint: the pose faces off front by more than a glance (resetApplies' angle; front is yaw 0, pitch 0). */
+export function offFront(pose: Pose): boolean {
+  return Math.abs(pose.yaw) > RESET_ANGLE || Math.abs(pose.pitch) > RESET_ANGLE;
+}
+
 /** Where Reset view takes the pose: the framing, turned straight. */
 export function resetTarget(framing: Pose): Pose {
   return { ...framing, yaw: 0 };

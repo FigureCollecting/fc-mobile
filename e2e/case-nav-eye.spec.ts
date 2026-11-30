@@ -584,24 +584,23 @@ test('NAVLOOK 2a: the eye pressed and slid onto the hat Looks while held (Move l
   await hatBy(page, JOG_FULL_PX / 2, 0, 400);
   const walked = await cameraOf(page);
   expect(walked.x, 'the next press walks').toBeGreaterThan(rested.x);
-  expect(walked.yaw).toBe(rested.yaw);
+  // NAV-1127 N4 (Ross 11-27): a Move faces front first
+  expect(rested.yaw).toBeGreaterThan(0);
+  expect(walked.yaw).toBe(0);
 });
 
-test('NAVLOOK 3b: two short, still taps on the hat toggle Look and two more Move; taps with travel, or far apart, do not', async ({ page }) => {
+// NAV-1127 N1 (Ross 11-27): the hat's double tap resets the view now; it never toggles the mode (nav-1127.spec has the reset)
+test('NAV-1127 N1 (was NAVLOOK 3b): two short, still taps on the hat centre never toggle the mode; taps with travel, or far apart, do nothing either', async ({ page }) => {
   await openFree(page, COVER);
   const at = await centreOf(hat(page));
   const start = await cameraOf(page);
   await touchTap(page, at.x, at.y);
   await page.waitForTimeout(80);
   await touchTap(page, at.x + 2, at.y + 1);
-  await expect(eye(page)).toHaveAttribute('aria-pressed', 'true');
-  await expect(hat(page)).toHaveAttribute('data-mode', 'look');
-  expect(await cameraOf(page), 'the taps moved nothing').toEqual(start);
-  await page.waitForTimeout(HAT_DOUBLE_TAP.gapMs + 100);
-  await touchTap(page, at.x, at.y);
-  await page.waitForTimeout(80);
-  await touchTap(page, at.x, at.y);
+  await settle(page, 200);
   await expect(eye(page)).toHaveAttribute('aria-pressed', 'false');
+  await expect(hat(page)).toHaveAttribute('data-mode', 'move');
+  expect(await cameraOf(page), 'the taps moved nothing (the view was front already)').toEqual(start);
   await page.waitForTimeout(HAT_DOUBLE_TAP.gapMs + 100);
   // far apart: two taps, no toggle
   await touchTap(page, at.x, at.y);

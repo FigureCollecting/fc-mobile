@@ -1700,17 +1700,21 @@ describe('the depth rocker\'s drive (NAV-DEPTH-3): the offered jog\'s depth move
     const far = sharpest();
     const root = () => Number((document.querySelector('.cabinet-scene__root') as HTMLElement).style.getPropertyValue('--s'));
     const room = root();
+    // NAV-DOLLY's mesh shelves: their own px per mm, kept through a step-up as the room's faces are
+    const meshPx = () => Number(host().dataset.meshPxPerMm);
+    const mesh = meshPx();
     press(1);
-    const seen: { z: number; figures: number; room: number }[] = [];
+    const seen: { z: number; figures: number; room: number; mesh: number }[] = [];
     for (let i = 0; i < 60; i++) {
       frames(1);
-      seen.push({ z: pose().z, figures: sharpest(), room: root() });
+      seen.push({ z: pose().z, figures: sharpest(), room: root(), mesh: meshPx() });
     }
-    // still closing in when the figures were sharpened, the room still at the opening's
+    // still closing in when the figures were sharpened, the room and the mesh still at the opening's
     const stepped = seen.findIndex((f) => f.figures >= 1.5 * far);
     expect(stepped).toBeGreaterThan(0);
     expect(seen[stepped + 1].z).toBeLessThan(seen[stepped].z);
     expect(seen.slice(0, 59).every((f) => f.room === room)).toBe(true);
+    expect(seen.slice(0, 59).every((f) => f.mesh === mesh)).toBe(true);
     act(() => depth().rate(0));
     frames(10);
     expect(sharpest()).toBeCloseTo(Math.SQRT1_2, 6);

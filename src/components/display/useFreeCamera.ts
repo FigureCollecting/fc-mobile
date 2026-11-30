@@ -14,6 +14,7 @@ import { cssSceneTransform, type Camera, type Vec3 } from './caseCamera';
 import { DEPTH_STOP_MM, aheadMm, depthSpeed, dollyStep } from './caseDepth';
 import { capSpanMm, frameSpanMm, yawCapRad, type Box, type RoomSpan } from './caseFraming';
 import { DRAWN_CABINETS_LIMIT, freeTexelScale, stickyWhole, type CullView } from './caseCull';
+import { keepsWall, pitchCap, pitchKept, turnKept, wallKept, wallShown } from './caseWallView';
 import {
   DRAG_WALK_GAIN_X,
   DRAG_WALK_GAIN_Y,
@@ -268,12 +269,45 @@ function capOf(s: FreeScene, pose: Pose, span: number): ((p: readonly number[]) 
  * NAV-JOG: where a jog from `pose` may stand the eye: within the Classic cap (capOf), and no farther past the wall's ends
  * than it is. Inside them, no farther than an end: there the frame centre is on the wall's end, so half the frame still
  * shows the wall (a held jog never walks off into the empty room; a swipe still may, and the jog brings it back).
+ * NAV-EMPTY: nor to a place where the frame holds the wall less well than it does from `pose` (wallKept, wallShown):
+ * the rail never carries an eye at the room's top over the cabinets, and neither drive leaves a frame of bare room
+ * behind. A frame that shows no front already (a swipe's, a fold's) moves anywhere, so it is never trapped.
  */
 function jogOk(s: FreeScene, pose: Pose, span: number): (p: readonly number[]) => boolean {
   const cap = capOf(s, pose, span);
   const past = (x: number) => Math.max(0, s.wall.leftMm - x, x - s.wall.rightMm);
   const limit = past(pose.x);
-  return (p) => past(p[0]) <= limit && (cap === undefined || cap(p));
+  const kept = wallKept(withPose(s.base, pose), s.wall);
+  const shows = (p: readonly number[]) => kept === undefined || wallShown(withPose(s.base, { ...pose, x: p[0], y: p[1], z: p[2] }), s.wall, kept);
+  return (p) => past(p[0]) <= limit && (cap === undefined || cap(p)) && shows(p);
+}
+
+/** NAV-EMPTY: keepsWall from a pose of the scene's camera, asked of a pose. */
+function keepsOf(s: FreeScene, inset?: number): (from: Pose) => (to: Pose) => boolean {
+  return (from) => {
+    const ok = keepsWall(withPose(s.base, from), s.wall, inset);
+    return (to) => ok(withPose(s.base, to));
+  };
+}
+
+/**
+ * NAV-EMPTY: the turn a Look from `start` commits for the one asked for (`to`), from the last it committed (`from`).
+ * Where the start holds the wall as well as its yaw looking level does, the pitch is kept to the wall at the turn's own
+ * yaw: never holding it less well than that yaw looking level (pitchKept). The yaw stays the cone's (lookCone), so a
+ * turn round a wall's end goes as far as it always did. From a start that holds the wall less well than that (a
+ * swipe's, a fold's, a bare frame), yaw and pitch together never lose what the start shows, nor take a frame that shows
+ * no front further from the wall (turnKept, keepsWall at inset 0).
+ */
+function lookKept(s: FreeScene, start: Pose, from: Pose, to: Pose): Pose {
+  const keeps = keepsOf(s);
+  if (keeps({ ...start, pitch: 0 })(start)) return pitchKept(0, to, keeps);
+  return turnKept(from, to, keepsOf(s, 0)(start));
+}
+
+/** NAV-EMPTY: what a Look draws for the committed turn `kept` where the cone asked for `t`: the band's view, kept's axes put in. */
+function keptShown(t: { committed: Pose; shown: Pose }, kept: Pose): Pose {
+  if (kept === t.committed) return t.shown;
+  return { ...t.shown, ...(kept.yaw === t.committed.yaw ? {} : { yaw: kept.yaw }), ...(kept.pitch === t.committed.pitch ? {} : { pitch: kept.pitch }) };
 }
 
 /** NAV-JOG: the depth a hat at `pose` walks at: where the frame centre looks (anchorDepth over the wall). */
@@ -322,7 +356,9 @@ export function lookCone(scene: FreeScene, start: Pose, unturned: Pose | null, p
   const begun = seen.has(start.yaw) ? { yaw: deg(start.yaw), ...shown(start.yaw) } : null;
   const asked = Array.from(seen, ([yaw, p]) => [deg(yaw), num(p.vp)]);
   publish(JSON.stringify({ ceiling: SCENE_CEILING_VIEWPORTS, start: begun, left: side(-1, cone.left), right: side(1, cone.right), asked, ms }));
-  return cone;
+  // NAV-EMPTY: and the pitch kept to where the frame still holds the wall from here
+  const pitch = pitchCap(camera, scene.wall);
+  return pitch ? { ...cone, pitch } : cone;
 }
 
 export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culled: { current: CullView | null }, onRender: () => void) {
@@ -349,7 +385,13 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
    * output only (write, camera); the cone it goes through, worked out once per pose at rest; and whether a fold since the
    * source's last sample left the source's neutral stale (its next sample is refused once: it takes a new neutral).
    */
-  const tilt = useRef<{ yaw: number; pitch: number; cone: { start: Pose; scene: FreeScene; limits: YawCone } | null; stale: boolean }>({
+  const tilt = useRef<{
+    yaw: number;
+    pitch: number;
+    /** `last`: the turn worked out for the last offset asked on this pose (a write and the render ask the same one). */
+    cone: { start: Pose; scene: FreeScene; limits: YawCone; last: { yaw: number; pitch: number; turn: { committed: Pose; shown: Pose; past: boolean } } | null } | null;
+    stale: boolean;
+  }>({
     yaw: 0,
     pitch: 0,
     cone: null,
@@ -357,12 +399,21 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
   });
 
   const cameraOf = (pose: Pose | null): Camera => (pose === null ? scene.current.base : withPose(scene.current.base, pose));
-  /** NAV-LOGPOSE: the tilt's offset on `pose` through the cone a Look from it has (the rubber band past soft included). */
+  /**
+   * NAV-LOGPOSE: the tilt's offset on `pose` through the cone a Look from it has (the rubber band past soft included).
+   * NAV-EMPTY: and, as the other Looks, never to a turn that loses the wall (lookKept from `pose`), drawn there (keptShown).
+   */
   const tiltTurn = (pose: Pose) => {
     const t = tilt.current;
     const s = scene.current;
-    if (t.cone === null || t.cone.scene !== s || !samePose(t.cone.start, pose)) t.cone = { start: pose, scene: s, limits: coneFrom(s, pose) };
-    return turnBy(pose, t.yaw, t.pitch, t.cone.limits);
+    if (t.cone === null || t.cone.scene !== s || !samePose(t.cone.start, pose)) t.cone = { start: pose, scene: s, limits: coneFrom(s, pose), last: null };
+    const c = t.cone;
+    if (c.last === null || c.last.yaw !== t.yaw || c.last.pitch !== t.pitch) {
+      const r = turnBy(pose, t.yaw, t.pitch, c.limits);
+      const committed = lookKept(s, pose, pose, r.committed);
+      c.last = { yaw: t.yaw, pitch: t.pitch, turn: { committed, shown: keptShown(r, committed), past: r.past } };
+    }
+    return c.last.turn;
   };
   /** NAV-LOGPOSE: `camera` with the tilt's offset composed on it (itself while there is none, or no host to publish a cone on). */
   const tilted = (camera: Camera): Camera => {
@@ -530,8 +581,13 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
         }
         look.last = now;
         const t = lookTurn(look);
-        pose = t.committed;
-        shown = t.shown;
+        // NAV-EMPTY: never to a turn that loses the wall (lookKept), the axis it held wound back to it so the thumb
+        // stores nothing up past it
+        const kept = lookKept(s, look.start, pose, t.committed);
+        if (kept.yaw !== t.committed.yaw) look.dYaw = kept.yaw - look.start.yaw;
+        if (kept.pitch !== t.committed.pitch) look.dPitch = kept.pitch - look.start.pitch;
+        pose = kept;
+        shown = keptShown(t, kept);
       }
       // NAV-DEPTH-2: then the depth, from where the hat left the eye; moved, the hat walks at the depth it is at now
       const depth = d.depth;
@@ -863,8 +919,9 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
       const t = g.over
         ? turnBy(g.start, g.over.dYaw + (Math.atan(a0) - Math.atan(a1)), g.over.dPitch + (Math.atan(b1) - Math.atan(b0)), g.limits)
         : turn(g.start, a0, b0, a1, b1, g.limits);
-      g.committed = t.committed;
-      g.shown = t.shown;
+      // NAV-EMPTY: never to a turn that loses the wall (lookKept), and drawn there
+      g.committed = lookKept(s, g.start, g.committed, t.committed);
+      g.shown = keptShown(t, g.committed);
       if (t.past && !g.crossed) {
         g.crossed = true;
         hapticLight();

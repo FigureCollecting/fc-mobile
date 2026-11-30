@@ -9,7 +9,9 @@ import { LONG_WALL, freeDom, freeSceneOf, handFrames } from './freeDrivesScene';
 // NAV-DEPTH-2 REGRESSION: the hat (the 10-28 jog) alone, replayed through the thumb offsets and frame times caseJog's
 // tests pin, writes the very frames it wrote before the depth drive joined it: the fixture was recorded at cd02ca1
 // (RECORD_JOG_REPLAY=1) and is compared byte for byte. It is stored with each run of identical consecutive rows
-// collapsed to ["x", count, row], one row a line; expanded, it is the recording itself.
+// collapsed to ["x", count, row], one row a line; expanded, it is the recording itself. NAV-1127 N4 (Ross 11-27): a jog
+// from a turned or pitched view now faces front first, so the turned, pitchedDown and pitchedUpTurned cases were
+// recorded again from their first frame on (the ease's first step); every front-facing case (ross, phone, long, wallEnds) is the cd02ca1 recording.
 
 const FIXTURE = join(process.cwd(), 'src/components/display/__tests__/__fixtures__/jogReplay.json');
 const DEG = Math.PI / 180;
@@ -111,7 +113,8 @@ function unscaled(transform: string): string {
 
 /** Drive the hat along `route` and record every frame's writes: the transform, data-camera, gesture and renders asked. */
 function replay(scene: FreeScene, route: readonly Step[], from?: Partial<Pose>) {
-  const frames = handFrames();
+  // (on the frames' clock: a turned start eases to front, NAV-1127 N4, and the ease is timed)
+  const frames = handFrames(1000, true);
   const dom = freeDom();
   let renders = 0;
   const ref = { current: scene };

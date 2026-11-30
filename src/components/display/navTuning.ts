@@ -36,10 +36,27 @@ export const EYE_HIT_PX = 48;
 /** A tap on the eye: at most this much travel (px) and this long (ms) from press to lift. */
 export const EYE_TAP = { slopPx: 10, ms: 500 } as const;
 /**
- * NAVLOOK 3b: a double tap on the hat toggles Move <-> Look: each tap at most `tapMs` long and still (inside the jog's
- * dead zone: a tap that starts a jog never counts), the second pressed at most `gapMs` after the first lifted.
+ * NAV-1127 N1 (was NAVLOOK 3b's toggle): a double tap on the hat's centre resets the view: each tap at most `tapMs` long
+ * and still (inside the jog's dead zone: a tap that starts a jog never counts), the second pressed at most `gapMs` after
+ * the first lifted.
  */
 export const HAT_DOUBLE_TAP = { tapMs: 250, gapMs: 300 } as const;
+/**
+ * NAV-1127 N1: the hat's centre, where a double tap resets (px from the knob's centre, at --nav-k 1): the knob's radius.
+ * Scaled with the knob as drawn (the mouse scale draws both smaller).
+ */
+export const HAT_CENTRE_PX = HAT_KNOB_PX / 2;
+/**
+ * NAV-1127 N1 (b), R7 (Ross, open): the reset's cue on the hat (NavHatFace): (a) the knob carries the reset arrow and the
+ * ring's arrows show the mode, or (b) the knob keeps the mode's glyph with a small reset arrow at its centre.
+ */
+export type HatResetGlyph = 'a' | 'b';
+export const HAT_RESET_GLYPH: HatResetGlyph = 'a';
+/**
+ * NAV-1127 N1 hint (Ross 11-27): "Double-tap the centre to reset" shows once the view has stood zoomed or off-front this
+ * long (ms) with no finger down, for `showMs` (fading in and out), at most `times` times on a device (R6 a).
+ */
+export const NAV_HINT = { afterMs: 3000, showMs: 4000, times: 3 } as const;
 /** Look's accent (an HSL triple; NAV_OPACITY.look): a thin outline on the eye and the ring while the hat drives Look. */
 export const NAV_TEAL = '172 55% 50%';
 
@@ -55,22 +72,22 @@ export const DEPTH_RAIL_PX = { width: 28, height: 92, hitWidth: 56, hitHeight: 1
  */
 export const ORB_PX = { size: 34, hit: 48, clear: 16 } as const;
 /**
- * NAV-LOGPOSE (Ross's reference, ross-1122/logpose-orb.png): the orb's colours (HSL triples): its dark translucent dial,
- * the thin teal outer ring (quiet OFF, brighter with a soft glow ON) and the teal pivot, and the needle's muted red half
- * (never vivid, never gold) and its pale grey half.
+ * NAV-LOGPOSE, NAV-1127 N6 (Ross's "Phone tilt"): the orb's colours (HSL triples): its dark translucent dial, the thin
+ * teal outer ring (quiet OFF, brighter with a soft glow ON), and the pale phone and arcs (teal ON); never gold.
  */
 export const ORB_GLOBE = '200 30% 12%';
 export const ORB_TEAL = '172 55% 50%';
-export const ORB_RED = '355 45% 42%';
 export const ORB_PALE = '205 15% 82%';
-/**
- * NAV-LOGPOSE: the needle: where it rests (degrees clockwise from straight up: the reference's diagonal), degrees of
- * needle a degree of yaw, and px of lift a degree of pitch.
- */
-export const ORB_NEEDLE = { restDeg: 45, turnPerDeg: 6, liftPxPerDeg: 0.375 } as const;
 
 /** Each control's drawn edge, in from the safe area's side (px). */
 export const NAV_EDGE_PX = 20;
+/**
+ * NAV-1127 N7 (Ross 11-27): what a thumb loses at the screen's right edge (px): its contact's centre stops short of the
+ * edge, and the phone may reject a touch right at it. The hat's centre stands JOG_FULL_PX (a drag's full speed) plus
+ * this in from the safe area's right, so a right drag reaches the top speed a left drag does (FloatingNav's
+ * --hat-right). A starting value: the H0 device capture (D11) retunes it.
+ */
+export const THUMB_EDGE_PX = 24;
 /** Each control's drawn bottom, above the case's pull-up tabs (px). */
 export const NAV_LIFT_PX = 16;
 /** The gap (px) the scene's own low chips keep from a control beside them. */

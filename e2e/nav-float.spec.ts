@@ -5,8 +5,11 @@ import { touchFingers, touchPinch, touchTap } from './touch';
 import { NAV_PARTS, centreOf, depth, eye, hat, hatCircle, navControls } from './navControls';
 import { DEPTH_FULL_PX } from '../src/components/display/caseDepth';
 import { JOG_FULL_PX, JOG_MAX_STEP_MS } from '../src/components/display/casePose';
-import { DEPTH_RAIL_PX, EYE_HIT_PX, EYE_SLOT_DEG, HAT_RING_PX, NAV_EDGE_PX, NAV_LIFT_PX, NAV_MOUSE_SCALE } from '../src/components/display/navTuning';
+import { DEPTH_RAIL_PX, EYE_HIT_PX, EYE_SLOT_DEG, HAT_RING_PX, NAV_EDGE_PX, NAV_LIFT_PX, NAV_MOUSE_SCALE, THUMB_EDGE_PX } from '../src/components/display/navTuning';
 import { EYE } from '../src/components/display/navEyeShape';
+
+/** NAV-1127 N7: how far the hat's right edge stands in from the safe area's (FloatingNav's --hat-right), for a ring drawn `size` px across. */
+const hatRight = (size: number) => Math.max(NAV_EDGE_PX, JOG_FULL_PX + THUMB_EDGE_PX - size / 2);
 
 /**
  * NAV-FLOAT (handoff FINAL 11-17), in Chromium at the Fold8's panels, fixture mode, through Chromium's own touch pipeline
@@ -114,9 +117,9 @@ test('NAV-FLOAT (a): on every Fold8 panel the hat sits lower-right and the Z rai
       // chosen by the case's shorter side, not the width alone (fix1): a wide but short scene keeps the compact ring
       const ring = Math.min(scene.width, scene.height) >= HAT_RING_PX.wideFrom ? HAT_RING_PX.wide : HAT_RING_PX.compact;
       const what = `${panel.name} inset ${inset}`;
-      // the ring: its size, 20 px in from the right safe edge, 16 px above the case tabs
+      // the ring: its size, in from the right safe edge by --hat-right (NAV-1127 N7), 16 px above the case tabs
       expect([h.width, h.height], `${what}: the ring`).toEqual([ring, ring]);
-      expect(h.x + h.width, `${what}: the hat's right`).toBeCloseTo(panel.width - side - NAV_EDGE_PX, 1);
+      expect(h.x + h.width, `${what}: the hat's right`).toBeCloseTo(panel.width - side - hatRight(ring), 1);
       expect(h.y + h.height, `${what}: the hat's bottom`).toBeCloseTo(strip.y - NAV_LIFT_PX, 1);
       // the rail: its target, the drawn rail 20 px in from the left safe edge and 16 px above the case tabs
       expect([r.width, r.height], `${what}: the rail's target`).toEqual([DEPTH_RAIL_PX.hitWidth, DEPTH_RAIL_PX.hitHeight]);
@@ -503,10 +506,10 @@ test('NAV-FLOAT: Reset view and the do-not-fit chip stand inboard of the two con
   }
 });
 
-test('NAV-FLOAT fold8-open: beside the Info pane the hat stays over the case, 20 px inside its column, and still drives', async ({ page }) => {
+test('NAV-FLOAT fold8-open: beside the Info pane the hat stays over the case, --hat-right inside its column, and still drives', async ({ page }) => {
   await openFree(page, OPEN);
   const wide = (await hat(page).boundingBox())!;
-  expect(wide.x + wide.width).toBeCloseTo(OPEN.width - NAV_EDGE_PX, 1);
+  expect(wide.x + wide.width).toBeCloseTo(OPEN.width - hatRight(wide.width), 1);
   // a figure clear of both controls opens the pane beside the case
   const figure = await page.evaluate(() => {
     for (const b of document.querySelectorAll<HTMLElement>('button.cab-figure')) {
@@ -524,7 +527,7 @@ test('NAV-FLOAT fold8-open: beside the Info pane the hat stays over the case, 20
   const pane = (await page.locator('.detail-pane').boundingBox())!;
   const h = (await hat(page).boundingBox())!;
   expect(col.x + col.width, 'the pane took part of the width').toBeLessThan(OPEN.width - 100);
-  expect(h.x + h.width, 'the hat keeps to the case\'s column').toBeCloseTo(col.x + col.width - NAV_EDGE_PX, 1);
+  expect(h.x + h.width, 'the hat keeps to the case\'s column').toBeCloseTo(col.x + col.width - hatRight(h.width), 1);
   expect(h.x + h.width, 'never over the pane').toBeLessThanOrEqual(pane.x);
   const c0 = await cameraOf(page);
   const at = await centreOf(hat(page));
@@ -540,7 +543,7 @@ test('NAV-FLOAT fold8-open: beside the Info pane the hat stays over the case, 20
   await expect(page.locator('.detail-pane')).toHaveCount(0);
   await settle(page, 400);
   const back = (await hat(page).boundingBox())!;
-  expect(back.x + back.width).toBeCloseTo(OPEN.width - NAV_EDGE_PX, 1);
+  expect(back.x + back.width).toBeCloseTo(OPEN.width - hatRight(back.width), 1);
 });
 
 test('NAV-FLOAT: while the View card is open the controls are away (they would float over it); closed, they are back; a stored order with the old Reserved slot keeps its swapped sides', async ({ page }) => {
@@ -603,9 +606,10 @@ for (const panel of FOLD8) {
  * 80). With the eye (chal1 SHOULD-3): 299682e (no eye) open 8 of 122, sideways 25 of 139; deadccd (eye on the ring) 10
  * and 29; the fused eye outside the ring 11 and 29; the seam as the boundary with the hit area padded outward (chal2
  * SHOULD-1) 10 and 29 (EYE_SLOT_DEG 130 tried: 11 and 28, kept 135). Pinned at those: one more figure under the controls
- * fails the run.
+ * fails the run. NAV-1127 N7 (Ross 11-27: the right set nudged left so a right drag reaches full speed; the hat 16 px
+ * further in on the compact ring): open 11 of 122 (one more, reported to the orchestrator), sideways still within 29.
  */
-const COVERED: Record<string, number> = { 'fold8-cover': 0, 'fold8-cover-sideways': 29, 'fold8-open': 10, 'fold8-open-rotated': 0 };
+const COVERED: Record<string, number> = { 'fold8-cover': 0, 'fold8-cover-sideways': 29, 'fold8-open': 11, 'fold8-open-rotated': 0 };
 for (const panel of FOLD8) {
   test(`NAV-FLOAT ${panel.name}: at the opening view every figure in view can still be tapped somewhere (none lies wholly under the controls)`, async ({ page }) => {
     await openFree(page, panel);

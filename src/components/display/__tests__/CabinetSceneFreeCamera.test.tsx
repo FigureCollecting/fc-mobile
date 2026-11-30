@@ -7,6 +7,7 @@ import { __clearAlphaMarginCache } from '../alphaMargin';
 import { AXIS_UNLOCK_PX, DRAG_WALK_GAIN_X, DRAG_WALK_GAIN_Y, EYE_MARGIN_MM, JOG_FRAMES_PER_S, JOG_FULL_PX, JOG_MAX_STEP_MS, JOG_MAX_X, LOOK_HOLD_MS, PITCH, jogSpeed, jogStep, move as movePose, yawLimits } from '../casePose';
 import { coneOf } from '../useFreeCamera';
 import { useJogStore } from '../../../stores/jog';
+import { useNavHint } from '../../../stores/navHint';
 import { CABINET_FACES_PX, CONTROLS_VIEWPORTS, SCENE_CEILING_VIEWPORTS, SHADOW_PX } from '../caseBudget';
 import { wallLayout } from '../packCabinets';
 import { IKEA_KLINGSBO } from '../cabinetPresets';
@@ -1166,36 +1167,22 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
     end();
   });
 
-  it('turned on a wall longer than the case draws at once, a jog backing away keeps to the Classic cap: it stops where a swipe does', () => {
-    const backAway = (how: 'swipe' | 'jog') => {
-      const { unmount } = scene({}, { figures: LONG });
-      lookRight();
-      up(1, { x: 0, y: 200 });
-      tick(500);
-      const rest = pose();
-      if (how === 'swipe') {
-        // turned right, a finger right to left walks the eye back, as far as the cap lets it
-        for (let i = 0; i < 3; i++) {
-          drag({ x: 400, y: 300 }, { x: 40, y: 300 }, { id: 30 + i });
-          tick(100);
-        }
-      } else {
-        begin();
-        run(JOG_FULL_PX, 0, 100);
-        end();
-      }
-      const at = pose();
-      unmount();
-      return { rest, at };
-    };
-    const swipe = backAway('swipe');
-    const jogged = backAway('jog');
-    expect(jogged.rest).toEqual(swipe.rest);
-    expect(swipe.at.z).toBeGreaterThan(swipe.rest.z + 1000);
-    // a swipe's steps are coarse (60 px a move): it stops up to one short of the cap; the jog's finer steps get closer
-    expect(jogged.at.z).toBeGreaterThanOrEqual(swipe.at.z);
-    expect(jogged.at.z - swipe.at.z).toBeLessThan(300);
-    // (the 1,300-figure wall drawn twice: slow under coverage on a loaded host)
+  // NAV-1127 N4 (Ross 11-27): a jog from a turned view faces front first, so it walks along the wall, never backs away
+  it('turned on a wall longer than the case draws at once, a jog faces front first and walks along the wall, within the Classic cap', () => {
+    scene({}, { figures: LONG });
+    lookRight();
+    up(1, { x: 0, y: 200 });
+    tick(500);
+    const rest = pose();
+    expect(rest.yaw).toBeGreaterThan(0);
+    begin();
+    run(JOG_FULL_PX, 0, 100);
+    const at = pose();
+    end();
+    expect([at.yaw, at.pitch]).toEqual([0, 0]);
+    expect(Math.abs(at.z - rest.z)).toBeLessThanOrEqual(1);
+    expect(at.x).toBeGreaterThan(rest.x + 500);
+    expect(Number(host().dataset.drawnCap)).toBeLessThanOrEqual(DRAWN_CABINETS_LIMIT);
   }, 30_000);
 
   it('a finger on the scene owns the camera: the jog refuses meanwhile; a finger pressed while the jog runs moves nothing of its own', () => {
@@ -1221,7 +1208,7 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
     end();
   });
 
-  it('turned, a jog keeps the turn and never draws sharper than where the turn left yaw 0 (a)', () => {
+  it('turned, a jog eases to front first (NAV-1127 N4), walks along the wall, and never draws sharper than where the turn left yaw 0 (a)', () => {
     scene();
     const opening = pxPerMm();
     lookRight();
@@ -1230,20 +1217,18 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
     const rest = pose();
     expect(rest.yaw).toBeGreaterThan(0);
     begin();
-    // turned right, the jog left walks the eye toward the fronts
-    let nearest = rest.z;
     for (let i = 0; i < 6; i++) {
       run(-JOG_FULL_PX, 0, 10);
-      nearest = Math.min(nearest, pose().z);
-      expect(pose().yaw).toBe(rest.yaw);
-      expect(pxPerMm(), `jog ${i + 1} while turned`).toBeLessThanOrEqual(opening);
+      expect(Math.abs(pose().z - rest.z), `jog ${i + 1}: along the front axis`).toBeLessThanOrEqual(1);
+      expect(pxPerMm(), `jog ${i + 1}`).toBeLessThanOrEqual(opening);
     }
+    expect(pose().yaw).toBe(0);
+    expect(pose().x).toBeLessThan(rest.x - 100);
     end();
-    expect(nearest).toBeLessThan(rest.z - 100);
-    expect(pxPerMm(), 'let go turned').toBeLessThanOrEqual(opening);
+    expect(pxPerMm(), 'let go').toBeLessThanOrEqual(opening);
   });
 
-  it('a jog while a look eases back starts from where the ease rests (the soft limit), the view easing on to it under the jog (NAV-LOOKDRIVE: no jump)', () => {
+  it('a jog while a look eases back starts from where it is drawn, the view easing on to front under the jog (NAV-1127 N4; NAV-LOOKDRIVE: no jump)', () => {
     scene();
     const cone = JSON.parse(host().dataset.cone!) as { soft: number; hard: number };
     drag({ x: 440, y: 200 }, { x: 0, y: 200 }, { button: 2, steps: 20, lift: false });
@@ -1256,16 +1241,16 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
       ok = jog().start();
     });
     expect(ok).toBe(true);
-    // drawn where the ease had it, and a frame on a little nearer its rest
+    // drawn where the ease had it, and a frame on a little nearer front
     expect(pose().yaw).toBe(easing);
     frames(1);
     expect(pose().yaw).toBeLessThan(easing);
-    expect(pose().yaw / DEG).toBeGreaterThan(cone.soft);
+    expect(pose().yaw).toBeGreaterThan(easing / 2);
     run(JOG_FULL_PX, 0, 20);
-    expect(pose().yaw / DEG).toBeCloseTo(cone.soft, 3);
+    expect(pose().yaw).toBe(0);
     end();
     tick(500);
-    expect(pose().yaw / DEG).toBeCloseTo(cone.soft, 3);
+    expect(pose().yaw).toBe(0);
   });
 
   it('zoomed, a jog drops the magnification and moves the camera', () => {
@@ -1583,5 +1568,136 @@ describe('the depth rocker\'s drive (NAV-DEPTH-3): the offered jog\'s depth move
     frames(2);
     expect(pose()).toEqual(before);
     expect(host().dataset.focus).toBe('0');
+  });
+});
+
+// NAV-1127 N3 (Ross 11-27): one reset, the hat's centre double-tap (the offered jog's reset) and the Reset view chip alike:
+// unzoomed AND front-facing, the eye where it stands; the focus from the frame centre. R5 a: the room's double-tap stays
+// the zoom's toggle and leaves the facing alone.
+describe('the reset (NAV-1127 N3): the offered jog\'s reset and the Reset view chip', () => {
+  const jog = () => useJogStore.getState().target!;
+  const zoomK = () => (JSON.parse(host().dataset.zoom!) as { k: number }).k;
+  /** A right-button look up and to the right, let go; then a pinch out: turned, pitched and zoomed. */
+  const turnedAndZoomed = () => {
+    drag({ x: 300, y: 150 }, { x: 120, y: 260 }, { button: 2, steps: 10 });
+    tick(500);
+    const turned = pose();
+    expect(Math.abs(turned.yaw)).toBeGreaterThan(5 * DEG);
+    expect(Math.abs(turned.pitch)).toBeGreaterThan(2 * DEG);
+    down(11, { x: 180, y: 260 });
+    down(12, { x: 260, y: 260 });
+    move(11, { x: 140, y: 260 });
+    move(12, { x: 300, y: 260 });
+    up(11, { x: 140, y: 260 });
+    up(12, { x: 300, y: 260 });
+    tick(500);
+    expect(zoomK()).toBeGreaterThan(1);
+    return turned;
+  };
+
+  beforeEach(() => useJogStore.setState({ target: null }));
+
+  it('(a) the jog offers a reset: from turned, pitched and zoomed it gives 1x, yaw 0 and pitch 0 at the same x/y/z', () => {
+    scene();
+    const turned = turnedAndZoomed();
+    expect(jog().reset).toBeTypeOf('function');
+    act(() => jog().reset!());
+    tick(50);
+    expect(zoomK()).toBe(1);
+    expect(pose()).toEqual({ ...turned, yaw: 0, pitch: 0 });
+    expect(screen.queryByRole('button', { name: 'Reset view' })).toBeNull();
+  });
+
+  it('(f) R4 a: the Reset view chip, zoomed and turned: one tap gives 1x and front-facing', () => {
+    scene();
+    const turned = turnedAndZoomed();
+    const chip = screen.getByRole('button', { name: 'Reset view' });
+    act(() => void fireEvent.click(chip));
+    tick(50);
+    expect(zoomK()).toBe(1);
+    expect(pose()).toEqual({ ...turned, yaw: 0, pitch: 0 });
+  });
+
+  it('the reset, unzoomed and turned: front-facing at once, the zoom untouched, and it stays there', () => {
+    scene();
+    drag({ x: 400, y: 200 }, { x: 60, y: 200 }, { button: 2, steps: 10 });
+    tick(500);
+    const turned = pose();
+    expect(turned.yaw).toBeGreaterThan(5 * DEG);
+    act(() => jog().reset!());
+    expect(pose()).toEqual({ ...turned, yaw: 0 });
+    expect(zoomK()).toBe(1);
+    tick(1000);
+    expect(pose()).toEqual({ ...turned, yaw: 0 });
+  });
+
+  it('a finger on the scene has the view: the reset is refused, the facing and the focus left to that finger\'s lift', () => {
+    scene();
+    drag({ x: 400, y: 200 }, { x: 60, y: 200 }, { button: 2, steps: 10 });
+    tick(500);
+    const turned = pose();
+    const focus = host().dataset.focus;
+    down(5, { x: 200, y: 200 });
+    act(() => jog().reset!());
+    expect(pose()).toEqual(turned);
+    expect(host().dataset.focus).toBe(focus);
+    up(5, { x: 200, y: 200 });
+    tick(500);
+    expect(pose()).toEqual(turned);
+  });
+
+  it('R5 a: the room\'s double-tap, zoomed and turned, goes back to 1x and leaves the facing alone', () => {
+    scene();
+    const turned = turnedAndZoomed();
+    for (let i = 0; i < 2; i++) {
+      down(21 + i, { x: 220, y: 200 }, { pointerType: 'touch' });
+      up(21 + i, { x: 220, y: 200 });
+      tick(60);
+    }
+    tick(1000);
+    expect(zoomK()).toBe(1);
+    expect(pose()).toEqual(turned);
+  });
+
+  it('N1 hint threshold at the scene: an unzoomed turn of 11 deg is resettable, one of 9 deg is not', () => {
+    const resettable = () => useNavHint.getState().resettable;
+    scene();
+    const turnTo = (deg: number) => {
+      act(() => jog().reset!());
+      tick(50);
+      drag({ x: 300, y: 200 }, { x: 300 - Math.tan(deg * DEG) * cam().focalPx, y: 200 }, { button: 2, steps: 4 });
+      tick(500);
+      return Math.abs(pose().yaw) / DEG;
+    };
+    const nine = turnTo(9);
+    expect(nine).toBeGreaterThan(8);
+    expect(nine).toBeLessThan(10);
+    expect(resettable(), `${nine} deg off front`).toBe(false);
+    const eleven = turnTo(11);
+    expect(eleven).toBeGreaterThan(10);
+    expect(eleven).toBeLessThan(12);
+    expect(resettable(), `${eleven} deg off front`).toBe(true);
+  });
+
+  it('N1 hint: the scene says when the view is resettable: zoomed, or turned past 10 deg; not after the reset; not once gone', () => {
+    const resettable = () => useNavHint.getState().resettable;
+    const { unmount } = scene();
+    expect(resettable()).toBe(false);
+    // a 5 deg look is a glance: not off-front
+    drag({ x: 300, y: 200 }, { x: 300 - Math.tan(5 * DEG) * cam().focalPx, y: 200 }, { button: 2, steps: 4 });
+    tick(500);
+    expect(Math.abs(pose().yaw)).toBeGreaterThan(3 * DEG);
+    expect(resettable()).toBe(false);
+    act(() => jog().reset!());
+    turnedAndZoomed();
+    expect(resettable()).toBe(true);
+    act(() => jog().reset!());
+    tick(50);
+    expect(resettable()).toBe(false);
+    drag({ x: 400, y: 200 }, { x: 60, y: 200 }, { button: 2, steps: 10 });
+    tick(500);
+    expect(resettable()).toBe(true);
+    unmount();
+    expect(resettable()).toBe(false);
   });
 });

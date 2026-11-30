@@ -8,9 +8,11 @@
  * NAV-EYE (handoff B; Ross NAVLOOK 1a 2a 3b): the eye on its upper-left shoulder (NavEye) latches it Move <-> Look
  * (stores/navMode); in Look the same press drives the Look drive (the jog's `look`) instead, through the same dead zone,
  * reach and detents. The mode is read at the press: a toggle while a thumb holds the hat waits for the next press. The
- * eye pressed and slid onto the hat hands the finger over (adopt) as a temporary Look until it lifts (2a). Two short,
- * still taps on the hat toggle the mode too (3b, HAT_DOUBLE_TAP); a tap that starts a jog never counts, and a still
- * hold never toggles anything.
+ * eye pressed and slid onto the hat hands the finger over (adopt) as a temporary Look until it lifts (2a).
+ *
+ * NAV-1127 N1 (Ross 11-27, replacing NAVLOOK 3b's toggle): two short, still taps on the hat's CENTRE (the knob's radius,
+ * HAT_CENTRE_PX at the knob's drawn scale) reset the view (the jog's reset: unzoomed and front-facing); the mode is
+ * unchanged. A tap that starts a jog never counts, a slide's press never counts, and a still hold does nothing.
  */
 import { useEffect, useRef } from 'preact/hooks';
 import { hapticLight } from '../../utils/haptics';
@@ -18,8 +20,9 @@ import type { JogTarget, LookDrive } from '../../stores/jog';
 import { navModeNow, setTempLook, toggleNavMode, useNavMode, type NavMode } from '../../stores/navMode';
 import { JOG_DEAD_PX, JOG_FULL_PX, jogDetents, jogSpeed } from './casePose';
 import { NavEye } from './NavEye';
+import { HatFace } from './NavHatFace';
 import { FUSED_PATH, RING_PATH, SEAM_PATH } from './navEyeShape';
-import { HAT_DOUBLE_TAP } from './navTuning';
+import { HAT_CENTRE_PX, HAT_DOUBLE_TAP, HAT_KNOB_PX } from './navTuning';
 
 /** NAV-2B: a detent passed on the way out ticks again on the way back once the thumb is this much (px) inside it: a wobble on it ticks once. */
 const DETENT_SLACK_PX = 4;
@@ -47,38 +50,26 @@ interface Drive {
   readonly max: number | undefined;
   /** NAVLOOK 2a: the finger slid on from the eye: a temporary Look, ended with it. */
   readonly temp: boolean;
+  /** NAV-1127 N1: it went down on the hat's centre (a double tap's taps both do). */
+  readonly centre: boolean;
   moved: boolean;
   on: boolean;
   band: number;
 }
 
-/** The four arrows, by the way each points (degrees anticlockwise from the right): on the axes, clear of the eye's shoulder. */
-const ARROWS: readonly (readonly [number, string])[] = [
-  [0, '9 6 15 12 9 18'],
-  [90, '6 15 12 9 18 15'],
-  [180, '15 6 9 12 15 18'],
-  [270, '6 9 12 15 18 9'],
-];
-
 const LABEL: Record<NavMode, string> = { move: 'Move the camera: hold and drag', look: 'Look around: hold and drag' };
 
-/** The knob's glyph, the mode's cue that is no colour: a four-way cross for Move, a turning arrow for Look. */
-function Glyph({ mode }: { mode: NavMode }) {
-  return (
-    <svg class="nav-hat__glyph" data-glyph={mode} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      {mode === 'move' ? (
-        <path d="M12 4v16M4 12h16M9 7l3-3 3 3M9 17l3 3 3-3M7 9l-3 3 3 3M17 9l3 3-3 3" />
-      ) : (
-        <path d="M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4" />
-      )}
-    </svg>
-  );
+/** NAV-1127 N1: whether (x, y) is on the hat's centre: within HAT_CENTRE_PX of the knob at rest, at its drawn scale. */
+function onCentre(hat: HTMLElement, x: number, y: number): boolean {
+  const k = (hat.querySelector('.nav-hat__knob') as HTMLElement).getBoundingClientRect();
+  const r = HAT_CENTRE_PX * (k.width / HAT_KNOB_PX);
+  return k.width > 0 && Math.hypot(x - (k.left + k.width / 2), y - (k.top + k.height / 2)) <= r;
 }
 
 export function NavHat({ jog }: { jog: JogTarget }) {
   const drive = useRef<Drive | null>(null);
   const node = useRef<HTMLDivElement>(null);
-  /** 3b: when the last still, short tap lifted (ms), waiting for its pair; null: none waiting. */
+  /** N1: when the last still, short tap on the centre lifted (ms), waiting for its pair; null: none waiting. */
   const lastTap = useRef<number | null>(null);
   const latched = useNavMode((s) => s.latched);
   const temp = useNavMode((s) => s.temp);
@@ -104,7 +95,8 @@ export function NavHat({ jog }: { jog: JogTarget }) {
   const begin = (id: number, x: number, y: number, temp: boolean) => {
     // the store's mode now, not the last render's: a tap on the eye just before this press counts
     const target = look && (temp || navModeNow() === 'look') ? look : jog;
-    drive.current = { id, x0: x, y0: y, t0: Date.now(), target, max: jog.max, temp, moved: false, on: false, band: 0 };
+    const centre = !temp && onCentre(node.current!, x, y);
+    drive.current = { id, x0: x, y0: y, t0: Date.now(), target, max: jog.max, temp, centre, moved: false, on: false, band: 0 };
   };
 
   const end = (e: PointerEvent) => {
@@ -120,13 +112,15 @@ export function NavHat({ jog }: { jog: JogTarget }) {
     el.style.removeProperty('--hat-y');
     if (d.on) d.target.stop();
     if (d.temp) setTempLook(false);
-    // 3b: a short press that never left the dead zone is a tap; a second within the gap of the first's lift toggles
+    // N1: a short press on the centre that never left the dead zone is a tap; a second within the gap of the first's
+    // lift resets the view (the mode is left as it is)
     const now = Date.now();
-    const tap = e.type === 'pointerup' && !d.moved && !d.temp && look !== undefined && now - d.t0 <= HAT_DOUBLE_TAP.tapMs;
+    const tap = e.type === 'pointerup' && !d.moved && d.centre && jog.reset !== undefined && now - d.t0 <= HAT_DOUBLE_TAP.tapMs;
     if (!tap) lastTap.current = null;
     else if (lastTap.current !== null && d.t0 - lastTap.current <= HAT_DOUBLE_TAP.gapMs) {
       lastTap.current = null;
-      toggle();
+      jog.reset!();
+      hapticLight();
     } else lastTap.current = now;
   };
 
@@ -198,14 +192,7 @@ export function NavHat({ jog }: { jog: JogTarget }) {
         <path class="nav-hat__outline" d={look ? FUSED_PATH : RING_PATH} />
         {look && <path class="nav-hat__seam" d={SEAM_PATH} />}
       </svg>
-      {ARROWS.map(([deg, points]) => (
-        <svg key={deg} class={`nav-hat__arrow nav-hat__arrow--${deg}`} data-deg={deg} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points={points} />
-        </svg>
-      ))}
-      <span class="nav-hat__knob" aria-hidden="true">
-        <Glyph mode={mode} />
-      </span>
+      <HatFace mode={mode} />
       {look && <NavEye pressed={latched === 'look'} held={temp} onToggle={toggle} onSlide={adopt} />}
     </div>
   );

@@ -452,7 +452,7 @@ describe('NAV-DEPTH-2: the hat and the depth drive the eye at the same time', ()
     expect(m.fc().depthStart(1)).toBe(true);
   });
 
-  it('a depth drive started while a look eases back starts from where the ease rests, the view still easing to it (NAV-LOOKDRIVE: no jump)', () => {
+  it('a depth drive started while a look eases back starts from where it is drawn, easing to front (NAV-1127 N4) and dollying straight ahead (NAV-LOOKDRIVE: no jump)', () => {
     // (the ease is timed on the frames' clock here)
     const m = mount(freeSceneOf(), true);
     const p0 = m.pose();
@@ -467,17 +467,17 @@ describe('NAV-DEPTH-2: the hat and the depth drive the eye at the same time', ()
     const shown = m.pose().yaw;
     expect(Math.abs(shown)).toBeGreaterThan(Math.abs(rest.yaw));
     expect(m.fc().depthStart(1)).toBe(true);
-    // the eye is drawn where the ease had it, and comes to its rest under the drive, 200 ms from the lift
+    // the eye is drawn where the ease had it, and eases to front under the drive, SPRING_MS from the start
     expect(m.pose().yaw).toBe(shown);
     m.run(11);
-    expect(Math.abs(m.pose().yaw)).toBeGreaterThan(Math.abs(rest.yaw));
+    expect(Math.abs(m.pose().yaw)).toBeGreaterThan(0);
     expect(Math.abs(m.pose().yaw)).toBeLessThan(Math.abs(shown));
     m.run(2);
     const p = m.pose();
-    expect(p.yaw).toBeCloseTo(rest.yaw, 6);
-    // along the turned heading: it went sideways too
+    expect([p.yaw, p.pitch]).toEqual([0, 0]);
+    // along the front axis from the first frame: never sideways
     expect(p.z).toBeLessThan(p0.z);
-    expect(Math.sign(p.x - p0.x)).toBe(Math.sign(Math.sin(rest.yaw)));
+    expect(p.x).toBeCloseTo(p0.x, 6);
   });
 });
 
@@ -547,6 +547,8 @@ describe('NAV-DEPTH-2: the depth drive keeps to the GPU budget, carrying the cos
     const unturned = m.fc().unturned(m.ref.current.base)!;
     expect(unturned.yaw ?? 0).toBe(0);
     expect([unturned.x, unturned.z]).toEqual([p0.x, p0.z]);
+    // NAV-1127 R2: turned, the depth goes along the turn only under a held Look (alone it faces front first: N4)
+    m.fc().lookStart();
     m.fc().depthStart(1);
     m.run(2);
     const [pose, , , scene] = dollyStep.mock.calls[0];
@@ -593,6 +595,8 @@ describe('NAV-DEPTH-2: the depth drive keeps to the GPU budget, carrying the cos
     expect(span).toBeLessThan(Infinity);
     const m = mount(scene);
     m.fc().hold(start);
+    // NAV-1127 R2: turned, the depth goes along the turn only under a held Look (alone it faces front first: N4)
+    m.fc().lookStart();
     m.fc().depthStart(-1);
     let worst = 0;
     m.run(625, 16, () => {
@@ -635,6 +639,8 @@ describe('NAV-DEPTH-2: the depth drive keeps to the GPU budget, carrying the cos
     const right = scene.wall.rightMm;
     const m = mount(scene);
     m.fc().hold({ ...poseOf(scene.base), x: right - 50, yaw: 70 * DEG });
+    // NAV-1127 R2: turned, the depth goes along the turn only under a held Look (alone it faces front first: N4)
+    m.fc().lookStart();
     m.fc().depthStart(1);
     m.run(60, 16, () => expect(m.pose().x).toBeLessThanOrEqual(right));
     expect(m.pose().x).toBeGreaterThan(right - 50);
@@ -815,7 +821,8 @@ describe('NAV-DEPTH-2: the depth drive keeps to the GPU budget, carrying the cos
           return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
         };
         const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)];
-        const m = mount({ ...pool[seed % 2 === 0 ? 0 : 4] });
+        // (on the frames' clock: a turned start now eases to front first, NAV-1127 N4, and the ease is timed)
+        const m = mount({ ...pool[seed % 2 === 0 ? 0 : 4] }, true);
         if (seed % 3 === 0) m.fc().hold({ ...m.pose(), yaw: (seed % 2 ? -25 : 15) * DEG, pitch: -15 * DEG });
         m.fc().depthStart(seed % 2 === 0 ? 1 : -1);
         const tick = (dt: number) => {
@@ -858,6 +865,7 @@ describe('NAV-DEPTH-2: the depth drive keeps to the GPU budget, carrying the cos
       const scene = freeSceneOf({ wall: LONG_WALL, focus: 20 });
       const m = mount(scene);
       m.fc().hold({ ...poseOf(scene.base), yaw: 25 * DEG });
+      m.fc().lookStart();
       m.fc().depthStart(-1);
       m.run(625);
       const held = m.pose();
@@ -879,10 +887,11 @@ describe('NAV-DEPTH-2: the depth drive keeps to the GPU budget, carrying the cos
 });
 
 describe('NAV-DEPTH-2: turned drives', () => {
-  it('turned 20 deg, the depth moves along the turned heading and keeps the turn', () => {
+  it('turned 20 deg under a held Look (NAV-1127 R2), the depth moves along the turned heading and keeps the turn', () => {
     const m = mount(freeSceneOf({ figures: 0 }));
     const p0 = poseOf(m.ref.current.base);
     m.fc().hold({ ...p0, yaw: 20 * DEG });
+    m.fc().lookStart();
     m.fc().depthStart(1);
     m.run(6);
     const p = m.pose();

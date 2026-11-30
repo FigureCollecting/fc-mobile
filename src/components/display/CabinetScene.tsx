@@ -77,9 +77,10 @@ import { useLayoutBasis } from './layoutBasis';
 import { goToFigure, type GoToScene } from './caseGoTo';
 import { setPhotoFits } from './photoFit';
 import { UNZOOMED, ZOOM_DOUBLE_TAP, glideZoom, isZoomed, panZoom, pinchZoom, settleZoom, toPicture, wheelZoom, zoomAt, zoomTransform, type Point, type Zoom } from './caseZoom';
-import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, poseOf, withPose, type Pose } from './casePose';
+import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, offFront, poseOf, withPose, type Pose } from './casePose';
 import { cameraData, coneOf, useFreeCamera, type FreeScene } from './useFreeCamera';
 import { offerJog } from '../../stores/jog';
+import { setResettable } from '../../stores/navHint';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
 
 /** A sideways move this long (CSS px) turns a press into a swipe; shorter stays a tap. */
@@ -800,7 +801,8 @@ function useFrame(ref: { current: HTMLElement | null }, fallback: { width: numbe
 
 /**
  * PINCH-1: the Reset view chip, while the picture is zoomed, and only then (NAV-SCOPE, Ross 11-17: "reset view would only
- * be used for pinch zoom": it clears the magnification and never moves the camera). It holds whether it shows and hands
+ * be used for pinch zoom"). NAV-1127 N3 (Ross 11-27, R4 a): its tap is the reset, the hat's centre double-tap's: 1x and
+ * front-facing, the eye where it stands. It holds whether it shows and hands
  * the scene its setter (`shown`), so it comes and goes as its own render, never the scene's.
  */
 function ResetChip({ shown, onReset }: { shown: { current: ((zoomed: boolean) => void) | null }; onReset: () => void }) {
@@ -1226,6 +1228,20 @@ export function CabinetScene({
     showZoom(settled, settled.k === now.k && settled.x === now.x && settled.y === now.y ? 'still' : 'settle');
     return settled;
   }, [showZoom]);
+  // NAV-1127 N3 (Ross 11-27): the one reset, the hat's centre double-tap and the Reset view chip alike: back to 1x at once
+  // and front-facing where the eye stands (refused while a finger on the scene has the view); the focus from there
+  const resetView = useCallback(() => {
+    if (zoom.current !== UNZOOMED) showZoom(UNZOOMED, 'still');
+    const left = fc.resetView();
+    if (left !== null) setFocus(centreCabinet(withPose(freeScene.current!.base, left), freeScene.current!.wall));
+  }, [showZoom]);
+  // NAV-1127 N1 hint: after every render (a drive's or a finger's lift, a zoom set, a reset each render), whether the view
+  // can be reset: zoomed, or the pose held off front; nothing once the scene goes
+  useEffect(() => {
+    const held = fc.held();
+    setResettable(isZoomed(zoom.current) || (held !== null && offFront(held)));
+  });
+  useEffect(() => () => setResettable(false), []);
   // a new wall, filter, arrangement (PACK1) or frame starts the picture at 1x, at once
   useLayoutEffect(() => {
     if (zoom.current !== UNZOOMED) showZoom(UNZOOMED, 'still');
@@ -1435,6 +1451,7 @@ export function CabinetScene({
         set: fc.tiltSet,
         fold: () => settle(fc.tiltFold()),
       },
+      reset: resetView,
     });
   }, []);
 
@@ -1711,8 +1728,8 @@ export function CabinetScene({
         <div ref={ringRef} class="cabinet-scene__look-ring" aria-hidden="true" />
       </div>
 
-      {/* NAV-SCOPE (Ross 11-17): the chip clears the magnification only; the camera stays where it stands */}
-      <ResetChip shown={showChip} onReset={() => showZoom(UNZOOMED, 'still')} />
+      {/* NAV-1127 N3, R4 a: the chip shows only while zoomed; its tap is the reset (1x and front-facing, the eye where it stands) */}
+      <ResetChip shown={showChip} onReset={resetView} />
 
       {flagged > 0 && chipShown && (
         <MisfitChip

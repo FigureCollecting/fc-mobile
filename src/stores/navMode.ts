@@ -2,7 +2,7 @@ import { create } from 'zustand';
 
 /**
  * NAV-EYE (handoff FINAL 11-17 B; plan section 3): what the floating hat drives, Move (the jog) or Look (the Look drive).
- * The eye's tap (or a double tap on the hat, NAVLOOK 3b) latches it for the session: a card opened and closed, a Go-to
+ * The eye's tap latches it for the session (NAV-1127 N1: the hat's double tap resets the view now, never the mode): a card opened and closed, a Go-to
  * and the case left and come back to keep it; it lives in memory only, so a reload starts in Move. NAVLOOK 2a: the eye
  * pressed and slid onto the hat is a temporary Look, for as long as that finger is down, over whichever is latched.
  */
@@ -23,7 +23,7 @@ export const navModeNow = (): NavMode => {
   return s.temp ? 'look' : s.latched;
 };
 
-/** The eye's tap (or the hat's double tap): Move <-> Look. */
+/** The eye's tap: Move <-> Look. */
 export function toggleNavMode(): void {
   useNavMode.setState((s) => ({ latched: s.latched === 'move' ? 'look' : 'move' }));
 }

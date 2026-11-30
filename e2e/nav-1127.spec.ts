@@ -325,11 +325,13 @@ test.describe('on the Fold8 cover (touch)', () => {
     await hold(page, SPRING_MS + 200);
     const turned = await cameraOf(page);
     expect(Math.abs(turned.yaw) / DEG, 'precondition: really turned while Z runs').toBeGreaterThan(3);
-    await fingers.down(3, c.x, c.y);
-    await fingers.up(3);
+    // the taps carry their own input times: the running depth drive makes the page handle each one late
+    const t = Date.now();
+    await fingers.down(3, c.x, c.y, t);
+    await fingers.up(3, t + 60);
     await page.waitForTimeout(80);
-    await fingers.down(3, c.x, c.y);
-    await fingers.up(3);
+    await fingers.down(3, c.x, c.y, t + 140);
+    await fingers.up(3, t + 200);
     await hold(page, 300);
     const mid = await cameraOf(page);
     expect([mid.yaw, mid.pitch], 'front while Z is still held').toEqual([0, 0]);

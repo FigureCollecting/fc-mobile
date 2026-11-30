@@ -92,11 +92,13 @@ export function NavHat({ jog }: { jog: JogTarget }) {
     hapticLight();
   };
 
-  const begin = (id: number, x: number, y: number, temp: boolean) => {
+  const begin = (e: PointerEvent, temp: boolean) => {
+    const { pointerId: id, clientX: x, clientY: y } = e;
     // the store's mode now, not the last render's: a tap on the eye just before this press counts
     const target = look && (temp || navModeNow() === 'look') ? look : jog;
     const centre = !temp && onCentre(node.current!, x, y);
-    drive.current = { id, x0: x, y0: y, t0: Date.now(), target, max: jog.max, temp, centre, moved: false, on: false, band: 0 };
+    // the input's own time, not the handler's: a busy frame runs handlers late and must not stretch a tap
+    drive.current = { id, x0: x, y0: y, t0: e.timeStamp, target, max: jog.max, temp, centre, moved: false, on: false, band: 0 };
   };
 
   const end = (e: PointerEvent) => {
@@ -114,7 +116,7 @@ export function NavHat({ jog }: { jog: JogTarget }) {
     if (d.temp) setTempLook(false);
     // N1: a short press on the centre that never left the dead zone is a tap; a second within the gap of the first's
     // lift resets the view (the mode is left as it is)
-    const now = Date.now();
+    const now = e.timeStamp;
     const tap = e.type === 'pointerup' && !d.moved && d.centre && jog.reset !== undefined && now - d.t0 <= HAT_DOUBLE_TAP.tapMs;
     if (!tap) lastTap.current = null;
     else if (lastTap.current !== null && d.t0 - lastTap.current <= HAT_DOUBLE_TAP.gapMs) {
@@ -134,7 +136,7 @@ export function NavHat({ jog }: { jog: JogTarget }) {
       /* a synthetic pointer cannot be captured */
     }
     lastTap.current = null;
-    begin(e.pointerId, e.clientX, e.clientY, true);
+    begin(e, true);
     setTempLook(true);
     return true;
   };
@@ -147,7 +149,7 @@ export function NavHat({ jog }: { jog: JogTarget }) {
       } catch {
         /* a synthetic pointer cannot be captured */
       }
-      begin(e.pointerId, e.clientX, e.clientY, false);
+      begin(e, false);
     },
     onPointerMove: (e: PointerEvent) => {
       const d = drive.current;

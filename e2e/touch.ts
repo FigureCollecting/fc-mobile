@@ -84,22 +84,26 @@ export async function touchDoubleTap(page: Page, x: number, y: number, gapMs = 8
 
 /** Several fingers, each down, moved and lifted on its own while the others stay down (CDP keeps every finger's place). */
 export interface TouchFingers {
-  /** Put finger `id` down at (x, y). */
-  down(id: number, x: number, y: number): Promise<void>;
+  /**
+   * Put finger `id` down at (x, y). `at` (epoch ms), when given, is the input's own time (its event's timeStamp): CDP
+   * sends the next input only once the page has handled this one, so a loaded page would otherwise stretch the timing.
+   */
+  down(id: number, x: number, y: number, at?: number): Promise<void>;
   /** Move finger `id` to (x, y) in `steps` moves, `stepMs` apart; the others stay put. */
   to(id: number, x: number, y: number, steps?: number, stepMs?: number): Promise<void>;
-  /** Lift finger `id`; the others stay down. */
-  up(id: number): Promise<void>;
+  /** Lift finger `id`; the others stay down. `at`: as for down. */
+  up(id: number, at?: number): Promise<void>;
 }
 
 export async function touchFingers(page: Page): Promise<TouchFingers> {
   const session = await cdp(page);
   const down = new Map<number, TouchPoint>();
   const points = () => [...down].map(([id, p]) => ({ ...p, id }));
+  const when = (at?: number) => (at === undefined ? {} : { timestamp: at / 1000 });
   return {
-    async down(id, x, y) {
+    async down(id, x, y, at) {
       down.set(id, { x, y });
-      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points() });
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(), ...when(at) });
     },
     async to(id, x1, y1, steps = 8, stepMs = 16) {
       const from = down.get(id)!;
@@ -109,11 +113,11 @@ export async function touchFingers(page: Page): Promise<TouchFingers> {
         await page.waitForTimeout(stepMs);
       }
     },
-    async up(id) {
+    async up(id, at) {
       // Chromium lifts the fingers a touchEnd lists (a touchMove that leaves one out lifts nothing: measured 11-15)
-      const at = down.get(id)!;
+      const p = down.get(id)!;
       down.delete(id);
-      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ ...at, id }] });
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ ...p, id }], ...when(at) });
     },
   };
 }

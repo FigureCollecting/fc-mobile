@@ -19,6 +19,11 @@ import { depth } from './navControls';
  * plane moves). A pixel is lost when A differs from both: a part both draw and A does not. (The near reference alone
  * drops a glass shelf's thin front edge here and there, a few hundred px, which the page draws.) Full-page captures
  * only: a clipped capture re-renders through a viewport override, which hides the loss (NAV-OCCL verify, finding 4).
+ *
+ * That edge also draws differently from one capture to the next: a single step loses 300 to 617 px with nothing wrong, and
+ * no one px threshold splits that from a vanish on the Fold8 (0.7k to 4k). So the walk fails on two things: a run of two
+ * or more steps in a row over LOST_PX (a vanish lasts for many steps), or any one step over HARD_PX (above the noise, below
+ * the smallest desktop vanish). A walk with a lone noisy step passes.
  */
 
 test.describe.configure({ mode: 'parallel' });
@@ -32,9 +37,23 @@ const DELTA = 48;
 /** Steps of about this many mm (the vanish runs at the band ends are 50 to 150 mm long). */
 const STEP_MM = 30;
 
-/** More than this many px lost at a step fails it: before the fix a vanish lost 8k to 29k px on the desktop and 0.7k to 4k on the
- * Fold8's open panel, and a thin edge 300 to 600; after it, 0 or 1 px against the references. */
+/** A step "loses" parts above this many px. Before the fix a vanish lost 8k to 29k px on the desktop and 0.7k to 4k on the
+ * Fold8's open panel; a glass shelf's thin edge, drawn differently from one capture to the next, loses 300 to 617 px at a
+ * lone step (measured over 80 runs on three heads); after the fix a step loses 0 or 1 px. */
 const LOST_PX = 300;
+/** One step losing more than this fails the walk alone: above the highest edge noise (617 px), below the smallest desktop vanish (8k). */
+const HARD_PX = 2000;
+
+type Row = { z: number; s: number; plane: number; lost: number };
+/** The walk fails at a step that loses more than HARD_PX, or that loses more than LOST_PX with a neighbouring step also over it
+ * (a vanish lasts for a run of steps; edge noise hits one step). */
+function lostSteps(rows: readonly Row[]): string[] {
+  return rows.flatMap((row, i) => {
+    const hard = row.lost > HARD_PX;
+    const run = row.lost > LOST_PX && ((rows[i - 1]?.lost ?? 0) > LOST_PX || (rows[i + 1]?.lost ?? 0) > LOST_PX);
+    return hard || run ? [`z ${row.z} (s ${row.s}, plane at ${row.plane} mm): ${row.lost} px lost${hard ? ' (over HARD_PX)' : ' (2+ steps in a row)'}`] : [];
+  });
+}
 const SIZES = [
   // what the canary drew for Ross (desktop, ~2000 px wide), and the Fold8's open panel
   { name: 'desktop 1920x1000', width: 1920, height: 1000, stopZ: 1000 },
@@ -182,8 +201,7 @@ for (const size of SIZES) {
     // a walk that went nowhere would prove nothing
     expect(rows.length, 'steps walked').toBeGreaterThan(30);
     expect(z0 - st.cam.z, 'mm walked').toBeGreaterThan(1500);
-    const bad = rows.filter((row) => row.lost > LOST_PX).map((row) => `z ${row.z} (s ${row.s}, plane at ${row.plane} mm): ${row.lost} px lost`);
-    expect(bad).toEqual([]);
+    expect(lostSteps(rows)).toEqual([]);
     // the detector sees a loss in this browser: the old plane, at a step it fell in front of the fronts, loses parts
     expect(control.length, 'steps with the old plane in front of the fronts').toBeGreaterThan(0);
     expect(Math.max(...control.map((c) => c.lost)), JSON.stringify(control)).toBeGreaterThan(LOST_PX);

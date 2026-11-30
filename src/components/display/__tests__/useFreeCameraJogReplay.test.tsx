@@ -12,6 +12,8 @@ import { LONG_WALL, freeDom, freeSceneOf, handFrames } from './freeDrivesScene';
 // collapsed to ["x", count, row], one row a line; expanded, it is the recording itself. NAV-1127 N4 (Ross 11-27): a jog
 // from a turned or pitched view now faces front first, so the turned, pitchedDown and pitchedUpTurned cases were
 // recorded again from their first frame on (the ease's first step); every front-facing case (ross, phone, long, wallEnds) is the cd02ca1 recording.
+// NAV-EMPTY (its own recording had "pitchedDown" stop at y 1743.4, the hat climbing while still looking up 20 degrees)
+// writes the same frames as N4's: the jog faces front before it climbs, and a level frame holds the wall to the top.
 
 const FIXTURE = join(process.cwd(), 'src/components/display/__tests__/__fixtures__/jogReplay.json');
 const DEG = Math.PI / 180;

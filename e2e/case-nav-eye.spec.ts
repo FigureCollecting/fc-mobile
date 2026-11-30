@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { CASE_VIEWPORTS, FOLD8_DPR } from './caseViewports';
-import { touchDown, touchFingers, touchPinch, touchTap } from './touch';
+import { TAP_MS, touchDown, touchFingers, touchPinch, touchTap } from './touch';
 import { centreOf, depth, eye, hat } from './navControls';
 import { lookDown } from './sceneLook';
 import { DEPTH_FULL_PX } from '../src/components/display/caseDepth';
@@ -594,18 +594,21 @@ test('NAV-1127 N1 (was NAVLOOK 3b): two short, still taps on the hat centre neve
   await openFree(page, COVER);
   const at = await centreOf(hat(page));
   const start = await cameraOf(page);
-  await touchTap(page, at.x, at.y);
+  // the taps carry their own input times (see touch.ts `when`): the page handling them late changes nothing
+  let tapAt = Date.now();
+  await touchTap(page, at.x, at.y, tapAt);
   await page.waitForTimeout(80);
-  await touchTap(page, at.x + 2, at.y + 1);
+  await touchTap(page, at.x + 2, at.y + 1, tapAt + TAP_MS + 80);
   await settle(page, 200);
   await expect(eye(page)).toHaveAttribute('aria-pressed', 'false');
   await expect(hat(page)).toHaveAttribute('data-mode', 'move');
   expect(await cameraOf(page), 'the taps moved nothing (the view was front already)').toEqual(start);
   await page.waitForTimeout(HAT_DOUBLE_TAP.gapMs + 100);
   // far apart: two taps, no toggle
-  await touchTap(page, at.x, at.y);
+  tapAt = Date.now();
+  await touchTap(page, at.x, at.y, tapAt);
   await page.waitForTimeout(HAT_DOUBLE_TAP.gapMs + 200);
-  await touchTap(page, at.x, at.y);
+  await touchTap(page, at.x, at.y, tapAt + TAP_MS + HAT_DOUBLE_TAP.gapMs + 200);
   await settle(page, 200);
   await expect(eye(page)).toHaveAttribute('aria-pressed', 'false');
   await page.waitForTimeout(HAT_DOUBLE_TAP.gapMs + 100);

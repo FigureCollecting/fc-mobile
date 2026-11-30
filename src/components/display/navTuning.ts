@@ -40,7 +40,7 @@ export const EYE_TAP = { slopPx: 10, ms: 500 } as const;
  * and still (inside the jog's dead zone: a tap that starts a jog never counts), the second pressed at most `gapMs` after
  * the first lifted.
  */
-export const HAT_DOUBLE_TAP = { tapMs: 250, gapMs: 300 } as const;
+export const HAT_DOUBLE_TAP = { tapMs: 400, gapMs: 300 } as const;
 /**
  * NAV-1127 N1: the hat's centre, where a double tap resets (px from the knob's centre, at --nav-k 1): the knob's radius.
  * Scaled with the knob as drawn (the mouse scale draws both smaller).

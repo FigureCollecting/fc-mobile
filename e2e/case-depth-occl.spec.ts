@@ -40,7 +40,7 @@ const STEP_MM = 30;
 
 /** A step "loses" parts when more than this many px are lost after the 3 x 3 opening. Measured: with nothing wrong, the
  * noisiest steps (up to 362 px before the opening, 30 runs) keep 0; a vanish keeps 343 px or more at a step on the Fold8's
- * open panel and 300 or more on the desktop. (A glass edge 1 or 2 px thick that the old plane lost drops out too; the walk
+ * open panel, and the desktop's figure and board losses keep 300 or more. (A glass edge 1 or 2 px thick that the old plane lost drops out too; the walk
  * still fails on the figures and boards lost around it.) */
 const LOST_PX = 150;
 

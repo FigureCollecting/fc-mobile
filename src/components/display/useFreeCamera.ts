@@ -53,8 +53,13 @@ export interface FreeScene {
   readonly base: Camera;
   /** The px per mm the scene's DOM is drawn at (texelScale): the root's transform is written at it. */
   readonly s: number;
-  /** LOD-STEP: the px per mm its sharpest figures are drawn at (absent: `s`); a held approach's step-up raises it alone. */
+  /**
+   * LOD-STEP: the px per mm the eye asked for its figures at the last render, before the budget's fit (absent: `s`); a held
+   * approach steps up once the eye asks STEP_RATIO more.
+   */
   readonly figureS?: number;
+  /** NAV-DOLLY: the px per mm the open mesh shelves are drawn at (absent: the scene's fit); a step-up keeps it. */
+  readonly meshS?: number;
   readonly wall: WallLayout;
   readonly fronts: RoomSpan;
   /** The cabinets (wall indexes) the last render drew: a move re-culls once the frame shows a front not among them. */
@@ -486,6 +491,9 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
         st.dts.push(dt);
       } else d.stuck = { scene: s, pose, r: d.r, unturned: unturned.current, dts: [dt] };
     }
+    // NAV-DOLLY: what this frame met, for diagnosis: the budget (the safety net cut its step), the room (held still by
+    // the furniture, the room or the jog's rules) or neither
+    if (dom.host.current) dom.host.current.dataset.dollyHeld = step.cut === 'budget' ? 'budget' : d.stuck !== null ? 'room' : 'ok';
     return step.pose;
   };
 

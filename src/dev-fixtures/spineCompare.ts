@@ -2,7 +2,7 @@
 // produced by fc-aggregation ade0949c9badd454d91c0559d35ae186a3cae4e4 (origin/develop) against its own test database (tools/setup-testdb.sh), seeded through
 // its own write path (writeExtracted; earlyBirdTierEnded: writeLifted with ends_at added to the early-bird row, as no ruleset
 // binds one on that tier today) and read with its own compare() for a caller with no grants (the app's case).
-// Generator: /home/rgoldberg/tmp/prices-combine/gen/generate.ts (needs a spine checkout, so it lives outside this repo).
+// Generator: scripts/gen-spine-compare.ts (needs a FigureCollecting/fc-aggregation checkout at the commit above).
 // Read at 2026-11-20T01:00:00Z; product ids are the spine's own, random per run.
 export const SPINE_COMMIT = 'ade0949c9badd454d91c0559d35ae186a3cae4e4';
 export const SPINE_NOW = '2026-11-20T01:00:00Z';

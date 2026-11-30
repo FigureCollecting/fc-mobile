@@ -54,7 +54,7 @@ describe('StoresSheet on the spine\'s own answers', () => {
     const c = SPINE.headIsEdition;
     await open(c.ids.edition, [SPINE_JAN_B], c.json.byHead, { [SPINE_JAN_B]: c.json.byGtin });
     expect(within(group('This figure')).getByRole('region', { name: 'OrzGK' })).toHaveTextContent('¥5,555');
-    expect(within(group('Edition: Main listing')).getByRole('region', { name: 'OrzGK' })).toHaveTextContent('¥9,000');
+    expect(within(group('Main listing')).getByRole('region', { name: 'OrzGK' })).toHaveTextContent('¥9,000');
     expect([times('¥5,555'), times('¥9,000')]).toEqual([1, 1]);
     expect(screen.queryByRole('group', { name: 'Same barcode, not yet linked' })).toBeNull();
   });

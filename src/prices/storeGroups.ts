@@ -1,8 +1,8 @@
-// PRC-1 r3: ONE normalisation pass over every Compare answer for a figure (by its head, and by each of its barcodes).
+// PRC-1 r4: ONE normalisation pass over every Compare answer for a figure (by its head, and by each of its barcodes).
 // Every head and edition id goes into one edition_of graph (an edition links to the head that lists it). The figure's
-// own set is resolved first: the connected part of that graph that holds its head and the heads its own answer names
-// (its editions, a head listing it as an edition, that head's other editions). Every other id then lands in exactly one
-// "same barcode, not yet linked" group: one group per connected part. No id is drawn twice, and no own id is drawn
+// own set is resolved first: the figure's heads, the heads that list them (main listings) and everything below those.
+// A head that only also lists one of the figure's editions is another listing, not the figure's. Every other id lands
+// in exactly one "same barcode, not yet linked" group: one group per connected part. No id is drawn twice, and no own id is drawn
 // outside the own group. The one id left out on purpose: the figure's local head when its own answer names another head
 // (the spine resolved it to the survivor it was merged into), so a barcode still naming the loser does not draw it.
 import type { GroupView, HeadView, StoreView } from './compareView';
@@ -47,48 +47,59 @@ export function groupStores(headId: string, own: readonly HeadView[], others: re
   };
   const visit = (h: HeadView) => {
     add(h.id, h.stores, undefined, true);
-    for (const e of h.editions) {
-      add(e.id, e.stores, e.label, false).parents.add(h.id);
-      link.set(find(e.id), find(h.id));
-    }
+    for (const e of h.editions) add(e.id, e.stores, e.label, false).parents.add(h.id);
   };
   own.forEach(visit);
   others.forEach((answer) => answer.forEach(visit));
+  const childrenOf = (id: string) => order.filter((c) => nodes.get(c)!.parents.has(id));
 
   const ownHeads = [...new Set(own.map((h) => h.id))];
   const mergedAway = ownHeads.length > 0 && !ownHeads.includes(headId);
-  const ownParts = new Set([...ownHeads, ...(nodes.has(headId) ? [headId] : [])].map(find));
-  // the heads each part is drawn under: the own answer's heads; else the figure's head; else a head no other lists
-  const drawnBy = new Map<string, string[]>();
+  // the own set: the figure's heads, the heads that list them (its main listings), and everything below those (their
+  // editions, and editions of editions). A head that merely also lists one of the figure's editions is NOT own: it is
+  // another listing and goes to the same-barcode group with its own editions.
+  const seeds = [...ownHeads, ...(nodes.has(headId) && !ownHeads.includes(headId) ? [headId] : [])];
+  const ownIds = new Set(seeds);
+  for (const id of seeds) for (const p of nodes.get(id)!.parents) ownIds.add(p);
+  for (const queue = [...ownIds]; queue.length > 0; ) for (const c of childrenOf(queue.pop()!)) if (!ownIds.has(c)) (ownIds.add(c), queue.push(c));
+  // the rest: edition_of links among the other ids only, one group per connected part
+  for (const id of order) if (!ownIds.has(id)) for (const p of nodes.get(id)!.parents) if (!ownIds.has(p)) link.set(find(id), find(p));
+
+  const drawn = new Map<string, string[]>();
+  const ownDrawn = ownHeads.length > 0 ? ownHeads : nodes.has(headId) && !mergedAway ? [headId] : [];
+  drawn.set('', ownDrawn);
   for (const id of order) {
+    if (ownIds.has(id)) continue;
     const part = find(id);
-    if (!drawnBy.has(part)) drawnBy.set(part, []);
+    if (!drawn.has(part)) drawn.set(part, []);
   }
-  for (const id of ownHeads) drawnBy.get(find(id))!.push(id);
-  if (ownHeads.length === 0 && nodes.has(headId)) drawnBy.get(find(headId))!.push(headId);
-  for (const [part, drawn] of drawnBy) {
-    if (drawn.length > 0 || ownParts.has(part)) continue;
-    const members = order.filter((id) => find(id) === part);
-    const root = members.find((id) => nodes.get(id)!.head && ![...nodes.get(id)!.parents].some((p) => find(p) === part)) ?? members.find((id) => nodes.get(id)!.head)!;
-    drawn.push(root);
+  for (const [part, d] of drawn) {
+    if (part === '') continue;
+    const members = order.filter((id) => !ownIds.has(id) && find(id) === part);
+    const isRoot = (id: string) => nodes.get(id)!.head && ![...nodes.get(id)!.parents].some((p) => find(p) === part);
+    d.push(members.find(isRoot) ?? members.find((id) => nodes.get(id)!.head)!);
   }
 
-  const firstOwn = ownHeads[0] ?? (nodes.has(headId) && !mergedAway ? headId : undefined);
   const blocks = new Map<string, GroupView[]>();
-  for (const drawn of drawnBy.values()) for (const id of drawn) blocks.set(id, []);
+  for (const d of drawn.values()) for (const id of d) blocks.set(id, []);
+  const wordFor = (id: string) => (mergedAway && id === headId ? 'a merged listing' : nodes.get(id)!.label ?? (nodes.get(id)!.head ? 'Main listing' : 'another edition'));
   for (const id of order) {
     if (blocks.has(id) || (mergedAway && id === headId)) continue;
-    const part = find(id);
-    const drawn = drawnBy.get(part)!;
+    const d = drawn.get(ownIds.has(id) ? '' : find(id))!;
     const n = nodes.get(id)!;
     // under the head it is an edition of; else under the head that is its edition; else the part's first head
-    const target = drawn.find((d) => n.parents.has(d)) ?? drawn.find((d) => nodes.get(d)!.parents.has(id)) ?? drawn[0] ?? firstOwn!;
-    blocks.get(target)!.push({ id, ...(n.label !== undefined ? { label: n.label } : {}), ...(n.parents.size === 0 ? { kind: 'parent' as const } : {}), stores: n.stores });
+    const under = d.find((x) => n.parents.has(x));
+    const above = under === undefined ? d.find((x) => nodes.get(x)!.parents.has(id)) : undefined;
+    const target = under ?? above ?? d[0]!;
+    // what the block is to the head it is drawn under
+    const how: Pick<GroupView, 'kind' | 'of'> =
+      under !== undefined ? {} : above !== undefined ? { kind: 'parent' } : n.head ? { kind: 'other' } : { kind: 'nested', of: wordFor([...n.parents][0]!) };
+    blocks.get(target)!.push({ id, ...(n.label !== undefined ? { label: n.label } : {}), ...how, stores: n.stores });
   }
 
   const view = (id: string): HeadView => ({ id, stores: nodes.get(id)!.stores, editions: blocks.get(id)! });
   return {
-    own: (ownHeads.length > 0 ? ownHeads : firstOwn !== undefined ? [firstOwn] : []).map(view),
-    sameBarcode: [...drawnBy].filter(([part]) => !ownParts.has(part)).flatMap(([, drawn]) => drawn.map(view)),
+    own: ownDrawn.map(view),
+    sameBarcode: [...drawn].filter(([part]) => part !== '').flatMap(([, d]) => d.map(view)),
   };
 }

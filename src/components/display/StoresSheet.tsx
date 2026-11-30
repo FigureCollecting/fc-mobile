@@ -112,9 +112,10 @@ function Prices({ data }: { data: StorePrices }) {
 }
 
 function Edition({ edition, redacted }: { edition: GroupView; redacted: boolean }) {
-  const label = edition.label ?? (edition.kind === 'parent' ? 'Main listing' : 'Another edition');
+  const base = edition.label ?? (edition.kind === 'parent' ? 'Main listing' : edition.kind === 'other' ? 'Another listing' : 'Another edition');
+  const label = edition.of !== undefined ? `${base}, edition of ${edition.of}` : base;
   return (
-    <div class="stores-sheet__group stores-sheet__edition" role="group" aria-label={`Edition: ${label}`}>
+    <div class="stores-sheet__group stores-sheet__edition" role="group" aria-label={edition.kind === 'parent' || edition.kind === 'other' ? label : `Edition: ${label}`}>
       <h3 class="stores-sheet__group-title">{label}</h3>
       {edition.stores.length === 0 ? <p class="stores-sheet__note">No store listings for this edition yet.</p> : <Stores stores={edition.stores} redacted={redacted} />}
     </div>

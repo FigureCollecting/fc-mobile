@@ -48,8 +48,10 @@ export interface StoreView {
 export interface GroupView {
   id: string;
   label?: string;
-  /** Drawn beside a head it is not an edition of: the main listing that lists it (or a head sharing its edition). */
-  kind?: 'parent';
+  /** Drawn beside a head it is not an edition of: 'parent' = the main listing that lists that head; 'other' = a head that only shares an edition with it; 'nested' = an edition of some other block. */
+  kind?: 'parent' | 'other' | 'nested';
+  /** With kind 'nested' (an edition of an edition, or of a main listing the head is not drawn under): the name of the listing it is an edition of. */
+  of?: string;
   stores: StoreView[];
 }
 

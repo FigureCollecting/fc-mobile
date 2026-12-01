@@ -15,6 +15,8 @@ export interface TabOptions {
   timeoutMs?: number;
   /** Stands in for the store owner, given the default one. */
   db?: (open: () => Promise<LocalDb>) => Promise<LocalDb>;
+  /** The device's CacheStorage (src/test/fakeCaches.ts); the device's IndexedDB is the world's own. */
+  caches?: CacheStorage;
 }
 
 export class World {
@@ -57,6 +59,7 @@ export class World {
       ...(options.locks === null ? {} : { locks: options.locks ?? this.locks }),
       now: () => this.t + (options.skewMs ?? 0),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      ...(options.caches === undefined ? {} : { caches: options.caches, indexedDB: this.factory }),
     });
     return tab;
   }

@@ -1,0 +1,73 @@
+// SHOWC-U6a: the image caches are the device's, but what is in them is one account's: its kept lists
+// (thumbhash and colour in each), the kept and browsed bytes, the addresses withheld from it, and the
+// worker's expiry book of the browsed addresses (workbox-expiration, in IndexedDB). AuthSession
+// forgets them all on a sign-out and before another account signs in (src/auth/session.ts).
+// Nothing else is touched: the shell's precache and every per-account row of the local store (the
+// outbox, facets, tokens, device keys) are keyed or kept elsewhere.
+import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
+
+/** Every cache that holds an account's images or their records; never the workbox precache. */
+export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE];
+/** workbox-expiration 7 (CacheTimestampsModel): one row per address the browsed cache stored, with its cache's name. */
+const EXPIRY_DB = 'workbox-expiration';
+const EXPIRY_STORE = 'cache-entries';
+
+export interface ImageDevice {
+  caches?: CacheStorage | undefined;
+  indexedDB?: IDBFactory | undefined;
+}
+
+/**
+ * THE account cache policy: every account change on the device (a sign-out, a sign-in, a start finding images an
+ * earlier build kept) comes here, `prev` the account the image caches were filled for (undefined: none recorded) and
+ * `next` the account the device now belongs to (undefined: signed out). Today it keeps the caches only for the same
+ * account signing in again and forgets them on every other change: A's kept photos also show A's collection. A later
+ * offline strategy that shares unrestricted images between accounts replaces this function only.
+ * Rejects if the forgetting fails: the caller keeps `prev` recorded, so the next change tries again.
+ */
+export async function applyAccountCachePolicy(prev: string | undefined, next: string | undefined, device: ImageDevice): Promise<void> {
+  if (next !== undefined && prev === next) return;
+  await forgetAccountImages(device);
+}
+
+/** Delete the account image caches and the browsed cache's expiry rows; rejects if any of it fails. */
+export async function forgetAccountImages(device: ImageDevice): Promise<void> {
+  const storage = device.caches;
+  if (storage !== undefined) await Promise.all(ACCOUNT_IMAGE_CACHES.map((name) => storage.delete(name)));
+  if (device.indexedDB !== undefined) await forgetExpiryRows(device.indexedDB);
+}
+
+/** The expiry book is opened as it is, never made: an open that would create it is aborted, which leaves no database. */
+async function forgetExpiryRows(factory: IDBFactory): Promise<void> {
+  const db = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
+    const req = factory.open(EXPIRY_DB);
+    let absent = false;
+    req.onupgradeneeded = () => {
+      absent = true;
+      req.transaction!.abort();
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = (event) => {
+      if (!absent) return reject(req.error);
+      event.preventDefault();
+      resolve(undefined);
+    };
+  });
+  if (db === undefined) return;
+  try {
+    if (!db.objectStoreNames.contains(EXPIRY_STORE)) return;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(EXPIRY_STORE, 'readwrite');
+      const store = tx.objectStore(EXPIRY_STORE);
+      const keys = store.index('cacheName').getAllKeys(IDBKeyRange.only(BROWSED_MEDIA_CACHE));
+      keys.onsuccess = () => {
+        for (const key of keys.result) store.delete(key);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}

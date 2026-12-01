@@ -22,6 +22,7 @@ import {
   type TokenResponse,
 } from './oidc';
 import { createPkcePair, randomToken } from './pkce';
+import { applyAccountCachePolicy } from '../media/accountImages';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
 
@@ -41,6 +42,9 @@ export interface AuthSessionDeps {
   deviceLabel?: string;
   /** Token endpoint and enrolment calls; a request that never answers counts as offline. */
   timeoutMs?: number;
+  /** SHOWC-U6a: the device's image caches and IndexedDB, holding one account's images at a time. */
+  caches?: CacheStorage;
+  indexedDB?: IDBFactory;
 }
 
 const PENDING_TTL_MS = 10 * 60_000;
@@ -94,6 +98,8 @@ export class AuthSession implements DpopCredentials {
       const sub = await store.getCurrentSub();
       const tokens = sub === undefined ? undefined : await store.getTokens(sub);
       if (sub === undefined || tokens === undefined) return this.gate.settle(ticket, 'signed-out');
+      // Images an earlier build kept carry no owner: forgotten before the page shows anything as signed in.
+      await this.imagesFor(store, sub);
       this.currentSub = sub;
       const usable = tokens.reauth !== true && (tokens.refreshToken !== undefined || !this.expiring(tokens));
       return this.gate.settle(ticket, usable ? 'signed-in' : 'reauth-required');
@@ -175,6 +181,12 @@ export class AuthSession implements DpopCredentials {
     }
     // A fresh handle: the browser may have closed the store during the exchange.
     const store = await this.store();
+    // Another account's images go before this account is stored or current, so none of its calls finds them.
+    try {
+      await this.imagesFor(store, sub);
+    } catch (err) {
+      throw new LoginError('storage', "the last account's images could not be cleared", back, { cause: err });
+    }
     await store.putTokens(this.record(sub, tokens));
     await store.setCurrentSub(sub);
     this.currentSub = sub;
@@ -202,6 +214,8 @@ export class AuthSession implements DpopCredentials {
     await store.setCurrentSub(undefined);
     this.currentSub = undefined;
     this.gate.settle(ticket, 'signed-out');
+    // A clear that fails keeps the owner's record, so the next sign-in of another account clears first.
+    await this.imagesFor(store, undefined).catch(() => undefined);
     this.deps.navigate(
       endSessionUrl(this.config, {
         postLogoutRedirectUri: postLogoutUriFor(this.deps.origin),
@@ -269,6 +283,16 @@ export class AuthSession implements DpopCredentials {
   }
 
   // ------------------------------------------------------------ internals
+
+  /**
+   * SHOWC-U6a: the device's image caches now belong to `sub` (undefined: signed out). The one call of the account
+   * cache policy (src/media/accountImages.ts applyAccountCachePolicy); the owner is recorded only once it has run.
+   */
+  private async imagesFor(store: AuthStore, sub: string | undefined): Promise<void> {
+    const prev = await store.getImagesOwner();
+    await applyAccountCachePolicy(prev, sub, { caches: this.deps.caches, indexedDB: this.deps.indexedDB });
+    if (prev !== sub) await store.setImagesOwner(sub);
+  }
 
   private async enrol(store: AuthStore, key: DeviceKeyRecord): Promise<DeviceKeyRecord> {
     const res = await this.fetch(`${this.deps.origin}${ENROL_PATH}`, {

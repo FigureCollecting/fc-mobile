@@ -12,6 +12,8 @@ import { createClient } from '@connectrpc/connect';
 import { CompareService } from '@figurecollecting/fc-api-contract';
 import { createCoordinatorTransport } from '../../api/transport';
 import { World } from './world';
+import { fakeCaches } from '../../test/fakeCaches';
+import { OWNED_MEDIA_CACHE } from '../../media/keptImages';
 import { APP_ORIGIN, SUB_A } from './fakes';
 
 describe('e2e hooks', () => {
@@ -88,6 +90,17 @@ describe('browser wiring', () => {
     const err = await session.completeSignIn(`${APP_ORIGIN}/callback?code=c&state=${state}`).catch((e: unknown) => e);
     expect((err as Error).cause).toBeInstanceOf(NetworkError);
     expect(fetchFn).toHaveBeenCalledWith(configuredOidc().tokenEndpoint, expect.objectContaining({ method: 'POST' }));
+  });
+
+  it("SHOWC-U6a: clears the window's image caches for an account they were not filled for, and starts without CacheStorage", async () => {
+    const factory = new IDBFactory();
+    await seedSignedIn(factory);
+    const storage = fakeCaches();
+    await (await storage.open(OWNED_MEDIA_CACHE)).put('https://images.figurecollecting.com/d/aaaa', new Response('a'));
+    const page = { location: { origin: APP_ORIGIN, assign: vi.fn() }, fetch: vi.fn(), indexedDB: factory };
+    expect(await createBrowserSession({ ...page, caches: storage }).start()).toBe('signed-in');
+    expect(storage.stores.has(OWNED_MEDIA_CACHE)).toBe(false);
+    expect(await createBrowserSession({ ...page, caches: undefined }).start()).toBe('signed-in');
   });
 });
 

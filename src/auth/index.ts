@@ -8,6 +8,8 @@ export interface BrowserLike {
   location: { origin: string; assign(url: string): void };
   fetch: typeof fetch;
   indexedDB: IDBFactory;
+  /** Absent where the page is not served securely. */
+  caches?: CacheStorage | undefined;
 }
 
 /**
@@ -46,6 +48,8 @@ export function createBrowserSession(win: BrowserLike): AuthSession {
     origin: win.location.origin,
     fetch: (input, init) => win.fetch(input, init),
     navigate: (url) => win.location.assign(url),
+    indexedDB: win.indexedDB,
+    ...(win.caches === undefined ? {} : { caches: win.caches }),
   });
   return session;
 }

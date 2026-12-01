@@ -597,3 +597,50 @@ describe('NAV-1127 N1: a double tap on the hat centre resets the view; the mode 
     expect(bare.reset).toHaveBeenCalledTimes(1);
   });
 });
+
+// NAVEYE-TAPTIME: the eye's tap is timed by its inputs' own times (the events' timeStamp), as the hat's (HAT-TAPTIME),
+// not by when the handlers ran: a busy main thread (the 3D scene under a running drive) runs them late, and a real tap
+// must still count.
+describe('the eye: a tap is timed by its inputs, not by its handlers', () => {
+  const at = (type: string, ts: number, id: number) => {
+    const e = new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: id, clientX: EYE.x, clientY: EYE.y, button: 0 });
+    Object.defineProperty(e, 'timeStamp', { value: ts });
+    return e;
+  };
+  let clock = 0;
+  /** A handler run `late` ms after the last (Date.now), for an input made at `ts` (its timeStamp). */
+  const input = (type: string, ts: number, late: number, id = 2) => {
+    clock += late;
+    vi.setSystemTime(clock);
+    fireEvent(eye(), at(type, ts, id));
+  };
+  beforeEach(() => {
+    clock = 1_000_000;
+    render(<NavHat jog={jogOf()} />);
+    place();
+  });
+
+  it(`a 100 ms press toggles, though its lift's handler ran ${EYE_TAP.ms + 100} ms after its press's`, () => {
+    input('pointerdown', 1000, 0);
+    input('pointerup', 1100, EYE_TAP.ms + 100);
+    expect(latched()).toBe('look');
+    expect(hapticLight).toHaveBeenCalledTimes(1);
+  });
+
+  it(`a press whose inputs span ${EYE_TAP.ms + 100} ms is no tap, though its handlers ran 50 ms apart`, () => {
+    input('pointerdown', 1000, 0);
+    input('pointerup', 1000 + EYE_TAP.ms + 100, 50);
+    expect(latched()).toBe('move');
+    expect(hapticLight).not.toHaveBeenCalled();
+  });
+
+  it(`two quick taps, every handler ${EYE_TAP.ms + 100} ms late, latch Look and then Move again`, () => {
+    input('pointerdown', 1000, 0);
+    input('pointerup', 1080, EYE_TAP.ms + 100);
+    expect(latched()).toBe('look');
+    input('pointerdown', 1200, EYE_TAP.ms + 100, 3);
+    input('pointerup', 1280, EYE_TAP.ms + 100, 3);
+    expect(latched()).toBe('move');
+    expect(hapticLight).toHaveBeenCalledTimes(2);
+  });
+});

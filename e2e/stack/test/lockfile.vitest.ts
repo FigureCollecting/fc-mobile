@@ -46,9 +46,15 @@ describe('lockfile has no vulnerable cross-spawn (CVE-2026-137199)', () => {
 });
 
 describe('the glob that testcontainers archives with still matches files', () => {
-  // glob 10 with minimatch 11 returns no matches at all, silently; archiver-utils must get a glob built for it.
+  // Guards that archiver-utils' glob.sync call shape still expands a wildcard, on glob 15 (the override), not an older glob.
+  const req = createRequire(import.meta.url);
+
+  it('resolves glob 15 for archiver-utils', () => {
+    const globPkg = createRequire(req.resolve('archiver-utils/package.json'))('glob/package.json') as { version: string };
+    expect(globPkg.version.startsWith('15.')).toBe(true);
+  });
+
   it('expands a wildcard to the real files', () => {
-    const req = createRequire(import.meta.url);
     const archiverFile = createRequire(req.resolve('archiver-utils/package.json'))('./file.js') as {
       expand: (options: { cwd: string }, pattern: string) => string[];
     };

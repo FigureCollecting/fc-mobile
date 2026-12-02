@@ -29,6 +29,22 @@ describe('lockfile has no vulnerable minimatch (GHSA-g3hv-75wg-m249)', () => {
   });
 });
 
+// CVE-2026-137199: cross-spawn < 6.0.7 and 7.0.0 - 7.0.6 (fixed in 6.0.7 / 7.1.0). Absent from the tree is fine.
+describe('lockfile has no vulnerable cross-spawn (CVE-2026-137199)', () => {
+  const copies = Object.entries(lock.packages).filter(([key]) => key.endsWith('node_modules/cross-spawn'));
+
+  it('has no copy below the fixed versions (6.0.7 / 7.1.0)', () => {
+    const vulnerable = copies
+      .map(([key, pkg]) => `${key}@${pkg.version as string}`)
+      .filter((entry) => {
+        const v = entry.split('@').pop() as string;
+        const fixed = major(v) >= 8 || (major(v) === 7 && atLeast(v, [7, 1, 0])) || (major(v) === 6 && atLeast(v, [6, 0, 7]));
+        return !fixed;
+      });
+    expect(vulnerable).toEqual([]);
+  });
+});
+
 describe('the glob that testcontainers archives with still matches files', () => {
   // glob 10 with minimatch 11 returns no matches at all, silently; archiver-utils must get a glob built for it.
   it('expands a wildcard to the real files', () => {

@@ -6,7 +6,7 @@ import { centreOf, depth, eye, hat } from './navControls';
 import { lookDown } from './sceneLook';
 import { DEPTH_FULL_PX } from '../src/components/display/caseDepth';
 import { JOG_DEAD_PX, JOG_FULL_PX, JOG_MAX_STEP_MS } from '../src/components/display/casePose';
-import { EYE_HIT_PX, HAT_DOUBLE_TAP } from '../src/components/display/navTuning';
+import { EYE_HIT_PX, EYE_TAP, HAT_DOUBLE_TAP } from '../src/components/display/navTuning';
 import { EYE, RING } from '../src/components/display/navEyeShape';
 
 /** chal2 SHOULD-1: how far (hat units) the eye's hit area reaches out past its bubble: as deep as the ring cuts into it. */
@@ -80,10 +80,13 @@ const coneOf = async (page: Page) => JSON.parse((await page.locator('.cabinet-sc
 const info = (page: Page) => page.locator('.pswp, .detail-pane');
 const frameBox = async (page: Page) => (await page.locator('.cabinet-scene__frame').boundingBox())!;
 
-/** A finger's tap on the eye (CDP touch at its centre). */
+/**
+ * A finger's tap on the eye (CDP touch at its centre), TAP_MS long by its inputs' own times (see touch.ts `when`): the
+ * page handling them late changes nothing.
+ */
 const tapEye = async (page: Page) => {
   const at = await centreOf(eye(page));
-  await touchTap(page, at.x, at.y);
+  await touchTap(page, at.x, at.y, Date.now());
 };
 
 /** A thumb on the hat's centre, dragged by (dx, dy), held `ms`, lifted. */
@@ -382,7 +385,7 @@ for (const panel of PANELS) {
     for (const px of [1, 2]) {
       const p = await underSeam(page, -px);
       expect(await whatAt(page, p), `${px} px outside the seam: the eye on top`).toBe('eye');
-      await touchTap(page, p.x, p.y);
+      await touchTap(page, p.x, p.y, Date.now());
       await expect(eye(page), `${px} px outside the seam: Look`).toHaveAttribute('aria-pressed', 'true');
       await tapEye(page);
       await expect(eye(page)).toHaveAttribute('aria-pressed', 'false');
@@ -401,6 +404,32 @@ for (const panel of PANELS) {
     const moved = await cameraOf(page);
     expect(moved.x, 'it walked').not.toBe(start.x);
     expect(moved.yaw ?? 0, 'it never turned').toBe(start.yaw ?? 0);
+    await expect(eye(page)).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  // NAVEYE-TAPTIME: the eye's tap is timed by its inputs, not by its handlers (as the hat's, HAT-TAPTIME)
+  test(`NAVEYE-TAPTIME ${panel.name}: a ${TAP_MS} ms tap on the eye toggles though the page handles its lift ${EYE_TAP.ms + 200} ms late; a press ${EYE_TAP.ms + 100} ms long by its inputs does not, though handled at once`, async ({ page }) => {
+    await openFree(page, panel);
+    const at = await centreOf(eye(page));
+    const t0 = Date.now();
+    const finger = await touchDown(page, at.x, at.y, t0);
+    // a busy main thread: the lift is made TAP_MS after the press, but its handler runs long after
+    await page.evaluate((ms) => {
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        /* busy */
+      }
+    }, EYE_TAP.ms + 200);
+    await finger.end(t0 + TAP_MS);
+    await expect(eye(page), 'a late-handled tap still toggles').toHaveAttribute('aria-pressed', 'true');
+    await expect(hat(page)).toHaveAttribute('data-mode', 'look');
+    // the reverse: inputs EYE_TAP.ms + 100 apart by their own times, handled at once: a hold, no tap
+    const t1 = Date.now();
+    const held = await touchDown(page, at.x, at.y, t1);
+    await held.end(t1 + EYE_TAP.ms + 100);
+    await settle(page, 200);
+    await expect(eye(page), 'a long press by its inputs is no tap').toHaveAttribute('aria-pressed', 'true');
+    await tapEye(page);
     await expect(eye(page)).toHaveAttribute('aria-pressed', 'false');
   });
 }

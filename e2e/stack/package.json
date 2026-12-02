@@ -26,6 +26,11 @@
     "testcontainers": "^12.1.0",
     "tsx": "^4.23.15"
   },
+  "overrides": {
+    "archiver-utils": {
+      "glob": "^15.0.0"
+    }
+  },
   "devDependencies": {
     "@types/node": "^26.6.3",
     "@vitest/coverage-v8": "^5.0.2",

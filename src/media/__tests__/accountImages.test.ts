@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { fakeCaches } from '../../test/fakeCaches';
-import { ACCOUNT_IMAGE_CACHES, applyAccountCachePolicy, forgetAccountImages } from '../accountImages';
+import { ACCOUNT_IMAGE_CACHES, ACCOUNT_LOCAL_KEYS, applyAccountCachePolicy, forgetAccountImages } from '../accountImages';
 import { BROWSED_MEDIA_CACHE } from '../keptImages';
 
 const settle = <T>(req: IDBRequest<T>) =>
@@ -51,6 +51,16 @@ describe('forgetAccountImages', () => {
     for (const name of [...ACCOUNT_IMAGE_CACHES, 'workbox-precache-v2-x', 'other']) await (await storage.open(name)).put(`https://x.test/${name}`, new Response('b'));
     await forgetAccountImages({ caches: storage });
     expect([...storage.stores.keys()].sort()).toEqual(['other', 'workbox-precache-v2-x']);
+  });
+
+  it('removes the recent searches from localStorage and nothing else there', async () => {
+    localStorage.setItem('fc-recent-searches', '["a"]');
+    localStorage.setItem('fc-theme', 'light');
+    localStorage.setItem('fc-case-prefs', '{}');
+    await forgetAccountImages({ localStorage });
+    expect(localStorage.getItem('fc-recent-searches')).toBeNull();
+    expect([localStorage.getItem('fc-theme'), localStorage.getItem('fc-case-prefs')]).toEqual(['light', '{}']);
+    expect(ACCOUNT_LOCAL_KEYS).toEqual(['fc-recent-searches']);
   });
 
   it('removes only the browsed cache’s expiry rows', async () => {

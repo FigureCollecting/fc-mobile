@@ -45,6 +45,8 @@ export interface AuthSessionDeps {
   /** SHOWC-U6a: the device's image caches and IndexedDB, holding one account's images at a time. */
   caches?: CacheStorage;
   indexedDB?: IDBFactory;
+  /** SHOWC-U6a: the device's localStorage, where the account's recent searches are. */
+  localStorage?: Storage;
 }
 
 const PENDING_TTL_MS = 10 * 60_000;
@@ -290,7 +292,7 @@ export class AuthSession implements DpopCredentials {
    */
   private async imagesFor(store: AuthStore, sub: string | undefined): Promise<void> {
     const prev = await store.getImagesOwner();
-    await applyAccountCachePolicy(prev, sub, { caches: this.deps.caches, indexedDB: this.deps.indexedDB });
+    await applyAccountCachePolicy(prev, sub, { caches: this.deps.caches, indexedDB: this.deps.indexedDB, localStorage: this.deps.localStorage });
     if (prev !== sub) await store.setImagesOwner(sub);
   }
 

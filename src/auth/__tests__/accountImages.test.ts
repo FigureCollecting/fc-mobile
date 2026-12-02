@@ -110,6 +110,66 @@ async function nothingOfA(world: World, storage: FakeCaches): Promise<void> {
   expect(await expiryBook(world.factory)).toEqual([]);
 }
 
+/** A device's localStorage, in memory. */
+function memoryStorage(): Storage {
+  const items = new Map<string, string>();
+  return {
+    get length() {
+      return items.size;
+    },
+    clear: () => items.clear(),
+    getItem: (k) => items.get(k) ?? null,
+    key: (i) => [...items.keys()][i] ?? null,
+    removeItem: (k) => void items.delete(k),
+    setItem: (k, v) => void items.set(k, String(v)),
+  };
+}
+
+/** A's recent searches, and the device's look (theme, case look), which are not private and stay. */
+function seedDeviceStorage(local: Storage): void {
+  local.setItem('fc-recent-searches', JSON.stringify(['a private search', 'rem 1/7']));
+  local.setItem('fc-theme', 'light');
+  local.setItem('fc-case-prefs', '{"look":"klingsbo"}');
+}
+const DEVICE_LOOK = { 'fc-theme': 'light', 'fc-case-prefs': '{"look":"klingsbo"}' };
+const storedItems = (local: Storage): Record<string, string> =>
+  Object.fromEntries(Array.from({ length: local.length }, (_, i) => local.key(i)!).map((k) => [k, local.getItem(k)!]));
+
+describe('SHOWC-U6a: recent searches on a shared device', () => {
+  it('a sign-out, then B, leaves none of A’s recent searches and keeps the device’s look', async () => {
+    const world = await World.create();
+    const local = memoryStorage();
+    const tab = world.tab({ caches: fakeCaches(), localStorage: local });
+    await world.signIn(tab, SUB_A);
+    seedDeviceStorage(local);
+    await tab.signOut();
+    expect(storedItems(local)).toEqual(DEVICE_LOOK);
+    local.setItem('fc-recent-searches', '["written after the clear"]');
+    await world.signIn(world.tab({ localStorage: local }), SUB_B);
+    expect(storedItems(local)).toEqual(DEVICE_LOOK);
+  });
+
+  it('a switch over an expired session clears A’s recent searches before B is signed in; the same account keeps them', async () => {
+    const world = await World.create();
+    const local = memoryStorage();
+    const tab = world.tab({ localStorage: local });
+    await world.signIn(tab, SUB_A);
+    seedDeviceStorage(local);
+    world.idp.revokeAll(SUB_A);
+    world.t += TEN_MIN;
+    await expect(tab.fetch(compareUrl, compareInit())).rejects.toMatchObject({ reason: 'reauth' });
+    await world.signIn(tab, SUB_A);
+    expect(local.getItem('fc-recent-searches')).toBe(JSON.stringify(['a private search', 'rem 1/7']));
+
+    world.idp.revokeAll(SUB_A);
+    world.t += TEN_MIN;
+    await expect(tab.fetch(compareUrl, compareInit())).rejects.toMatchObject({ reason: 'reauth' });
+    await world.signIn(tab, SUB_B);
+    expect(tab.sub()).toBe(SUB_B);
+    expect(storedItems(local)).toEqual(DEVICE_LOOK);
+  });
+});
+
 describe('SHOWC-U6a: account images on a shared device', () => {
   it('a sign-out leaves nothing of the account’s images, and the next account finds none', async () => {
     const world = await World.create();

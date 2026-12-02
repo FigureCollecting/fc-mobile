@@ -176,6 +176,11 @@ async function accountAWithPhotos(page: Page, context: BrowserContext): Promise<
     },
     { kept: KEPT, browsed: BROWSED, png: PNG.toString('base64'), headers: IMAGE_HEADERS },
   );
+  // A's recent searches (private) and the device's theme (not private, stays).
+  await page.evaluate(() => {
+    localStorage.setItem('fc-recent-searches', JSON.stringify(['a private search']));
+    localStorage.setItem('fc-theme', 'light');
+  });
   await page.goto('/profile');
   await expect(page.getByText(`Account ${E2E_SUB.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
   expect(await showPhotos(page, 'Account A: its kept photo and a browsed one')).toEqual({ kept: true, browsed: true });
@@ -194,6 +199,7 @@ async function nothingOfA(page: Page, asked: string[]): Promise<void> {
   const after = await deviceImages(page);
   for (const name of IMAGE_CACHES) expect(after.caches[name], name).toEqual([]);
   expect(after.expiry).toEqual([]);
+  expect(await page.evaluate(() => [localStorage.getItem('fc-recent-searches'), localStorage.getItem('fc-theme')])).toEqual([null, 'light']);
   await page.waitForTimeout(800);
 }
 

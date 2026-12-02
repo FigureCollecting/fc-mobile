@@ -1,10 +1,12 @@
 // SHOWC-U6a: the image caches are the device's, but what is in them is one account's: its kept lists
 // (thumbhash and colour in each), the kept and browsed bytes, the addresses withheld from it, and the
-// worker's expiry book of the browsed addresses (workbox-expiration, in IndexedDB). AuthSession
-// forgets them all on a sign-out and before another account signs in (src/auth/session.ts).
-// Nothing else is touched: the shell's precache and every per-account row of the local store (the
-// outbox, facets, tokens, device keys) are keyed or kept elsewhere.
+// worker's expiry book of the browsed addresses (workbox-expiration, in IndexedDB). So are the recent
+// searches in localStorage. AuthSession forgets them all on a sign-out and before another account signs
+// in (src/auth/session.ts). Nothing else is touched: the shell's precache, the device's look (theme,
+// case look: not private), and every per-account row of the local store (the outbox, facets, tokens,
+// device keys) are keyed or kept elsewhere.
 import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
+import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
 
 /** Every cache that holds an account's images or their records; never the workbox precache. */
 export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE];
@@ -12,16 +14,21 @@ export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE
 const EXPIRY_DB = 'workbox-expiration';
 const EXPIRY_STORE = 'cache-entries';
 
+/** Every localStorage item that holds one account's data. */
+export const ACCOUNT_LOCAL_KEYS: readonly string[] = [RECENT_SEARCHES_KEY];
+
 export interface ImageDevice {
   caches?: CacheStorage | undefined;
   indexedDB?: IDBFactory | undefined;
+  localStorage?: Storage | undefined;
 }
 
 /**
  * THE account cache policy: every account change on the device (a sign-out, a sign-in, a start finding images an
  * earlier build kept) comes here, `prev` the account the image caches were filled for (undefined: none recorded) and
  * `next` the account the device now belongs to (undefined: signed out). Today it keeps the caches only for the same
- * account signing in again and forgets them on every other change: A's kept photos also show A's collection. A later
+ * account signing in again and forgets them (and the recent searches) on every other change: A's kept photos also
+ * show A's collection. A later
  * offline strategy that shares unrestricted images between accounts replaces this function only.
  * Rejects if the forgetting fails: the caller keeps `prev` recorded, so the next change tries again.
  */
@@ -30,8 +37,9 @@ export async function applyAccountCachePolicy(prev: string | undefined, next: st
   await forgetAccountImages(device);
 }
 
-/** Delete the account image caches and the browsed cache's expiry rows; rejects if any of it fails. */
+/** Delete the account's localStorage items, image caches and the browsed cache's expiry rows; rejects if any of it fails. */
 export async function forgetAccountImages(device: ImageDevice): Promise<void> {
+  for (const key of ACCOUNT_LOCAL_KEYS) device.localStorage?.removeItem(key);
   const storage = device.caches;
   if (storage !== undefined) await Promise.all(ACCOUNT_IMAGE_CACHES.map((name) => storage.delete(name)));
   if (device.indexedDB !== undefined) await forgetExpiryRows(device.indexedDB);

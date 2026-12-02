@@ -102,6 +102,25 @@ describe('browser wiring', () => {
     expect(storage.stores.has(OWNED_MEDIA_CACHE)).toBe(false);
     expect(await createBrowserSession({ ...page, caches: undefined }).start()).toBe('signed-in');
   });
+
+  it("SHOWC-U6a: forgets the recent searches in the window's localStorage, and starts where reading it throws", async () => {
+    const factory = new IDBFactory();
+    await seedSignedIn(factory);
+    localStorage.setItem('fc-recent-searches', '["a"]');
+    localStorage.setItem('fc-theme', 'light');
+    const page = { location: { origin: APP_ORIGIN, assign: vi.fn() }, fetch: vi.fn(), indexedDB: factory };
+    const blocked = Object.defineProperty({ ...page }, 'localStorage', {
+      get: () => {
+        throw new DOMException('storage is blocked', 'SecurityError');
+      },
+    });
+    expect(await createBrowserSession(blocked).start()).toBe('signed-in');
+    expect(localStorage.getItem('fc-recent-searches')).toBe('["a"]');
+    await (await openLocalDb({ factory })).delete('auth', 'images');
+    expect(await createBrowserSession({ ...page, localStorage }).start()).toBe('signed-in');
+    expect(localStorage.getItem('fc-recent-searches')).toBeNull();
+    expect(localStorage.getItem('fc-theme')).toBe('light');
+  });
 });
 
 const settle = <T>(req: IDBRequest<T>) =>

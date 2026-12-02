@@ -10,6 +10,16 @@ export interface BrowserLike {
   indexedDB: IDBFactory;
   /** Absent where the page is not served securely. */
   caches?: CacheStorage | undefined;
+  /** Reading it throws where the browser blocks storage. */
+  localStorage?: Storage | undefined;
+}
+
+function storageOf(win: BrowserLike): Storage | undefined {
+  try {
+    return win.localStorage;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -42,6 +52,7 @@ export function localDbOwner(factory: IDBFactory, onNewerBuild?: () => void): ()
 }
 
 export function createBrowserSession(win: BrowserLike): AuthSession {
+  const local = storageOf(win);
   const session: AuthSession = new AuthSession({
     db: localDbOwner(win.indexedDB, () => session.reloadRequired()),
     config: configuredOidc(),
@@ -50,6 +61,7 @@ export function createBrowserSession(win: BrowserLike): AuthSession {
     navigate: (url) => win.location.assign(url),
     indexedDB: win.indexedDB,
     ...(win.caches === undefined ? {} : { caches: win.caches }),
+    ...(local === undefined ? {} : { localStorage: local }),
   });
   return session;
 }

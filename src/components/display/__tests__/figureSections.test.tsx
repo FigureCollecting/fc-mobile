@@ -4,26 +4,37 @@ import { FIGURE_SECTIONS, FigureRail, readySections } from '../figureSections';
 
 // SIDE-RAIL-1: the figure (Info) card's sections on one right rail. Details and Copies are the card's today (the fields,
 // and the "Copies and actions" way to the full page); Photos (GAL1, GALLERY-1) opens the figure's photos; Stores (prices
-// by store, after ER-1b) has its slot in the registry and no content yet, so it does not show.
+// by store, PRC-1) opens the figure's store prices.
 
 describe('the figure card\'s sections', () => {
-  it('registers Details, Photos, Copies and Stores in that order; Stores has its slot and nothing built yet', () => {
+  it('registers Details, Photos, Copies and Stores in that order, every one with its content (PRC-1 built Stores)', () => {
     expect(FIGURE_SECTIONS.map((s) => s.id)).toEqual(['details', 'photos', 'copies', 'stores']);
     expect(FIGURE_SECTIONS.map((s) => [s.id, s.ready])).toEqual([
       ['details', true],
       ['photos', true],
       ['copies', true],
-      ['stores', false],
+      ['stores', true],
     ]);
-    expect(readySections().map((s) => s.id)).toEqual(['details', 'photos', 'copies']);
+    expect(readySections().map((s) => s.id)).toEqual(['details', 'photos', 'copies', 'stores']);
   });
 });
 
 describe('FigureRail', () => {
-  it('shows the sections that have content: Details, Photos and Copies, no Stores until it lands', () => {
-    render(<FigureRail detailsOpen={false} onDetails={() => {}} onPhotos={() => {}} onCopies={() => {}} />);
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Details', 'Photos', 'Copies']);
-    expect(screen.queryByRole('button', { name: 'Stores' })).toBeNull();
+  it('shows the sections that have content: Details, Photos, Copies and Stores, each with its icon', () => {
+    render(<FigureRail detailsOpen={false} onDetails={() => {}} onPhotos={() => {}} onCopies={() => {}} onStores={() => {}} />);
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Details', 'Photos', 'Copies', 'Stores']);
+    expect(screen.getByRole('button', { name: 'Stores' }).querySelector('svg')).not.toBeNull();
+  });
+
+  it('Stores opens the figure\'s store prices; with no head to ask (no local item) it is disabled', () => {
+    const onStores = vi.fn();
+    const { rerender } = render(<FigureRail detailsOpen={false} onDetails={() => {}} onPhotos={null} onCopies={null} onStores={onStores} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Stores' }));
+    expect(onStores).toHaveBeenCalledTimes(1);
+    rerender(<FigureRail detailsOpen={false} onDetails={() => {}} onPhotos={null} onCopies={null} onStores={null} />);
+    expect(screen.getByRole('button', { name: 'Stores' })).toBeDisabled();
+    rerender(<FigureRail detailsOpen={false} onDetails={() => {}} onPhotos={null} onCopies={null} />);
+    expect(screen.getByRole('button', { name: 'Stores' })).toBeDisabled();
   });
 
   it('Photos opens the figure\'s photos; a figure with no local item has none to open, so it is disabled', () => {

@@ -41,7 +41,7 @@ vi.mock('photoswipe', () => ({ default: FakePswp }));
 vi.mock('photoswipe/style.css', () => ({}));
 
 import { FigureViewer, fitSlideToPicture } from '../FigureViewer';
-import { RAIL_INSET_PX, RAIL_WIDTH_PX } from '../../ui/SideRail';
+import { RAIL_INSET_PX, RAIL_WIDTH_PX, railHeightPx } from '../../ui/SideRail';
 import { renderWithProviders, flushAll } from '../../../test/testUtils';
 import { FIXTURE_FIGURES, FIXTURE_META, setFixtureMode } from '../../../dev-fixtures/fixtures';
 
@@ -63,6 +63,21 @@ describe('FigureViewer (Display D)', () => {
     expect(await screen.findByRole('dialog', { name: 'Photos' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Close photos' }));
     expect(screen.queryByRole('dialog', { name: 'Photos' })).toBeNull();
+  });
+
+  // PRC-1: the rail's Stores opens the figure's store prices over the viewer; a figure with no local item has no head to ask
+  it('Stores is disabled for a figure with no local item, and opens the figure\'s store prices over the viewer for one that has it', async () => {
+    const user = userEvent.setup();
+    const bare = renderWithProviders(<FigureViewer figures={FIXTURE_FIGURES} index={0} onClose={() => {}} />);
+    await waitFor(() => expect(instances).toHaveLength(1));
+    expect(screen.getByRole('button', { name: 'Stores' })).toBeDisabled();
+    bare.unmount();
+    const local = FIXTURE_FIGURES.map((f) => ({ ...f, local: { headId: 'h9', kind: 'owned', sync: 'known', asOf: null, copies: [], gtin14s: [] } })) as never;
+    renderWithProviders(<FigureViewer figures={local} index={0} onClose={() => {}} />);
+    await user.click(screen.getByRole('button', { name: 'Stores' }));
+    expect(await screen.findByRole('dialog', { name: 'Stores' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Close stores' }));
+    expect(screen.queryByRole('dialog', { name: 'Stores' })).toBeNull();
   });
 
   // GALLERY-1: "Use for me" in the Photos tab changes the photo the card's figure shows; the photo behind the sheet follows
@@ -212,12 +227,12 @@ describe('FigureViewer (Display D)', () => {
     const local = (f: (typeof FIGURE_FIXTURES)[number]) => ({ ...f, imageUrl: undefined, local: { headId: 'h1', kind: 'owned', sync: 'known', asOf: null } }) as never;
     const FIGURE_FIXTURES = FIXTURE_FIGURES;
 
-    it('carries Details, Photos and Copies, a rail of the figure sections inside the sheet so it rides above the sheet\'s top edge', () => {
+    it('carries Details, Photos, Copies and Stores, a rail of the figure sections inside the sheet so it rides above the sheet\'s top edge', () => {
       renderWithProviders(<FigureViewer figures={FIGURE_FIXTURES} index={0} onClose={() => {}} />);
       const rail = document.body.querySelector('.figure-viewer-sheet .side-rail')!;
       expect(rail).not.toBeNull();
       expect(rail.getAttribute('aria-label')).toBe('Figure sections');
-      expect(Array.from(rail.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Details', 'Photos', 'Copies']);
+      expect(Array.from(rail.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Details', 'Photos', 'Copies', 'Stores']);
     });
 
     it('Details does what the handle does: it takes the sheet up to all of its fields and back to the summary', async () => {
@@ -276,6 +291,11 @@ describe('FigureViewer (Display D)', () => {
       expect(css).toMatch(/\.figure-viewer-sheet__rail\s*\{[^}]*bottom:\s*calc\(100% \+ 12px\)/);
       // the sheet stops short of the top by the rail's room, so the rail is never pushed off the screen
       expect(css).toMatch(/\.figure-viewer-sheet\s*\{[^}]*max-height:\s*min\(80dvh, calc\(100dvh - var\(--rail-room, 0px\)\)\)/);
+      // PRC-1: on a short screen the rail packs tighter, and the sheet leaves it that tighter room
+      expect(css).toMatch(/@media \(max-height: 420px\)\s*\{\s*\.figure-viewer-sheet\s*\{\s*max-height:\s*min\(80dvh, calc\(100dvh - var\(--rail-room-compact, 0px\)\)\)/);
+      const sheet = document.body.querySelector('.figure-viewer-sheet') as HTMLElement;
+      expect(sheet.style.getPropertyValue('--rail-room')).toBe(`${railHeightPx(4) + 76}px`);
+      expect(sheet.style.getPropertyValue('--rail-room-compact')).toBe(`${railHeightPx(4, true) + 76}px`);
       // PhotoSwipe's arrows are moved up, clear of the rail
       expect(css).toMatch(/\.pswp \.pswp__button--arrow\s*\{[^}]*top:\s*28%/);
     });

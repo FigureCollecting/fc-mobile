@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
-import { RAIL_INSET_PX, RAIL_ITEM_HEIGHT_PX, RAIL_WIDTH_PX, SideRail, railHeightPx } from '../SideRail';
+import { RAIL_COMPACT_ITEM_HEIGHT_PX, RAIL_COMPACT_QUERY, RAIL_INSET_PX, RAIL_ITEM_HEIGHT_PX, RAIL_WIDTH_PX, SideRail, railHeightPx } from '../SideRail';
 
 // SIDE-RAIL-1 (Ross 10-17/10-18): frequent selections live on a RIGHT-side rail, not the top (an Android banner there
 // steals the tap), about 24 px in from the edge so the back-swipe never fires, as stacked icon + short label buttons,
@@ -65,5 +65,18 @@ describe('SideRail', () => {
     expect(railHeightPx(0)).toBe(0);
     expect(railHeightPx(1)).toBe(RAIL_ITEM_HEIGHT_PX);
     expect(railHeightPx(3)).toBeGreaterThan(3 * RAIL_ITEM_HEIGHT_PX);
+  });
+
+  // PRC-1: a fourth section (Stores) on a short screen (the Fold8 cover held sideways is 357 px tall) leaves the viewer's
+  // sheet no room for its summary, so there the rail packs tighter, every button still a thumb's height
+  it('packs tighter on a short screen: thumb-high buttons and narrow gaps', () => {
+    expect(RAIL_COMPACT_ITEM_HEIGHT_PX).toBeGreaterThanOrEqual(44);
+    expect(railHeightPx(4, true)).toBe(4 * RAIL_COMPACT_ITEM_HEIGHT_PX + 3 * 2);
+    expect(railHeightPx(4, true)).toBeLessThan(railHeightPx(4));
+    expect(railHeightPx(0, true)).toBe(0);
+    render(<SideRail label="Sections" items={ITEMS} onSelect={() => {}} />);
+    const css = Array.from(document.querySelectorAll('style')).map((s) => s.textContent ?? '').join('\n');
+    expect(RAIL_COMPACT_QUERY).toBe('(max-height: 420px)');
+    expect(css).toMatch(/@media \(max-height: 420px\)\s*\{\s*\.side-rail\s*\{\s*gap:\s*2px;\s*\}\s*\.side-rail__item\s*\{[^}]*min-height:\s*44px/);
   });
 });

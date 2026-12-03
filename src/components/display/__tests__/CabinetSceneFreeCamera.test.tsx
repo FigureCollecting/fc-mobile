@@ -8,12 +8,26 @@ import { AXIS_UNLOCK_PX, DRAG_WALK_GAIN_X, DRAG_WALK_GAIN_Y, EYE_MARGIN_MM, JOG_
 import { coneOf } from '../useFreeCamera';
 import { useJogStore } from '../../../stores/jog';
 import { useNavHint } from '../../../stores/navHint';
-import { CABINET_FACES_PX, CONTROLS_VIEWPORTS, SCENE_CEILING_VIEWPORTS, SHADOW_PX } from '../caseBudget';
+import { CABINET_FACES_PX, CONTROLS_VIEWPORTS, MESH_BUDGET_VIEWPORTS, SCENE_CEILING_VIEWPORTS, SHADOW_PX } from '../caseBudget';
 import { wallLayout } from '../packCabinets';
 import { IKEA_KLINGSBO } from '../cabinetPresets';
 import { project } from '../caseCamera';
-import { DRAWN_CABINETS_LIMIT } from '../caseCull';
+import { DRAWN_CABINETS_LIMIT, texelScale } from '../caseCull';
 import { DEPTH_DEAD } from '../caseDepth';
+
+// The scene's fit (NAV-DOLLY's sceneFit) as CabinetScene reads it, its cost passed through a test's hook when one is set
+// (none: the real fit, unchanged)
+const fitHook = vi.hoisted(() => ({ cost: null as null | ((cost: import('../caseBudget').SceneCost) => import('../caseBudget').SceneCost) }));
+vi.mock('../caseBudget', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../caseBudget')>();
+  return {
+    ...real,
+    sceneFit: (...args: Parameters<typeof real.sceneFit>) => {
+      const fit = real.sceneFit(...args);
+      return fitHook.cost ? { ...fit, cost: fitHook.cost(fit.cost) } : fit;
+    },
+  };
+});
 
 // NAV-1A, the Free camera, in the scene: MOVE and LOOK from one finger, the hold that arms Look without swallowing
 // a tap, the realism cone and its ease back, the pose held across a fold, the arrows and Reset from the frame-centre
@@ -69,6 +83,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  fitHook.cost = null;
 });
 
 describe('Free camera (the only camera, NAV-GRAD): what the scene publishes and draws', () => {
@@ -753,9 +768,9 @@ describe('the GPU budget under a turn (NAV-1A a+b, Ross 10-28)', () => {
     up(1, { x: 290, y: 200 });
   }, HEAVY_MS);
 
-  it('(b) engaged: past the ceiling at the hard limit, the turn stops at the last yaw that fits and eases back to the band\'s soft limit', () => {
-    // read the costs (px, the same on any screen) on a screen where every yaw fits, so the search gets to the hard limit,
-    // then size the screen so the start fits and the hard limit right does not
+  it('NAV-DOLLY: where the hard limit at the eye\'s px per mm would pass the ceiling, the scene is drawn coarser there and the turn goes all the way (the camera is never stopped for the budget)', () => {
+    // read the costs (px, the same on any screen) on a screen where every yaw fits at the px per mm the eye asks, then
+    // size the screen so the start fits at it and the hard limit right does not
     const big = screenOf(4000, 4000);
     scene({}, { figures: WIDE });
     lookRight();
@@ -774,17 +789,21 @@ describe('the GPU budget under a turn (NAV-1A a+b, Ross 10-28)', () => {
       const most = lookRight();
       const b = budget();
       expect(b.start!.vp).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
-      // a yaw to the right past the ceiling, where the search stopped
-      expect(b.asked.some(([yaw, vp]) => yaw > 0 && vp > SCENE_CEILING_VIEWPORTS)).toBe(true);
-      expect(b.right.fit).not.toBeNull();
-      expect(b.right.fit!).toBeLessThan(cone.hard);
-      expect(b.right.fit!).toBeGreaterThan(0);
-      // shown never past the last yaw that fits
-      expect(most / DEG).toBeLessThanOrEqual(b.right.fit! + 1e-6);
+      expect(total(b.start!.px)).toBe(startPx);
+      // every yaw asked fits, the hard limit too: projected as drawn there, coarser than the eye asks (fewer px than
+      // the big screen's, where it was drawn at that)
+      expect(b.asked.every(([, vp]) => vp <= SCENE_CEILING_VIEWPORTS)).toBe(true);
+      expect(b.right.fit).toBeNull();
+      expect(b.right.atHard!.vp).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+      expect(total(b.right.atHard!.px)).toBeLessThan(hardPx);
+      // the turn went to the cone's own hard limit
+      expect(most / DEG).toBeGreaterThan(cone.soft);
       up(1, { x: 0, y: 200 });
       tick(500);
-      // let go: eased back to the band's soft limit, the cone's band moved in to end at the fit
-      expect(pose().yaw / DEG).toBeCloseTo(Math.max(0, b.right.fit! - (cone.hard - cone.soft)), 1);
+      // let go: eased back to the cone's soft limit; the scene drawn there is within the ceiling
+      expect(pose().yaw / DEG).toBeCloseTo(cone.soft, 1);
+      const dom = domPx();
+      expect((dom.figures + dom.shadows + dom.mesh + dom.room + dom.faces) / (window.innerWidth * window.innerHeight) + CONTROLS_VIEWPORTS).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
     } finally {
       restore();
     }
@@ -1507,6 +1526,56 @@ describe('the depth rocker\'s drive (NAV-DEPTH-3): the offered jog\'s depth move
     expect(pose()).toEqual(running);
   });
 
+  it('NAV-DOLLY: held forward on the cover, the eye reaches the shelves\' margin; all the way the scene is drawn within the ceiling, its mesh shelves (not its figures) drawn coarser to fit', () => {
+    const restore = screenOf(443, 558);
+    onTestFinished(restore);
+    scene();
+    const screenPx = 443 * 558;
+    const meshS = () => Number(host().dataset.meshPxPerMm);
+    // at the framing the mesh costs little: drawn at the scene's px per mm
+    expect(meshS()).toBe(pxPerMm());
+    // the cabinets' room, front to back (a level eye's px per mm asks nothing of its height)
+    const boxes = JSON.parse(host().dataset.wall!) as number[][];
+    const span = { y0: 0, y1: 2400, z0: Math.min(...boxes.map((b) => b[3])), z1: Math.max(...boxes.map((b) => b[4])) };
+    expect(pose().pitch).toBe(0);
+    const level = () => texelScale({ ...cam(), frame: { width: cam().width, height: cam().height } }, span);
+    // the eye 200 mm below the framing's height (a finger moving up lowers it): more of the shelves' tops in view
+    const y0 = pose().y;
+    for (let i = 0; i < 20 && pose().y > y0 - 200; i++) drag({ x: 200, y: 300 }, { x: 200, y: 280 });
+    tick(500);
+    expect(pose().y).toBeLessThanOrEqual(y0 - 200);
+    let coarser = 0;
+    let stops = 0;
+    for (let z = pose().z; ; ) {
+      // a stretch of the walk in, then let go: rendered where the eye stands
+      expect(press(1)).toBe(true);
+      frames(4);
+      lift();
+      tick();
+      const dom = domPx();
+      const s = pxPerMm();
+      // the figures' scene at the px per mm the eye asks, never coarser for the mesh's sake
+      expect(s, `scene at z ${pose().z}`).toBe(level());
+      const octaves = Math.log2(s / meshS());
+      expect(octaves).toBe(Math.round(octaves));
+      expect(octaves).toBeGreaterThanOrEqual(0);
+      if (octaves > 0) coarser++;
+      // every mesh shelf is drawn at the mesh's px per mm (its element's size and its pattern's)
+      const meshes = Array.from(host().querySelectorAll<HTMLElement>('.cabinet-scene__root .m-mesh'));
+      for (const el of meshes) expect(el.style.getPropertyValue('--s')).toBe(String(meshS()));
+      expect(dom.mesh, `mesh at z ${pose().z}`).toBeLessThanOrEqual(MESH_BUDGET_VIEWPORTS * screenPx + 1);
+      if (octaves > 0) expect(dom.mesh * 4, `an octave finer at z ${pose().z}`).toBeGreaterThan(MESH_BUDGET_VIEWPORTS * screenPx - 1);
+      expect((dom.figures + dom.shadows + dom.mesh + dom.room + dom.faces) / screenPx + CONTROLS_VIEWPORTS, `scene at z ${pose().z}`).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+      stops++;
+      if (pose().z === z) break;
+      z = pose().z;
+    }
+    expect(stops).toBeGreaterThan(5);
+    expect(coarser).toBeGreaterThan(0);
+    expect(pose().z).toBeCloseTo(span.z1 + EYE_MARGIN_MM, 6);
+    expect(host().dataset.dollyHeld).toBe('room');
+  }, HEAVY_MS);
+
   it('inside the dead zone the drive runs and moves nothing', () => {
     scene();
     const before = pose();
@@ -1559,6 +1628,155 @@ describe('the depth rocker\'s drive (NAV-DEPTH-3): the offered jog\'s depth move
     const nearest = boxes.map((b, i) => [Math.max(0, b[0] - x, x - b[1]), i]).sort((a, b) => a[0] - b[0])[0][1];
     expect(Number(host().dataset.focus)).toBeGreaterThan(0);
     expect(Number(host().dataset.focus)).toBe(nearest);
+  });
+
+  // LOD-HOLD (Ross 11-22): the figure layers' px per mm follow the eye while the control is still held, once it rests
+  const scales = () => [...host().querySelectorAll<HTMLElement>('button.cab-figure')].map((b) => Number(b.style.getPropertyValue('--s')));
+  const sharpest = () => Math.max(...scales());
+
+  it('LOD-HOLD: the rocker held still after an approach draws the figures as sharp as its lift does', () => {
+    scene();
+    const far = sharpest();
+    press(1);
+    frames(60);
+    act(() => depth().rate(0));
+    frames(10);
+    expect(host().dataset.gesture).toBe('depth');
+    const held = sharpest();
+    // 0.1768 px per mm from the opening to 0.7071 (two octaves) at the eye's new depth
+    expect(far).toBeCloseTo(Math.SQRT1_2 / 4, 6);
+    expect(held).toBeCloseTo(Math.SQRT1_2, 6);
+    lift();
+    frames(1);
+    expect(held).toBe(sharpest());
+  });
+
+  it('LOD-HOLD: a finger MOVE resting with no pointermove draws the figures as its lift does', () => {
+    scene();
+    press(1);
+    frames(60);
+    lift();
+    frames(1);
+    const near = scales();
+    // a short rise that keeps the cull: no re-cull render while the finger is down
+    down(1, { x: 220, y: 200 });
+    for (let i = 1; i <= 20; i++) {
+      move(1, { x: 220, y: 200 + 4 * i });
+      tick(16);
+    }
+    expect(host().dataset.gesture).toBe('move');
+    frames(10);
+    const held = scales();
+    expect(held).not.toEqual(near);
+    up(1, { x: 220, y: 280 });
+    frames(1);
+    expect(held).toEqual(scales());
+  });
+
+  // CHALLENGE-1 S1: a finger resting after an approach, wobbling a pixel every 200 ms, re-sizes no figure layer
+  it('LOD-HOLD: a resting finger\'s 1 px wobble (LOOK on the fixture, MOVE on a varied collection) re-sizes no figure', () => {
+    const varied = Array.from({ length: 120 }, (_, i) => ({ _id: `v${i}`, name: `F${i}`, dimensions: { heightMm: 120 + ((i * 37) % 211), widthMm: 60 + ((i * 53) % 141) } }) as Figure);
+    for (const [button, figures] of [
+      [2, FIGURES],
+      [0, varied],
+    ] as const) {
+      const { unmount } = scene({}, { figures });
+      press(1);
+      frames(60);
+      lift();
+      frames(1);
+      down(1, { x: 220, y: 200 }, { button });
+      for (let i = 1; i <= 10; i++) {
+        move(1, { x: 220 + 6 * i, y: 200 });
+        tick(16);
+      }
+      frames(20);
+      const before = cam();
+      let changed = 0;
+      let s = scales();
+      for (let k = 0; k < 25; k++) {
+        move(1, { x: 280 + ((k + 1) % 2), y: 200 });
+        frames(12);
+        const now = scales();
+        if (JSON.stringify(now) !== JSON.stringify(s)) changed++;
+        s = now;
+      }
+      expect(cam()).not.toEqual(before);
+      expect(changed).toBe(0);
+      up(1, { x: 280, y: 200 });
+      unmount();
+    }
+  });
+
+  // LOD-STEP (Ross 11-24): on a long approach the figures sharpen on the way in, before the rocker rests; the room's
+  // faces keep their px per mm till then (a step-up re-rasters the figures only)
+  it('LOD-STEP: the rocker held on a long approach sharpens the figures on the way in; the room waits for the rest', () => {
+    scene();
+    const far = sharpest();
+    const root = () => Number((document.querySelector('.cabinet-scene__root') as HTMLElement).style.getPropertyValue('--s'));
+    const room = root();
+    // NAV-DOLLY's mesh shelves: their own px per mm, kept through a step-up as the room's faces are
+    const meshPx = () => Number(host().dataset.meshPxPerMm);
+    const mesh = meshPx();
+    press(1);
+    const seen: { z: number; figures: number; room: number; mesh: number }[] = [];
+    for (let i = 0; i < 60; i++) {
+      frames(1);
+      seen.push({ z: pose().z, figures: sharpest(), room: root(), mesh: meshPx() });
+    }
+    // still closing in when the figures were sharpened, the room and the mesh still at the opening's
+    const stepped = seen.findIndex((f) => f.figures >= 1.5 * far);
+    expect(stepped).toBeGreaterThan(0);
+    expect(seen[stepped + 1].z).toBeLessThan(seen[stepped].z);
+    expect(seen.slice(0, 59).every((f) => f.room === room)).toBe(true);
+    expect(seen.slice(0, 59).every((f) => f.mesh === mesh)).toBe(true);
+    act(() => depth().rate(0));
+    frames(10);
+    expect(sharpest()).toBeCloseTo(Math.SQRT1_2, 6);
+    expect(root()).toBeCloseTo(Math.SQRT1_2, 6);
+    cleanup();
+
+    // the same approach lifted in the frame that asks a step-up (one render for both): the lift's render is a full one
+    scene();
+    press(1);
+    frames(stepped);
+    act(() => {
+      vi.advanceTimersByTime(16);
+      depth().stop();
+    });
+    expect(host().dataset.gesture).toBeUndefined();
+    expect(root()).toBeGreaterThan(room);
+    expect(root()).toBe(sharpest());
+  });
+
+  // APEX F1: on a walk in the fit can raise the figures' px per mm while it draws the mesh shelves coarser (the recheck's
+  // z 2151: fit.s 0.0884 to 0.125, fit.meshS 0.0884 to 0.0625); a step-up keeping the sharper mesh draws over the ceiling
+  it('LOD-STEP x NAV-DOLLY: a step-up where the fit wants the mesh coarser than the kept draws the mesh at the fit\'s', () => {
+    scene();
+    const far = sharpest();
+    const meshPx = () => Number(host().dataset.meshPxPerMm);
+    const kept = meshPx();
+    // from here on the fit draws the mesh two octaves under the opening's (fake: the figures' fit left as it is)
+    const coarse = kept / 4;
+    fitHook.cost = (cost) => ({ ...cost, meshS: Math.min(cost.meshS, coarse) });
+    press(1);
+    let stepped = -1;
+    const before: number[] = [];
+    for (let i = 0; i < 60 && stepped < 0; i++) {
+      before.push(meshPx());
+      frames(1);
+      if (sharpest() >= 1.5 * far) stepped = i;
+    }
+    expect(stepped).toBeGreaterThan(0);
+    // the walk in held the opening's mesh till the step-up, which draws it at the fit's, not at the kept sharper one
+    expect(before.every((m) => m === kept)).toBe(true);
+    expect(meshPx()).toBe(coarse);
+    const z = pose().z;
+    frames(1);
+    expect(pose().z).toBeLessThan(z);
+    act(() => depth().rate(0));
+    frames(10);
+    expect(meshPx()).toBe(coarse);
   });
 
   it('a stop with no depth drive running (after the hat alone) changes nothing', () => {

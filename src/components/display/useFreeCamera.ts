@@ -13,7 +13,8 @@ import { useCallback, useEffect, useRef } from 'preact/hooks';
 import { cssSceneTransform, type Camera, type Vec3 } from './caseCamera';
 import { DEPTH_STOP_MM, aheadMm, depthSpeed, dollyStep } from './caseDepth';
 import { capSpanMm, frameSpanMm, yawCapRad, type Box, type RoomSpan } from './caseFraming';
-import { DRAWN_CABINETS_LIMIT, stickyWhole, type CullView } from './caseCull';
+import { DRAWN_CABINETS_LIMIT, freeTexelScale, stickyWhole, type CullView } from './caseCull';
+import { keepsWall, pitchCap, pitchKept, turnKept, wallKept, wallShown } from './caseWallView';
 import {
   DRAG_WALK_GAIN_X,
   DRAG_WALK_GAIN_Y,
@@ -53,6 +54,13 @@ export interface FreeScene {
   readonly base: Camera;
   /** The px per mm the scene's DOM is drawn at (texelScale): the root's transform is written at it. */
   readonly s: number;
+  /**
+   * LOD-STEP: the px per mm the eye asked for its figures at the last render, before the budget's fit (absent: `s`); a held
+   * approach steps up once the eye asks STEP_RATIO more.
+   */
+  readonly figureS?: number;
+  /** NAV-DOLLY: the px per mm the open mesh shelves are drawn at (absent: the scene's fit); a step-up keeps it. */
+  readonly meshS?: number;
   readonly wall: WallLayout;
   readonly fronts: RoomSpan;
   /** The cabinets (wall indexes) the last render drew: a move re-culls once the frame shows a front not among them. */
@@ -180,7 +188,31 @@ interface Stuck {
 /** The most frame lengths a hold keeps (a display's frames come in a few: 16.6 and 16.7 ms at 60 Hz). */
 const STUCK_DTS = 4;
 
+/** LOD-HOLD: how long a held control leaves the drawn pose unchanged before the scene renders at it (its rest render). */
+export const REST_RENDER_MS = 150;
+/** LOD-STEP: how much sharper than they are drawn the eye must need the figures before a held approach renders them again. */
+export const STEP_RATIO = 1.5;
+/** LOD-STEP: the least time between two of those renders. */
+export const STEP_RENDER_MS = 300;
+/**
+ * LOD-HOLD (CHALLENGE-1 S1): a held control resting this close to where the scene last rendered (a share of the frame's
+ * shorter side, restShiftPx) at the px per mm it rendered at asks for no rest render: a resting finger still reports a
+ * pixel now and then (2 px and more of the picture with the swipe's gain), and that render would re-size layers for nothing.
+ */
+export const REST_SLOP = 0.02;
+
 const samePose = (a: Pose, b: Pose) => a.x === b.x && a.y === b.y && a.z === b.z && a.yaw === b.yaw && a.pitch === b.pitch;
+
+/**
+ * LOD-HOLD: about how far (frame px) the picture at `b` stands from the one at `a`, through `camera`'s lens: the fronts'
+ * plane slid, grown at the frame's corner by a dolly, and turned. Conservative: nothing drawn is nearer than the fronts.
+ */
+export function restShiftPx(a: Pose, b: Pose, camera: Camera): number {
+  const depth = Math.max(1, Math.min(a.z, b.z));
+  const corner = Math.hypot(camera.frame.width, camera.frame.height) / 2;
+  const slid = (Math.hypot(b.x - a.x, b.y - a.y) * camera.focalPx + Math.abs(b.z - a.z) * corner) / depth;
+  return slid + (Math.abs(b.yaw - a.yaw) + Math.abs(b.pitch - a.pitch)) * camera.focalPx;
+}
 
 /**
  * NAV-DEPTH-2: the drives of one pose, the hat and the depth, either or both held at once: each frame the hat walks it
@@ -237,12 +269,45 @@ function capOf(s: FreeScene, pose: Pose, span: number): ((p: readonly number[]) 
  * NAV-JOG: where a jog from `pose` may stand the eye: within the Classic cap (capOf), and no farther past the wall's ends
  * than it is. Inside them, no farther than an end: there the frame centre is on the wall's end, so half the frame still
  * shows the wall (a held jog never walks off into the empty room; a swipe still may, and the jog brings it back).
+ * NAV-EMPTY: nor to a place where the frame holds the wall less well than it does from `pose` (wallKept, wallShown):
+ * the rail never carries an eye at the room's top over the cabinets, and neither drive leaves a frame of bare room
+ * behind. A frame that shows no front already (a swipe's, a fold's) moves anywhere, so it is never trapped.
  */
 function jogOk(s: FreeScene, pose: Pose, span: number): (p: readonly number[]) => boolean {
   const cap = capOf(s, pose, span);
   const past = (x: number) => Math.max(0, s.wall.leftMm - x, x - s.wall.rightMm);
   const limit = past(pose.x);
-  return (p) => past(p[0]) <= limit && (cap === undefined || cap(p));
+  const kept = wallKept(withPose(s.base, pose), s.wall);
+  const shows = (p: readonly number[]) => kept === undefined || wallShown(withPose(s.base, { ...pose, x: p[0], y: p[1], z: p[2] }), s.wall, kept);
+  return (p) => past(p[0]) <= limit && (cap === undefined || cap(p)) && shows(p);
+}
+
+/** NAV-EMPTY: keepsWall from a pose of the scene's camera, asked of a pose. */
+function keepsOf(s: FreeScene, inset?: number): (from: Pose) => (to: Pose) => boolean {
+  return (from) => {
+    const ok = keepsWall(withPose(s.base, from), s.wall, inset);
+    return (to) => ok(withPose(s.base, to));
+  };
+}
+
+/**
+ * NAV-EMPTY: the turn a Look from `start` commits for the one asked for (`to`), from the last it committed (`from`).
+ * Where the start holds the wall as well as its yaw looking level does, the pitch is kept to the wall at the turn's own
+ * yaw: never holding it less well than that yaw looking level (pitchKept). The yaw stays the cone's (lookCone), so a
+ * turn round a wall's end goes as far as it always did. From a start that holds the wall less well than that (a
+ * swipe's, a fold's, a bare frame), yaw and pitch together never lose what the start shows, nor take a frame that shows
+ * no front further from the wall (turnKept, keepsWall at inset 0).
+ */
+function lookKept(s: FreeScene, start: Pose, from: Pose, to: Pose): Pose {
+  const keeps = keepsOf(s);
+  if (keeps({ ...start, pitch: 0 })(start)) return pitchKept(0, to, keeps);
+  return turnKept(from, to, keepsOf(s, 0)(start));
+}
+
+/** NAV-EMPTY: what a Look draws for the committed turn `kept` where the cone asked for `t`: the band's view, kept's axes put in. */
+function keptShown(t: { committed: Pose; shown: Pose }, kept: Pose): Pose {
+  if (kept === t.committed) return t.shown;
+  return { ...t.shown, ...(kept.yaw === t.committed.yaw ? {} : { yaw: kept.yaw }), ...(kept.pitch === t.committed.pitch ? {} : { pitch: kept.pitch }) };
 }
 
 /** NAV-JOG: the depth a hat at `pose` walks at: where the frame centre looks (anchorDepth over the wall). */
@@ -291,7 +356,9 @@ export function lookCone(scene: FreeScene, start: Pose, unturned: Pose | null, p
   const begun = seen.has(start.yaw) ? { yaw: deg(start.yaw), ...shown(start.yaw) } : null;
   const asked = Array.from(seen, ([yaw, p]) => [deg(yaw), num(p.vp)]);
   publish(JSON.stringify({ ceiling: SCENE_CEILING_VIEWPORTS, start: begun, left: side(-1, cone.left), right: side(1, cone.right), asked, ms }));
-  return cone;
+  // NAV-EMPTY: and the pitch kept to where the frame still holds the wall from here
+  const pitch = pitchCap(camera, scene.wall);
+  return pitch ? { ...cone, pitch } : cone;
 }
 
 export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culled: { current: CullView | null }, onRender: () => void) {
@@ -304,6 +371,12 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
   const drives = useRef<Drives | null>(null);
   /** NAV-DEPTH-2: drives a blur or a hidden page stopped before their lift: where they held the eye, for that lift. */
   const halted = useRef<{ readonly pose: Pose; readonly hat: boolean; readonly depth: boolean } | null>(null);
+  /** LOD-HOLD: the rest render's timer, and the pose a held control last drew (armed only by a new one). */
+  const rest = useRef<{ timer: ReturnType<typeof setTimeout>; pose: Pose } | null>(null);
+  /** LOD-HOLD: the pose the scene last rendered at in full (sync; a step-up's render is the figures' only); null: none yet. */
+  const rendered = useRef<Pose | null>(null);
+  /** LOD-STEP: when the last step-up was asked (a frame's time), and whether the render asked for is one still to come. */
+  const step = useRef<{ at: number; only: boolean }>({ at: -Infinity, only: false });
   /** A look let go past its soft limit easing back (spec 1.5) over SPRING_MS from t0, the lift (a late first frame catches up). */
   const spring = useRef<{ from: Pose; to: Pose; t0: number } | null>(null);
   const raf = useRef<number | undefined>(undefined);
@@ -312,7 +385,13 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
    * output only (write, camera); the cone it goes through, worked out once per pose at rest; and whether a fold since the
    * source's last sample left the source's neutral stale (its next sample is refused once: it takes a new neutral).
    */
-  const tilt = useRef<{ yaw: number; pitch: number; cone: { start: Pose; scene: FreeScene; limits: YawCone } | null; stale: boolean }>({
+  const tilt = useRef<{
+    yaw: number;
+    pitch: number;
+    /** `last`: the turn worked out for the last offset asked on this pose (a write and the render ask the same one). */
+    cone: { start: Pose; scene: FreeScene; limits: YawCone; last: { yaw: number; pitch: number; turn: { committed: Pose; shown: Pose; past: boolean } } | null } | null;
+    stale: boolean;
+  }>({
     yaw: 0,
     pitch: 0,
     cone: null,
@@ -320,12 +399,21 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
   });
 
   const cameraOf = (pose: Pose | null): Camera => (pose === null ? scene.current.base : withPose(scene.current.base, pose));
-  /** NAV-LOGPOSE: the tilt's offset on `pose` through the cone a Look from it has (the rubber band past soft included). */
+  /**
+   * NAV-LOGPOSE: the tilt's offset on `pose` through the cone a Look from it has (the rubber band past soft included).
+   * NAV-EMPTY: and, as the other Looks, never to a turn that loses the wall (lookKept from `pose`), drawn there (keptShown).
+   */
   const tiltTurn = (pose: Pose) => {
     const t = tilt.current;
     const s = scene.current;
-    if (t.cone === null || t.cone.scene !== s || !samePose(t.cone.start, pose)) t.cone = { start: pose, scene: s, limits: coneFrom(s, pose) };
-    return turnBy(pose, t.yaw, t.pitch, t.cone.limits);
+    if (t.cone === null || t.cone.scene !== s || !samePose(t.cone.start, pose)) t.cone = { start: pose, scene: s, limits: coneFrom(s, pose), last: null };
+    const c = t.cone;
+    if (c.last === null || c.last.yaw !== t.yaw || c.last.pitch !== t.pitch) {
+      const r = turnBy(pose, t.yaw, t.pitch, c.limits);
+      const committed = lookKept(s, pose, pose, r.committed);
+      c.last = { yaw: t.yaw, pitch: t.pitch, turn: { committed, shown: keptShown(r, committed), past: r.past } };
+    }
+    return c.last.turn;
   };
   /** NAV-LOGPOSE: `camera` with the tilt's offset composed on it (itself while there is none, or no host to publish a cone on). */
   const tilted = (camera: Camera): Camera => {
@@ -365,7 +453,58 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     host.current.dataset.camera = cameraData(camera);
     host.current.dataset.cameraX = String(num(camera.x));
     const next: CullView = { camera, panPx: 0 };
-    if (stickyWhole(culled.current, next, scene.current.wall, scene.current.drawn) !== culled.current) onRender();
+    if (stickyWhole(culled.current, next, scene.current.wall, scene.current.drawn) === culled.current) return false;
+    onRender();
+    return true;
+  };
+  /** The px per mm the scene needs at `pose`, as CabinetScene works it out (freeTexelScale, the tilt composed). */
+  const needOf = (pose: Pose) => {
+    const s = scene.current;
+    return freeTexelScale(tilted(cameraOf(pose)), s.budget.span, unturned.current === null ? undefined : withPose(s.base, unturned.current));
+  };
+
+  /**
+   * LOD-STEP (Ross 11-24): a held control drew `pose` at `now` (a frame's time). On an approach the eye needs the figures
+   * sharper than they are drawn long before it rests; once it needs them STEP_RATIO as sharp or more, the scene renders
+   * the figures at the eye's px per mm (stepping: the room's faces keep theirs till the rest render), at most every
+   * STEP_RENDER_MS. A walk at one depth, a pull back or a turn (its px per mm held, NAV-1A a) never asks one.
+   */
+  const stepUp = (pose: Pose, now: number) => {
+    const st = step.current;
+    if (now - st.at < STEP_RENDER_MS) return;
+    const s = scene.current;
+    if (needOf(pose) < STEP_RATIO * (s.figureS ?? s.s)) return;
+    st.at = now;
+    st.only = true;
+    onRender();
+  };
+
+  /**
+   * LOD-HOLD (Ross 11-22): a held control drew `pose`. Once it has drawn no other for REST_RENDER_MS, the scene renders
+   * at it (the figure layers at the px per mm where the eye stands, as the lift draws them), the control still held.
+   * Armed only where a gesture or a drive draws a new pose, never in write: a render's sync (or a tilt) rewrites the
+   * pose it holds, and arming there would render again and again. A rest within REST_SLOP of the pose the scene last
+   * rendered at in full, needing the px per mm it rendered at, renders nothing (CHALLENGE-1 S1).
+   */
+  const restArm = (pose: Pose) => {
+    const r = rest.current;
+    if (r && samePose(r.pose, pose)) return;
+    if (r) clearTimeout(r.timer);
+    rest.current = {
+      pose,
+      timer: setTimeout(() => {
+        if (!(gesture.current?.mode || drives.current)) return;
+        const at = rendered.current;
+        const camera = scene.current.base;
+        const slop = REST_SLOP * Math.min(camera.frame.width, camera.frame.height);
+        if (at === null || restShiftPx(at, pose, camera) >= slop || needOf(at) !== needOf(pose)) onRender();
+      }, REST_RENDER_MS),
+    };
+  };
+  /** LOD-HOLD: the held control is let go, cancelled, halted or gone: no rest render follows. */
+  const restOff = () => {
+    if (rest.current) clearTimeout(rest.current.timer);
+    rest.current = null;
   };
 
   /**
@@ -403,6 +542,9 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
         st.dts.push(dt);
       } else d.stuck = { scene: s, pose, r: d.r, unturned: unturned.current, dts: [dt] };
     }
+    // NAV-DOLLY: what this frame met, for diagnosis: the budget (the safety net cut its step), the room (held still by
+    // the furniture, the room or the jog's rules) or neither
+    if (dom.host.current) dom.host.current.dataset.dollyHeld = step.cut === 'budget' ? 'budget' : d.stuck !== null ? 'room' : 'ok';
     return step.pose;
   };
 
@@ -439,8 +581,13 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
         }
         look.last = now;
         const t = lookTurn(look);
-        pose = t.committed;
-        shown = t.shown;
+        // NAV-EMPTY: never to a turn that loses the wall (lookKept), the axis it held wound back to it so the thumb
+        // stores nothing up past it
+        const kept = lookKept(s, look.start, pose, t.committed);
+        if (kept.yaw !== t.committed.yaw) look.dYaw = kept.yaw - look.start.yaw;
+        if (kept.pitch !== t.committed.pitch) look.dPitch = kept.pitch - look.start.pitch;
+        pose = kept;
+        shown = keptShown(t, kept);
       }
       // NAV-DEPTH-2: then the depth, from where the hat left the eye; moved, the hat walks at the depth it is at now
       const depth = d.depth;
@@ -489,7 +636,9 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
       d.pose = pose;
       if (!samePose(draw, d.shown)) {
         d.shown = draw;
-        write(cameraOf(draw));
+        // (a re-cull's render draws the figures at the eye's px per mm already)
+        if (!write(cameraOf(draw))) stepUp(draw, now);
+        restArm(draw);
       }
       raf.current = requestAnimationFrame(loop);
       return;
@@ -504,7 +653,10 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
         return;
       }
     }
-    write(cameraOf(drawn(now)));
+    const pose = drawn(now);
+    write(cameraOf(pose));
+    // a finger's drag (a spring with nothing held is no held control)
+    if (gesture.current?.mode) restArm(pose!);
     if (spring.current) raf.current = requestAnimationFrame(loop);
   };
   /** NAV-LOOKDRIVE: the hat's Look through its cone, with the soft limit's tick: one a crossing, armed again LOOK_TICK_BACK inside. */
@@ -598,6 +750,7 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
    */
   const endDrives = (d: Drives): Pose => {
     drives.current = null;
+    restOff();
     // a running drive always has its next frame asked for (beginDrives, the loop)
     cancelAnimationFrame(raf.current!);
     raf.current = undefined;
@@ -633,6 +786,7 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
       if (raf.current !== undefined) cancelAnimationFrame(raf.current);
       raf.current = undefined;
       drives.current = null;
+      restOff();
       // gone, the scene has no focus left to set from a halt
       halted.current = null;
       const g = gesture.current;
@@ -765,8 +919,9 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
       const t = g.over
         ? turnBy(g.start, g.over.dYaw + (Math.atan(a0) - Math.atan(a1)), g.over.dPitch + (Math.atan(b1) - Math.atan(b0)), g.limits)
         : turn(g.start, a0, b0, a1, b1, g.limits);
-      g.committed = t.committed;
-      g.shown = t.shown;
+      // NAV-EMPTY: never to a turn that loses the wall (lookKept), and drawn there
+      g.committed = lookKept(s, g.start, g.committed, t.committed);
+      g.shown = keptShown(t, g.committed);
       if (t.past && !g.crossed) {
         g.crossed = true;
         hapticLight();
@@ -792,6 +947,7 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     if (!g || g.id !== pointerId) return null;
     gesture.current = null;
     if (g.timer !== undefined) clearTimeout(g.timer);
+    restOff();
     dropRing();
     setGesture(null);
     if (g.mode === null) return null;
@@ -1036,9 +1192,14 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     tiltSet,
     tiltFold,
     resetView,
+    /** LOD-STEP: the render asked for is a held approach's step-up: the figures at the eye's px per mm, the room's kept. */
+    stepping: (): boolean => step.current.only,
     /** Write the drawn pose to the DOM again (after a render, which may have rewritten it). */
     sync: () => {
       const pose = drawn();
+      // LOD-HOLD: the pose a full render drew at (a step-up's left the room as it was)
+      if (!step.current.only) rendered.current = pose ?? poseOf(scene.current.base);
+      step.current.only = false;
       if (pose !== null) write(cameraOf(pose));
     },
   };

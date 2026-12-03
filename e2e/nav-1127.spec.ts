@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { CASE_VIEWPORTS, FOLD8_DPR, SHOT_VIEWPORTS } from './caseViewports';
-import { touchDown, touchFingers, touchPinch, touchTap } from './touch';
+import { mouseDoubleClick, touchDoubleTap, touchDown, touchFingers, touchPinch, touchTap } from './touch';
 import { centreOf, depth, eye, hat, orb } from './navControls';
 import { lookDown } from './sceneLook';
 import { JOG_FULL_PX, JOG_MAX_STEP_MS, SPRING_MS } from '../src/components/display/casePose';
@@ -143,12 +143,8 @@ async function pinchOut(page: Page) {
   await settle(page, 400);
   expect(await zoomK(page), 'zoomed').toBeGreaterThan(1.5);
 }
-/** Two short, still taps on (x, y), 80 ms apart (CDP touches). */
-async function doubleTap(page: Page, x: number, y: number) {
-  await touchTap(page, x, y);
-  await page.waitForTimeout(80);
-  await touchTap(page, x, y);
-}
+/** Two short, still taps on (x, y), 80 ms apart by their input times (CDP touches). */
+const doubleTap = (page: Page, x: number, y: number) => touchDoubleTap(page, x, y, 80);
 const front = (c: Cam) => ({ x: c.x, y: c.y, z: c.z, yaw: 0, pitch: 0 });
 const place = (c: Cam) => ({ x: c.x, y: c.y, z: c.z, yaw: c.yaw, pitch: c.pitch });
 
@@ -222,11 +218,13 @@ test.describe('on the Fold8 cover (touch)', () => {
     await fingers.to(1, z.x, z.y - 30, 6, 16);
     // the Z start eased the facing to front already (N4): the reset must still stand, and the lift keep it
     await hold(page, SPRING_MS + 200);
-    await fingers.down(2, c.x, c.y);
-    await fingers.up(2);
+    // the taps carry their own input times: the running depth drive makes the page handle each one late
+    const t = Date.now();
+    await fingers.down(2, c.x, c.y, t);
+    await fingers.up(2, t + 60);
     await page.waitForTimeout(80);
-    await fingers.down(2, c.x, c.y);
-    await fingers.up(2);
+    await fingers.down(2, c.x, c.y, t + 140);
+    await fingers.up(2, t + 200);
     const during = await recordFrames(page, 500);
     for (const f of during) {
       expect(f.cam.yaw, 'front while the dolly runs').toBe(0);
@@ -325,11 +323,13 @@ test.describe('on the Fold8 cover (touch)', () => {
     await hold(page, SPRING_MS + 200);
     const turned = await cameraOf(page);
     expect(Math.abs(turned.yaw) / DEG, 'precondition: really turned while Z runs').toBeGreaterThan(3);
-    await fingers.down(3, c.x, c.y);
-    await fingers.up(3);
+    // the taps carry their own input times: the running depth drive makes the page handle each one late
+    const t = Date.now();
+    await fingers.down(3, c.x, c.y, t);
+    await fingers.up(3, t + 60);
     await page.waitForTimeout(80);
-    await fingers.down(3, c.x, c.y);
-    await fingers.up(3);
+    await fingers.down(3, c.x, c.y, t + 140);
+    await fingers.up(3, t + 200);
     await hold(page, 300);
     const mid = await cameraOf(page);
     expect([mid.yaw, mid.pitch], 'front while Z is still held').toEqual([0, 0]);
@@ -493,9 +493,7 @@ test.describe('a mouse-only desktop', () => {
     await settle(page, 600);
     expect(await zoomK(page)).toBeGreaterThan(1);
     const c = await centreOf(hat(page));
-    await page.mouse.click(c.x, c.y);
-    await page.waitForTimeout(80);
-    await page.mouse.click(c.x, c.y);
+    await mouseDoubleClick(page, c.x, c.y, 80);
     await settle(page, 200);
     expect(await zoomK(page)).toBe(1);
     expect(place(await cameraOf(page))).toEqual(front(turned));

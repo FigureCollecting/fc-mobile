@@ -71,7 +71,7 @@ import { wallPatternProfiles, type CasePrefs } from './casePrefs';
 import { arrangeOrder } from './caseArrangement';
 import { wallStyle } from './wallColour';
 import { REPACK_ON_FILTER } from './caseInterim';
-import { alphaDrawsNothing, alphaPictureLoaded, retryUndecoded, useAlphaMarginsOf, useContactBand, type AlphaMargins } from './alphaMargin';
+import { alphaDrawsNothing, alphaPictureLoaded, getAlphaMask, retryUndecoded, useAlphaMarginsOf, useContactBand, type AlphaMargins } from './alphaMargin';
 import { onImageKept } from '../../media/keptImages';
 import { useLayoutBasis } from './layoutBasis';
 import { goToFigure, type GoToScene } from './caseGoTo';
@@ -79,10 +79,12 @@ import { setPhotoFits } from './photoFit';
 import { UNZOOMED, ZOOM_DOUBLE_TAP, glideZoom, isZoomed, panZoom, pinchZoom, settleZoom, toPicture, wheelZoom, zoomAt, zoomTransform, type Point, type Zoom } from './caseZoom';
 import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, offFront, poseOf, withPose, type Pose } from './casePose';
 import { cameraData, coneOf, useFreeCamera, type FreeScene } from './useFreeCamera';
-import { sceneFit, type BudgetFigure, type BudgetScene } from './caseBudget';
+import { usePhotosLoaded } from './usePhotosLoaded';
+import { castsAt, sceneFit, type BudgetFigure, type BudgetScene } from './caseBudget';
 import { offerJog } from '../../stores/jog';
 import { setResettable } from '../../stores/navHint';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
+import { FACE_CLEAR_MM, castBitmaps, castOn, castPlaneOf, type CastElement, type CastFigure } from './castShadow';
 
 /** A sideways move this long (CSS px) turns a press into a swipe; shorter stays a tap. */
 export const SWIPE_START_PX = 8;
@@ -192,6 +194,35 @@ function Quad({ a, u, v, cls, style, grid, mesh }: { a: V3; u: V3; v: V3; cls: s
     window = { backgroundSize: `${fmt(pu)}px ${fmt(pv)}px`, backgroundPosition: `${fmt(-cut.s0 * pu)}px ${fmt(-cut.t0 * pv)}px` };
   }
   return <div class={`q ${cls}`} style={{ ...q, ...window, ...style }} />;
+}
+
+/**
+ * NAV-SHADE cast: a surface's shadow element (castLayout), cut to the part that draws in the frame and its margin; each
+ * figure's shadow there a background layer of it, at its own size and place.
+ */
+function CastLayer({ el }: { el: CastElement }) {
+  const draw = useContext(DrawContext)!;
+  const cut = trimFace(draw.view, el.a, el.u, el.v, draw.rect);
+  if (!cut) return null;
+  const ds = cut.s1 - cut.s0;
+  const dt = cut.t1 - cut.t0;
+  const q = quadStyle(along(el.a, el.u, el.v, cut.s0, cut.t0), times(el.u, ds), times(el.v, dt), { u: el.pu * ds, v: el.pv * dt }, draw.s);
+  // (a piece's bitmap is made when its url is first read: only of one that shows)
+  const shown = el.pieces.filter((p) => p.s0 < cut.s1 && p.s0 + p.ds > cut.s0 && p.t0 < cut.t1 && p.t0 + p.dt > cut.t0 && p.url !== null);
+  if (!q || shown.length === 0) return null;
+  const px = (f: number, n: number) => `${fmt(f * n)}px`;
+  return (
+    <div
+      class={`q cab-cast cab-cast--${el.kind}`}
+      style={{
+        ...q,
+        opacity: el.opacity,
+        backgroundImage: shown.map((p) => `url(${p.url})`).join(', '),
+        backgroundSize: shown.map((p) => `${px(p.ds, el.pu)} ${px(p.dt, el.pv)}`).join(', '),
+        backgroundPosition: shown.map((p) => `${px(p.s0 - cut.s0, el.pu)} ${px(p.t0 - cut.t0, el.pv)}`).join(', '),
+      }}
+    />
+  );
 }
 
 interface BoxProps {
@@ -305,7 +336,15 @@ function Panes({ slot }: { slot: WallSlot }) {
     out.push(<Pane key="r" cls="cab-pane cab-pane--side" a={[x1 - inset, hi, -D]} u={[0, 0, D]} v={[0, -h, 0]} />);
   }
   if (p.materials.back === 'glass') {
-    out.push(<Pane key="b" cls="cab-pane cab-pane--back" a={[x0, hi, -D + p.panels.backMm / 2]} u={[x1 - x0, 0, 0]} v={[0, -h, 0]} />);
+    const zb = -D + p.panels.backMm / 2;
+    out.push(<Pane key="b" cls="cab-pane cab-pane--back" a={[x0, hi, zb]} u={[x1 - x0, 0, 0]} v={[0, -h, 0]} />);
+    // Ross 11-24: the back's edges lie in the frame's posts and under the top and floor, so alone it read as open; a
+    // faint face between the side walls shows the glass. It stands behind every figure, so none is ever seen through it
+    // (and touches none of the faces round it: FACE_CLEAR_MM)
+    const side = p.panels.sideMm + FACE_CLEAR_MM;
+    out.push(
+      <Quad key="bf" grid={FLAT_GRID} cls="cab-pane-fill cab-pane-fill--back" a={[x0 + side, hi - FACE_CLEAR_MM, zb]} u={[x1 - x0 - 2 * side, 0, 0]} v={[0, -(h - 2 * FACE_CLEAR_MM), 0]} />,
+    );
   }
   if (p.materials.front === 'glassDoor') {
     out.push(<Pane key="d" cls="cab-pane cab-pane--door" a={[x0, hi, -1]} u={[x1 - x0, 0, 0]} v={[0, -h, 0]} />);
@@ -613,6 +652,30 @@ function figureLayerBox(draw: FigureDraw, g: ReturnType<typeof figureGeometry>, 
     y0: draw.slot.topMm,
     y1: draw.slot.topMm + draw.placed.heightMm,
     z: draw.placed.zMm,
+  };
+}
+
+/** NAV-SHADE cast: what a figure casts when it is drawn as its own shape (a read cut-out or masked photo); none otherwise. */
+function castOf(draw: FigureDraw, art: FigureArt, g: ReturnType<typeof figureGeometry>, cab: number, ws: WallSlot, wallZ: number): CastFigure | null {
+  if ((g.drawnKind !== 'cutout' && g.drawnKind !== 'masked') || !art.alphaUrl) return null;
+  const bitmap = castBitmaps(art.alphaUrl, getAlphaMask(art.alphaUrl));
+  if (!bitmap) return null;
+  const { slot, placed } = draw;
+  const left = ws.centerMm - slot.widthMm / 2;
+  return {
+    key: `${cab}:${slot.surfaceIndex}`,
+    x0: g.artCx - g.boxW / 2,
+    x1: g.artCx + g.boxW / 2,
+    yBottom: g.yBottom,
+    yTop: g.yBottom + g.boxH,
+    z: placed.zMm,
+    floorY: slot.topMm,
+    floorX0: left,
+    floorX1: left + slot.widthMm,
+    floorBackZ: slot.frontZMm - slot.depthMm,
+    floorFrontZ: slot.lipZMm,
+    ...castPlaneOf(ws, slot, wallZ),
+    bitmap,
   };
 }
 
@@ -1553,6 +1616,14 @@ export function CabinetScene({
   const room = roomBox(wall, ceilingMm);
   const roomW = room.x1 - room.x0;
   const roomD = room.zFront - room.zBack;
+  // NAV-SHADE cast: the masked photos drawn (CSS backgrounds), asked whether they loaded: one withheld or gone casts nothing
+  const castsOn = castOn();
+  const photosIn = usePhotosLoaded(
+    onShow.flatMap(({ draw: fig }) => {
+      const { art } = drawing(fig.placed.item);
+      return castsOn && art.kind === 'masked' && art.url ? [art.url] : [];
+    }),
+  );
   // NAV-1A (b): what a pose's cost is projected from: the figures as this render draws them, listed once and only when asked
   let listed: BudgetFigure[] | undefined;
   const budget: BudgetScene = {
@@ -1567,7 +1638,9 @@ export function CabinetScene({
       (listed ??= draws.map(({ cab, draw: fig }) => {
         const { art, aspect, margins } = drawing(fig.placed.item);
         const g = figureGeometry(fig, art, aspect, margins);
-        return { ...figureLayerBox(fig, g, cab), tapMm: g.tapW, plate: labels ? plateOf(fig) : null };
+        const seen = art.kind !== 'masked' || photosIn.has(art.url!);
+        const cast = castsOn && seen ? castOf(fig, art, g, cab, wall.cabinets[cab], room.zBack) : null;
+        return { ...figureLayerBox(fig, g, cab), tapMm: g.tapW, plate: labels ? plateOf(fig) : null, cast };
       })),
     room: [
       [[room.x0, room.y1, room.zBack], [roomW, 0, 0], [0, -room.y1, 0]],
@@ -1583,7 +1656,9 @@ export function CabinetScene({
   // the mesh shelves coarser first, then the scene), from what the eye asks. NAV-1A (a), Ross 10-28: turned, that is the
   // px per mm in force where the turn left yaw 0 (a cabinet beside the eye, a move or a pitch while turned never
   // sharpens it)
-  const fit = sceneFit(camera, budget, budget.figures(), fc.unturned(base.camera)).cost;
+  const costed = budget.figures();
+  const inDrawnCosts = costed.filter((f) => drawnCabs.includes(f.cab));
+  const fit = sceneFit(camera, budget, costed, fc.unturned(base.camera)).cost;
   // LOD-STEP (Ross 11-24): a held approach's step-up draws the figures at the fitted px per mm and keeps the room's and
   // the mesh's (the last full render's: their faces re-rastered at the rest render, not at every step), the mesh's never
   // sharper than the fit's (APEX F1: a walk in can raise the figures' px per mm while the fit coarsens the mesh)
@@ -1604,6 +1679,10 @@ export function CabinetScene({
     FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height,
     zoomedAt,
   );
+  // NAV-SHADE cast (Ross 11-24): each figure drawn as its own shape casts its shadow, on its surface and the plane behind,
+  // at the fit's px per mm for them (sceneFit); a step-up keeps theirs as the mesh's, never sharper than the fit's
+  const castS = stepping ? Math.min(freeScene.current!.castS ?? fit.castS, fit.castS) : fit.castS;
+  const casts = castS > 0 ? castsAt(showIdx.map((i) => inDrawnCosts[i]), fit.s, castS) : [];
   const overhangs = draws.filter((d) => d.draw.placed.tooDeep);
   const flagged = packed.violators.length + overhangs.length;
   // CASE-FB3b: what the list says of each, with what was measured and from what (describeViolator)
@@ -1645,6 +1724,7 @@ export function CabinetScene({
     s,
     figureS: need,
     meshS,
+    castS,
     wall,
     fronts,
     drawn: drawnCabs,
@@ -1684,6 +1764,7 @@ export function CabinetScene({
       data-px-per-mm={String(s)}
       data-figure-px-per-mm={String(fit.figureS)}
       data-mesh-px-per-mm={String(meshS)}
+      data-cast-px-per-mm={String(castS)}
       data-turned-px-per-mm={asked === null ? undefined : String(asked)}
       data-cull-x={String(cull.camera.x)}
       data-cull-pan={String(cull.panPx)}
@@ -1733,6 +1814,9 @@ export function CabinetScene({
                 <Quad cls="room-wall room-side" a={[room.x1, room.y1, room.zBack]} u={[0, 0, roomD]} v={[0, -room.y1, 0]} grid={ROOM_GRID} />
                 {visible.map(({ slot, i }) => (
                   <Cabinet key={`${i}:${slot.profile.id}`} slot={slot} index={i} />
+                ))}
+                {casts.map((el) => (
+                  <CastLayer key={`${el.key}:${el.kind}`} el={el} />
                 ))}
                 {onShow.map(({ draw: fig }, n) => {
                   const { figure, index } = fig.placed.item;
@@ -1899,15 +1983,19 @@ const styles = `
   .cabinet-scene .m-glass-top { background: rgba(190, 226, 230, 0.10); }
   .cabinet-scene .m-glass-edge { background: rgba(176, 232, 232, 0.8); }
   .cabinet-scene .cab-pane { background: rgba(190, 236, 236, 0.25); }
+  .cabinet-scene .cab-pane-fill { background: rgba(190, 226, 230, 0.07); }
   /* WALL-COLOUR-1: glass reads on a light wall: in the light theme its edges are a darker teal (the pale ones above vanish on cream) */
   [data-theme='light'] .cabinet-scene .m-glass-plate { background: rgba(40, 120, 130, 0.12); }
   [data-theme='light'] .cabinet-scene .m-glass-rim { background: rgba(40, 120, 130, 0.6); }
   [data-theme='light'] .cabinet-scene .m-glass-top { background: rgba(40, 120, 130, 0.1); }
   [data-theme='light'] .cabinet-scene .m-glass-edge { background: rgba(30, 110, 120, 0.8); }
   [data-theme='light'] .cabinet-scene .cab-pane { background: rgba(40, 120, 130, 0.14); }
+  [data-theme='light'] .cabinet-scene .cab-pane-fill { background: rgba(40, 120, 130, 0.12); }
   .cabinet-scene .cab-shadow {
     background: radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.3) 45%, rgba(0, 0, 0, 0) 72%);
   }
+  /* NAV-SHADE cast: each figure's blurred silhouette, once, where its layer sets it */
+  .cabinet-scene .cab-cast { background-repeat: no-repeat; }
   /* SIZE-BASIS-1: a figure whose height or width is an estimate, outlined when the View card asks: quiet, dashed, no tap of its own */
   .cabinet-scene[data-show-estimated='1'] .cab-figure[data-size-estimated]:not([data-size-estimated='']) {
     outline: 1.5px dashed rgba(255, 193, 7, 0.85);

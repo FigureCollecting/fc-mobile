@@ -61,6 +61,8 @@ export interface FreeScene {
   readonly figureS?: number;
   /** NAV-DOLLY: the px per mm the open mesh shelves are drawn at (absent: the scene's fit); a step-up keeps it. */
   readonly meshS?: number;
+  /** NAV-SHADE cast: the px per mm the cast shadows are drawn at (0: none; absent: the scene's fit); a step-up keeps it. */
+  readonly castS?: number;
   readonly wall: WallLayout;
   readonly fronts: RoomSpan;
   /** The cabinets (wall indexes) the last render drew: a move re-culls once the frame shows a front not among them. */
@@ -346,7 +348,7 @@ export function lookCone(scene: FreeScene, start: Pose, unturned: Pose | null, p
   const deg = (r: number) => num(r * DEG_PER_RAD);
   const shown = (yaw: number) => {
     const { vp, cost } = seen.get(yaw)!;
-    const px = { figures: num(cost.figures), shadows: num(cost.shadows), mesh: num(cost.mesh), room: num(cost.room), faces: num(cost.faces) };
+    const px = { figures: num(cost.figures), shadows: num(cost.shadows), mesh: num(cost.mesh), room: num(cost.room), faces: num(cost.faces), casts: num(cost.casts) };
     return { vp: num(vp), drawn: cost.drawn.length, figures: cost.figuresDrawn, px };
   };
   const side = (sign: 1 | -1, fit: YawSide | undefined) => {

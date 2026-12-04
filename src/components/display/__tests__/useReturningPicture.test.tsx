@@ -16,13 +16,17 @@ class FakeImage {
   crossOrigin: string | null = null;
   src = '';
   complete = images.held;
+  naturalWidth = images.held ? 550 : 0;
   land!: () => void;
   fail!: () => void;
   decode = vi.fn(
     () =>
       new Promise<void>((resolve, reject) => {
         this.land = resolve;
-        this.fail = () => reject(new Error('undecoded'));
+        this.fail = () => {
+          this.complete = true;
+          reject(new Error('undecoded'));
+        };
       }),
   );
   constructor() {
@@ -112,6 +116,16 @@ describe('useReturningPicture', () => {
     pastTheWait();
     expect(renders).not.toContain(true);
     expect(clock.waiting.size, 'no frame asked for any more').toBe(0);
+  });
+
+  it('a picture loaded within the wait shows no plate, however long its decode() takes', async () => {
+    const { renders } = waits(MASKED);
+    images.asked.forEach((i) => Object.assign(i, { complete: true, naturalWidth: 550 }));
+    pastTheWait();
+    pastTheWait();
+    expect(clock.waiting.size).toBe(0);
+    await settled(() => images.asked.forEach((i) => i.land()));
+    expect(renders).not.toContain(true);
   });
 
   it('neither a few long frames nor many short ones are the wait: it takes the time and the frames', () => {

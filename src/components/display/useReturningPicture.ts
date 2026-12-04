@@ -2,8 +2,8 @@
  * CASE-BLANK-RETURN: a figure that comes into view, or back into it, is a new element, and the browser may not have its
  * picture, read or drawn before: it keeps one only while something draws it. The picture is fetched again then, and until it
  * is in its place is empty. Holding the pictures of figures out of view is what the case must not do
- * (e2e/screens/case-memory), so a figure whose picture is still not decoded after a short wait stands as its plate until it is,
- * as one still being read does. A framed one needs none of this: its mat is drawn without its photo.
+ * (e2e/screens/case-memory), so a figure whose picture has still not loaded after a short wait stands as its plate until it is
+ * decoded, as one still being read does. A framed one needs none of this: its mat is drawn without its photo.
  */
 import { useLayoutEffect, useState } from 'preact/hooks';
 import type { RefObject } from 'preact';
@@ -25,6 +25,9 @@ function asked(url: string, cors: boolean): HTMLImageElement {
   return img;
 }
 
+/** In, and a picture: one that failed is complete too, of no width. */
+const loaded = (img: HTMLImageElement) => img.complete && img.naturalWidth > 0;
+
 /**
  * Whether a figure whose alpha was read (`read`) before this element was made has waited PLATE_AFTER_MS for its picture, and
  * waits still. `box`: the element the picture is drawn in; `late`: its picture was made anew, its photo loaded after failing
@@ -39,8 +42,9 @@ export function useReturningPicture(art: FigureArt, read: boolean, late: boolean
     const made = performance.now();
     let frames = 0;
     const onFrame = () => {
-      if (++frames >= PLATE_AFTER_FRAMES && performance.now() - made >= PLATE_AFTER_MS) setWaiting(true);
-      else next = requestAnimationFrame(onFrame);
+      if (++frames < PLATE_AFTER_FRAMES || performance.now() - made < PLATE_AFTER_MS) next = requestAnimationFrame(onFrame);
+      // loaded is enough: its decode() may wait behind the browser's own drawing, and a plate would cover a picture drawn
+      else if (!pictures.every(loaded)) setWaiting(true);
     };
     let next = requestAnimationFrame(onFrame);
     let current = true;

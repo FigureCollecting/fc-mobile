@@ -84,7 +84,6 @@ describe('gatherStorePrices', () => {
     expect(got.barcodes).toEqual({ checked: 4, total: 5, failed: false });
   });
 
-
   it('a barcode ask that fails leaves this figure\'s stores and says the barcode check did not finish', async () => {
     const ask = vi.fn(async (seed: { case: string; value: string }) => {
       if (seed.case === 'gtin14') throw new ConnectError('down', Code.Unavailable);

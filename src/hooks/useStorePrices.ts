@@ -20,7 +20,7 @@ export const STORES_TIMEOUT_MS = 15_000;
 export const BARCODES_MAX = 4;
 
 export type CompareSeed = { case: 'headId'; value: string } | { case: 'gtin14'; value: string };
-/** One Compare: its result_json and the coverage the coordinator lifted out of it. */
+/** One Compare: its result_json. */
 export type CompareAsk = (seed: CompareSeed) => Promise<{ json: string }>;
 
 export type StorePricesFailure = 'unreachable' | 'timeout' | 'unreadable' | 'failed';

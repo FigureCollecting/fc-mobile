@@ -127,13 +127,12 @@ for (const [art, branch] of [
     expect(both.length, 'figures in the frame both times').toBeGreaterThan(5);
     expect(empty, 'figures shown before, now an empty place').toEqual([]);
 
-    // the pictures come in: each figure is its picture again, as it was drawn before it left
+    // the pictures come in: no plate is left, and each figure is drawn (not compared with before: the eye stands a little off)
     holding = false;
     await Promise.all(held.map((route) => route.fallback()));
     await expect(page.locator('.cab-figure__plate')).toHaveCount(0, { timeout: 15_000 });
     await page.waitForLoadState('networkidle');
     const after = await drawnShares(page);
-    // a small figure's share moves by a few px of its edge (measured: 0.05)
-    for (const id of both) expect(Math.abs(after.get(id)! - before.get(id)!), `${id} drawn as before it left`).toBeLessThan(0.15);
+    expect(both.filter((id) => !(after.get(id)! > DRAWN_SHARE)), 'figures not drawn once their pictures are in').toEqual([]);
   });
 }

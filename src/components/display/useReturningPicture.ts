@@ -37,20 +37,26 @@ export function useReturningPicture(art: FigureArt, read: boolean, late: boolean
   const [waiting, setWaiting] = useState(false);
   useLayoutEffect(() => {
     if (!read || (art.kind !== 'masked' && art.kind !== 'cutout')) return;
-    const pictures = art.kind === 'masked' ? [asked(art.url!, false), asked(art.maskUrl!, true)] : [box.current!.querySelector('img')!];
+    let pictures = art.kind === 'masked' ? [asked(art.url!, false), asked(art.maskUrl!, true)] : [box.current!.querySelector('img')!];
     if (pictures.every((img) => img.complete)) return;
     const made = performance.now();
     let frames = 0;
     const onFrame = () => {
-      if (++frames < PLATE_AFTER_FRAMES || performance.now() - made < PLATE_AFTER_MS) next = requestAnimationFrame(onFrame);
+      if (++frames < PLATE_AFTER_FRAMES || performance.now() - made < PLATE_AFTER_MS) {
+        next = requestAnimationFrame(onFrame);
+        return;
+      }
       // loaded is enough: its decode() may wait behind the browser's own drawing, and a plate would cover a picture drawn
-      else if (!pictures.every(loaded)) setWaiting(true);
+      if (!pictures.every(loaded)) setWaiting(true);
+      // let go: this effect lives as long as its figure is drawn (e2e/screens/case-memory counts what it holds)
+      pictures = [];
     };
     let next = requestAnimationFrame(onFrame);
     let current = true;
     const done = () => {
       if (!current) return;
       current = false;
+      pictures = [];
       cancelAnimationFrame(next);
       setWaiting(false);
     };

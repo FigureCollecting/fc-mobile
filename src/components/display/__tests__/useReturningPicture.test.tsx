@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/preact';
 import type { FigureArt } from '../figureArt';
@@ -19,16 +21,14 @@ class FakeImage {
   naturalWidth = images.held ? 550 : 0;
   land!: () => void;
   fail!: () => void;
-  decode = vi.fn(
-    () =>
-      new Promise<void>((resolve, reject) => {
-        this.land = resolve;
-        this.fail = () => {
-          this.complete = true;
-          reject(new Error('undecoded'));
-        };
-      }),
-  );
+  decode = () =>
+    new Promise<void>((resolve, reject) => {
+      this.land = resolve;
+      this.fail = () => {
+        this.complete = true;
+        reject(new Error('undecoded'));
+      };
+    });
   constructor() {
     images.asked.push(this);
   }
@@ -188,6 +188,27 @@ describe('useReturningPicture', () => {
     expect(result.current).toBe(true);
     await settled(() => images.asked.slice(2).forEach((i) => i.land()));
     expect(result.current).toBe(false);
+  });
+
+  it.each([
+    ['in within the wait', false, (i: FakeImage) => i.land()],
+    ['in after its plate came', true, (i: FakeImage) => i.land()],
+    ['failed', true, (i: FakeImage) => i.fail()],
+  ])('the images it asked with are let go, the figure still drawn: %s', async (_, past, answer) => {
+    const { result } = waits(MASKED);
+    const held = images.asked.map((i) => new WeakRef(i));
+    frames(1, 17);
+    if (past) pastTheWait();
+    await settled(() => images.asked.forEach(answer));
+    images.asked = [];
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    for (let i = 0; i < 3; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+      gc();
+    }
+    expect(held.map((w) => w.deref())).toEqual([undefined, undefined]);
+    expect(typeof result.current).toBe('boolean');
   });
 
   it('one that leaves the view while it waits asks for no more frames', () => {

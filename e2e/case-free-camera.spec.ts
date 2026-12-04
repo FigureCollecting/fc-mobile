@@ -12,6 +12,7 @@ import { wallLayout } from '../src/components/display/packCabinets';
 import { IKEA_KLINGSBO } from '../src/components/display/cabinetPresets';
 import { DRAG_WALK_GAIN_X, JOG_FRAMES_PER_S, JOG_FULL_PX, JOG_MAX_STEP_MS, JOG_MAX_X, SPRING_MS, jogSpeed as jogSpeedAt } from '../src/components/display/casePose';
 import { CONTROLS_VIEWPORTS } from '../src/components/display/caseBudget';
+import { PLATE_AFTER_FRAMES, PLATE_AFTER_MS } from '../src/components/display/useReturningPicture';
 
 /**
  * NAV-1A, the Free camera (trial), in Chromium at the Fold8's four panels, fixture mode, the KLINGSBO wall. The browser
@@ -1193,17 +1194,20 @@ for (const panel of FOLD8) {
       // grounded one's picture has loaded, one still being read stands as its plate. A framed one's mat is drawn with it
       // and stands in until its photo loads, as a plate does: counted apart (10-31, the open panel's framed wall under a
       // load of 40-77: 2 and 1 figure-frames in 1.2-1.4 million at 2x, none in one run at ?jogmax=1)
-      type Blank = { frames: number; figures: number; blank: number; framedPending: number; at: string[] };
-      const blank: Blank = { frames: 0, figures: 0, blank: 0, framedPending: 0, at: [] };
+      // CASE-BLANK-RETURN: a new element's picture may be a few frames behind it (`waiting`); blank is one still without it,
+      // and without its plate, past the wait the app gives it (useReturningPicture)
+      type Blank = { frames: number; figures: number; blank: number; waiting: number; framedPending: number; at: string[] };
+      const blank: Blank = { frames: 0, figures: 0, blank: 0, waiting: 0, framedPending: 0, at: [] };
       // NAV-SCOPE: a reopen (below) starts a new page; what its watch saw so far is added up first
       const takeBlank = async () => {
         const seen = await page.evaluate(() => (window as unknown as { __blank: Blank }).__blank);
-        for (const k of ['frames', 'figures', 'blank', 'framedPending'] as const) blank[k] += seen[k];
+        for (const k of ['frames', 'figures', 'blank', 'waiting', 'framedPending'] as const) blank[k] += seen[k];
         blank.at.push(...seen.at.slice(0, 5 - blank.at.length));
       };
-      const watchBlank = () => page.evaluate(() => {
-        const watch = { frames: 0, figures: 0, blank: 0, framedPending: 0, at: [] as string[] };
+      const watchBlank = () => page.evaluate(({ afterFrames, afterMs }) => {
+        const watch = { frames: 0, figures: 0, blank: 0, waiting: 0, framedPending: 0, at: [] as string[] };
         (window as unknown as { __blank: typeof watch }).__blank = watch;
+        const without = new WeakMap<HTMLElement, { frames: number; since: number }>();
         const onFrame = () => {
           watch.frames++;
           for (const b of document.querySelectorAll<HTMLElement>('.cabinet-scene button.cab-figure')) {
@@ -1215,13 +1219,22 @@ for (const panel of FOLD8) {
               continue;
             }
             const ok = b.dataset.grounded === '0' ? b.querySelector('.cab-figure__plate') !== null : loaded;
-            if (!ok && watch.at.length < 5) watch.at.push(b.getAttribute('aria-label') ?? '?');
-            if (!ok) watch.blank++;
+            if (ok) {
+              without.delete(b);
+              continue;
+            }
+            const w = without.get(b) ?? { frames: 0, since: performance.now() };
+            without.set(b, w);
+            watch.waiting++;
+            // two frames past the wait: the plate's own render
+            if (++w.frames <= afterFrames + 2 || performance.now() - w.since <= afterMs + 34) continue;
+            if (watch.at.length < 5) watch.at.push(b.getAttribute('aria-label') ?? '?');
+            watch.blank++;
           }
           requestAnimationFrame(onFrame);
         };
         requestAnimationFrame(onFrame);
-      });
+      }, { afterFrames: PLATE_AFTER_FRAMES, afterMs: PLATE_AFTER_MS });
       await watchBlank();
       let from = await cameraOf(page);
       await jogBy(page, JOG_FULL_PX, 0, { holdMs: 1200 });

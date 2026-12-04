@@ -80,6 +80,7 @@ import { UNZOOMED, ZOOM_DOUBLE_TAP, glideZoom, isZoomed, panZoom, pinchZoom, set
 import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, offFront, poseOf, withPose, type Pose } from './casePose';
 import { cameraData, coneOf, useFreeCamera, type FreeScene } from './useFreeCamera';
 import { usePhotosLoaded } from './usePhotosLoaded';
+import { useReturningPicture } from './useReturningPicture';
 import { castsAt, sceneFit, type BudgetFigure, type BudgetScene } from './caseBudget';
 import { offerJog } from '../../stores/jog';
 import { setResettable } from '../../stores/navHint';
@@ -721,7 +722,9 @@ function SceneFigure({
   const { item } = placed;
   const { s } = useContext(DrawContext)!;
   const band = useContactBand(art.contactBand ? undefined : art.alphaUrl);
-  const { grounded, drawnKind, boxW, boxH, artCx, yBottom, tapW, tapX0, clear } = figureGeometry(draw, art, aspect, margins);
+  const pictureRef = useRef<HTMLSpanElement>(null);
+  const waiting = useReturningPicture(art, margins !== null, late, pictureRef);
+  const { grounded, drawnKind, boxW, boxH, artCx, yBottom, tapW, tapX0, clear } = figureGeometry(draw, art, aspect, waiting ? null : margins);
   const z = placed.zMm;
   const k = scale;
   const q = quadStyle([tapX0, slot.topMm + placed.heightMm, z], [tapW, 0, 0], [0, -placed.heightMm, 0], { u: tapW * k, v: placed.heightMm * k }, s);
@@ -760,6 +763,7 @@ function SceneFigure({
         onClick={onSelect}
       >
         <span
+          ref={pictureRef}
           class="cab-figure__box"
           style={{
             left: `${fmt((artCx - boxW / 2 - tapX0) * k)}px`,

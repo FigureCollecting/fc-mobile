@@ -25,6 +25,9 @@ vi.mock('../alphaMargin', async (importOriginal) => {
   };
 });
 
+// it asks for each photo too (useReturningPicture.test, CabinetSceneReturn.test): the asks counted here are the shadows' own
+vi.mock('../useReturningPicture', () => ({ useReturningPicture: () => false }));
+
 /** What the last render asked the shadows of (castsAt), and their elements, uncut. */
 const laid = vi.hoisted(() => ({ figures: [] as readonly import('../caseBudget').BudgetFigure[], elements: [] as readonly import('../castShadow').CastElement[] }));
 vi.mock('../caseBudget', async (importOriginal) => {

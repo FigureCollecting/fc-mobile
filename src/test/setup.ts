@@ -40,6 +40,10 @@ class NoopResizeObserver {
 }
 (globalThis as unknown as { ResizeObserver: typeof NoopResizeObserver }).ResizeObserver = NoopResizeObserver;
 
+// jsdom loads no picture, so none would ever be complete, and has no decode(): each is one the browser has already,
+// unless a test says otherwise (useReturningPicture).
+Object.defineProperty(HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true });
+
 // preact/hooks flushes effects after paint through options.requestAnimationFrame when it is set.
 // Its default pairs window.requestAnimationFrame with a 35 ms timer whose callback calls the global
 // cancelAnimationFrame. A render late in a file leaves that timer pending past the jsdom teardown,

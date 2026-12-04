@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { appQueryClient } from '../../queryClient';
 import { App, AppQueryProvider } from '../../app';
 
-const answer = (json: string, redacted: string[] = []) => ({ json, redacted });
+const answer = (json: string) => ({ json });
 const askFrom = (byHead: string, byGtin: Record<string, string> = {}): CompareAsk & ReturnType<typeof vi.fn> =>
   vi.fn(async (seed: { case: 'headId' | 'gtin14'; value: string }) => {
     if (seed.case === 'headId') return answer(byHead);

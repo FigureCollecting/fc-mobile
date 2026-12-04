@@ -21,7 +21,7 @@ export const BARCODES_MAX = 4;
 
 export type CompareSeed = { case: 'headId'; value: string } | { case: 'gtin14'; value: string };
 /** One Compare: its result_json and the coverage the coordinator lifted out of it. */
-export type CompareAsk = (seed: CompareSeed) => Promise<{ json: string; redacted: readonly string[] }>;
+export type CompareAsk = (seed: CompareSeed) => Promise<{ json: string }>;
 
 export type StorePricesFailure = 'unreachable' | 'timeout' | 'unreadable' | 'failed';
 
@@ -89,7 +89,7 @@ export async function gatherStorePrices(ask: CompareAsk, headId: string, gtins: 
 /** The dev fixtures' answers (?fxstores=<case>): by head, whatever the head; by barcode, the case's own. */
 const fixtureAsk =
   (f: StoreFixture): CompareAsk =>
-  async (seed) => ({ json: seed.case === 'headId' ? f.byHead : (f.byGtin[seed.value] ?? '{"heads":[]}'), redacted: [] });
+  async (seed) => ({ json: seed.case === 'headId' ? f.byHead : (f.byGtin[seed.value] ?? '{"heads":[]}') });
 
 export function useStorePrices(headId: string | undefined, gtins: readonly string[]) {
   const session = localSession.value;
@@ -104,7 +104,7 @@ export function useStorePrices(headId: string | undefined, gtins: readonly strin
       const compare = session!.clients.compare;
       const ask: CompareAsk = async (seed) => {
         const res = await compare.compare({ seed, nowIso: new Date().toISOString() }, { signal, timeoutMs: STORES_TIMEOUT_MS });
-        return { json: res.resultJson, redacted: res.coverage?.redacted ?? [] };
+        return { json: res.resultJson };
       };
       return gatherStorePrices(ask, headId!, gtins);
     },

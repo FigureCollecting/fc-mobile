@@ -249,6 +249,14 @@ describe('PACK1: gaps are filled only within a group', () => {
       { numRuns: 150 },
     );
   });
+
+  it('a group that went on past the shelf it shares is out of its order there: its next figure may fill the room it left', () => {
+    // A takes 300 of the top; B's 150 and 100 mm figures could stand on the rest of it, but all of B is not one shelf's width,
+    // so B goes on to the next shelf (the 150) and the 390 mm one (tall) to the last; the last 100 mm one fills the shelf of the 150
+    const wide = [item(0, 200, 300), item(1, 200, 150), item(2, 390, 100), item(3, 200, 100)];
+    const packed = packCabinets(wide, [IKEA_DETOLF], undefined, PACK_RULES, ['A', 'B', 'B', 'B']);
+    expect(rowsOf(packed)).toEqual([[0], [1, 3], [], [], [2]]);
+  });
 });
 
 // CASE-FB2b packs again with more tiers while a cabinet before the last stands with nothing on its shelves. A grouped wall

@@ -53,6 +53,7 @@ import {
   byFrameCentre,
   cullRect,
   figureCap,
+  figureScales,
   figuresToDraw,
   freeTexelScale,
   nearestCabinets,
@@ -78,7 +79,8 @@ import { setPhotoFits } from './photoFit';
 import { UNZOOMED, ZOOM_DOUBLE_TAP, glideZoom, isZoomed, panZoom, pinchZoom, settleZoom, toPicture, wheelZoom, zoomAt, zoomTransform, type Point, type Zoom } from './caseZoom';
 import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, offFront, poseOf, withPose, type Pose } from './casePose';
 import { cameraData, coneOf, useFreeCamera, type FreeScene } from './useFreeCamera';
-import { castAndScales, sceneFit, type BudgetFigure, type BudgetScene } from './caseBudget';
+import { usePhotosLoaded } from './usePhotosLoaded';
+import { castsAt, sceneFit, type BudgetFigure, type BudgetScene } from './caseBudget';
 import { offerJog } from '../../stores/jog';
 import { setResettable } from '../../stores/navHint';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
@@ -205,7 +207,8 @@ function CastLayer({ el }: { el: CastElement }) {
   const ds = cut.s1 - cut.s0;
   const dt = cut.t1 - cut.t0;
   const q = quadStyle(along(el.a, el.u, el.v, cut.s0, cut.t0), times(el.u, ds), times(el.v, dt), { u: el.pu * ds, v: el.pv * dt }, draw.s);
-  const shown = el.pieces.filter((p) => p.s0 < cut.s1 && p.s0 + p.ds > cut.s0 && p.t0 < cut.t1 && p.t0 + p.dt > cut.t0);
+  // (a piece's bitmap is made when its url is first read: only of one that shows)
+  const shown = el.pieces.filter((p) => p.s0 < cut.s1 && p.s0 + p.ds > cut.s0 && p.t0 < cut.t1 && p.t0 + p.dt > cut.t0 && p.url !== null);
   if (!q || shown.length === 0) return null;
   const px = (f: number, n: number) => `${fmt(f * n)}px`;
   return (
@@ -1609,8 +1612,15 @@ export function CabinetScene({
   const room = roomBox(wall, ceilingMm);
   const roomW = room.x1 - room.x0;
   const roomD = room.zFront - room.zBack;
-  // NAV-1A (b): what a pose's cost is projected from: the figures as this render draws them, listed once and only when asked
+  // NAV-SHADE cast: the masked photos drawn (CSS backgrounds), asked whether they loaded: one withheld or gone casts nothing
   const castsOn = castOn();
+  const photosIn = usePhotosLoaded(
+    onShow.flatMap(({ draw: fig }) => {
+      const { art } = drawing(fig.placed.item);
+      return castsOn && art.kind === 'masked' && art.url ? [art.url] : [];
+    }),
+  );
+  // NAV-1A (b): what a pose's cost is projected from: the figures as this render draws them, listed once and only when asked
   let listed: BudgetFigure[] | undefined;
   const budget: BudgetScene = {
     span,
@@ -1624,7 +1634,8 @@ export function CabinetScene({
       (listed ??= draws.map(({ cab, draw: fig }) => {
         const { art, aspect, margins } = drawing(fig.placed.item);
         const g = figureGeometry(fig, art, aspect, margins);
-        const cast = castsOn ? castOf(fig, art, g, cab, wall.cabinets[cab], room.zBack) : null;
+        const seen = art.kind !== 'masked' || photosIn.has(art.url!);
+        const cast = castsOn && seen ? castOf(fig, art, g, cab, wall.cabinets[cab], room.zBack) : null;
         return { ...figureLayerBox(fig, g, cab), tapMm: g.tapW, plate: labels ? plateOf(fig) : null, cast };
       })),
     room: [
@@ -1641,7 +1652,9 @@ export function CabinetScene({
   // the mesh shelves coarser first, then the scene), from what the eye asks. NAV-1A (a), Ross 10-28: turned, that is the
   // px per mm in force where the turn left yaw 0 (a cabinet beside the eye, a move or a pitch while turned never
   // sharpens it)
-  const fit = sceneFit(camera, budget, budget.figures(), fc.unturned(base.camera)).cost;
+  const costed = budget.figures();
+  const inDrawnCosts = costed.filter((f) => drawnCabs.includes(f.cab));
+  const fit = sceneFit(camera, budget, costed, fc.unturned(base.camera)).cost;
   // LOD-STEP (Ross 11-24): a held approach's step-up draws the figures at the fitted px per mm and keeps the room's and
   // the mesh's (the last full render's: their faces re-rastered at the rest render, not at every step), the mesh's never
   // sharper than the fit's (APEX F1: a walk in can raise the figures' px per mm while the fit coarsens the mesh)
@@ -1653,22 +1666,18 @@ export function CabinetScene({
   // magnifies it by; so once a zoom settles the figures nearest the middle of the zoomed view are drawn at the zoom
   // times the scene's px per mm, out of the same budget (the rest coarser outward from it). LOD-HOLD: nearest the centre
   // of the frame drawn now, not of the sticky cull's (a held control's rest render draws them as its lift would).
-  // LOD-STEP: at the fitted px per mm, which is the scene's but in a step-up's render (the room's kept).
-  // NAV-SHADE cast (Ross 11-24): each figure drawn as its own shape casts its shadow, on its surface and the plane behind,
-  // out of the same budget; none from a figure drawn too small to show one
-  const { scales, casts } = castAndScales(
+  // LOD-STEP: at the fitted px per mm, which is the scene's but in a step-up's render (the room's kept)
+  const scales = figureScales(
     { camera, panPx: 0 },
     showIdx.map((i, n) => ({ ...inDrawnBoxes[i], plateMm2: plates[n] ? plates[n].u[0] * LABEL_HEIGHT_MM : 0 })),
-    onShow.map(({ draw: fig, cab }) => {
-      if (!castsOn) return null;
-      const { art, aspect, margins } = drawing(fig.placed.item);
-      return castOf(fig, art, figureGeometry(fig, art, aspect, margins), cab, wall.cabinets[cab], room.zBack);
-    }),
-    fit.s,
     fit.s * sharp.k,
     FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height,
     zoomedAt,
   );
+  // NAV-SHADE cast (Ross 11-24): each figure drawn as its own shape casts its shadow, on its surface and the plane behind,
+  // at the fit's px per mm for them (sceneFit); a step-up keeps theirs as the mesh's, never sharper than the fit's
+  const castS = stepping ? Math.min(freeScene.current!.castS ?? fit.castS, fit.castS) : fit.castS;
+  const casts = castS > 0 ? castsAt(showIdx.map((i) => inDrawnCosts[i]), fit.s, castS) : [];
   const overhangs = draws.filter((d) => d.draw.placed.tooDeep);
   const flagged = packed.violators.length + overhangs.length;
   // CASE-FB3b: what the list says of each, with what was measured and from what (describeViolator)
@@ -1710,6 +1719,7 @@ export function CabinetScene({
     s,
     figureS: need,
     meshS,
+    castS,
     wall,
     fronts,
     drawn: drawnCabs,
@@ -1748,6 +1758,7 @@ export function CabinetScene({
       data-room={JSON.stringify({ ceilingMm: num(room.y1), zBack: num(room.zBack) })}
       data-px-per-mm={String(s)}
       data-mesh-px-per-mm={String(meshS)}
+      data-cast-px-per-mm={String(castS)}
       data-turned-px-per-mm={asked === null ? undefined : String(asked)}
       data-cull-x={String(cull.camera.x)}
       data-cull-pan={String(cull.panPx)}

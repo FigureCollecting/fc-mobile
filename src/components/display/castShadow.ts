@@ -8,7 +8,8 @@
  *
  * Cost (the 11-18 prototype drew 2 quads per figure: +4 to +12 ms a frame): one back element and one surface element per
  * SURFACE, each figure's shadow a background layer of them; the surface shadow's shear is baked into its bitmap, so both
- * elements are plain rectangles cut at the surface's and the plane's edges; their px are spent from the figures' budget.
+ * elements are plain rectangles cut at the surface's and the plane's edges; their px have a small budget of their own
+ * (caseBudget's CAST_BUDGET_VIEWPORTS) and yield to everything else the scene draws.
  */
 import type { AlphaMask } from './alphaMargin';
 import type { SurfaceSlot, WallSlot } from './packCabinets';
@@ -22,7 +23,9 @@ export const CAST_ROWS = 32;
 export const CAST_PAD = 5;
 /** The shadow elements' px per mm (a shadow is soft: it needs no more), never finer than the scene's. */
 export const CAST_PX_PER_MM = 0.2;
-/** The LOD rung: a figure whose layer is drawn under this many px tall casts nothing (its shadow would be a smudge). */
+/** The coarsest they are drawn at, where the rest of the scene leaves them little: a 200 mm figure's 6 px tall. Coarser, none. */
+export const CAST_MIN_PX_PER_MM = 0.03;
+/** The LOD rung: a figure under this many px tall at the scene's px per mm casts nothing (its shadow would be a smudge). */
 export const CAST_MIN_PX = 12;
 /** Each element stands this far off its plane, so it never fights the plane over which draws on top. */
 const BACK_LIFT_MM = 2;
@@ -49,14 +52,18 @@ export interface Grid {
 /** How much of [lo, hi) lies in [c, c + 1). */
 const overlap = (lo: number, hi: number, c: number) => Math.max(0, Math.min(hi, c + 1) - Math.max(lo, c));
 
+/** A mask's silhouette's size: `rows` rows, its columns by the mask's aspect (at least one), `pad` clear cells round them. */
+function silhouetteSize(mask: AlphaMask, rows = CAST_ROWS, pad = CAST_PAD) {
+  const cols = Math.max(1, Math.round((rows * mask.width) / mask.height));
+  return { cols, w: cols + 2 * pad, h: rows + 2 * pad };
+}
+
 /**
  * The mask's silhouette on `rows` rows (its columns keep the mask's aspect, at least one), each cell the share of the
  * mask it covers, `pad` clear cells round it.
  */
 export function silhouette(mask: AlphaMask, rows = CAST_ROWS, pad = CAST_PAD): Grid {
-  const cols = Math.max(1, Math.round((rows * mask.width) / mask.height));
-  const w = cols + 2 * pad;
-  const h = rows + 2 * pad;
+  const { cols, w, h } = silhouetteSize(mask, rows, pad);
   const a = new Float32Array(w * h);
   const fx = mask.width / cols;
   const fy = mask.height / rows;
@@ -142,28 +149,37 @@ export function encodeAlpha(g: Grid): string | null {
   }
 }
 
-/** A picture's two shadow bitmaps, and how much wider the surface's (sheared) is than the silhouette. */
+/** A picture's two shadow bitmaps (null where no canvas encodes one), and how much wider the surface's (sheared) is than the silhouette. */
 export interface CastBitmaps {
-  readonly back: string;
-  readonly floor: string;
+  readonly back: string | null;
+  readonly floor: string | null;
   readonly widen: number;
 }
 
-const made = new Map<string, { mask: AlphaMask; bitmaps: CastBitmaps | null }>();
+const made = new Map<string, { mask: AlphaMask; bitmaps: CastBitmaps }>();
 
 /**
- * The shadow bitmaps of the picture whose alpha read made `mask` (alphaMargin's getAlphaMask): made once per picture
- * and read, shared by every figure that draws it. None while it is unread or draws nothing, or where no canvas makes them.
+ * The shadow bitmaps of the picture whose alpha read made `mask` (alphaMargin's getAlphaMask): shared by every figure
+ * that draws it, each made once, when it is first drawn (the case lays out and costs its whole wall every render, most
+ * of it out of view). None while the picture is unread or draws nothing.
  */
 export function castBitmaps(url: string, mask: AlphaMask | null | undefined): CastBitmaps | null {
   if (!mask) return null;
   const kept = made.get(url);
   if (kept && kept.mask === mask) return kept.bitmaps;
-  const shape = silhouette(mask);
-  const back = encodeAlpha(blurred(shape));
-  const floorGrid = blurred(sheared(shape, CAST_LIGHT.lx / CAST_LIGHT.ly));
-  const floor = back === null ? null : encodeAlpha(floorGrid);
-  const bitmaps = back !== null && floor !== null ? { back, floor, widen: floorGrid.w / shape.w } : null;
+  const k = CAST_LIGHT.lx / CAST_LIGHT.ly;
+  const { w, h } = silhouetteSize(mask);
+  let back: string | null | undefined;
+  let floor: string | null | undefined;
+  const bitmaps: CastBitmaps = {
+    get back() {
+      return back === undefined ? (back = encodeAlpha(blurred(silhouette(mask)))) : back;
+    },
+    get floor() {
+      return floor === undefined ? (floor = encodeAlpha(blurred(sheared(silhouette(mask), k)))) : floor;
+    },
+    widen: (w + Math.ceil(k * h)) / w,
+  };
   made.set(url, { mask, bitmaps });
   return bitmaps;
 }
@@ -193,14 +209,20 @@ export function castPlaneOf(ws: WallSlot, slot: SurfaceSlot, wallZ: number): Cas
   return { backZ: -p.outer.depthMm + p.panels.backMm, backX: [ws.leftMm + p.panels.sideMm, ws.rightMm - p.panels.sideMm], cuts: true };
 }
 
-/** Whether a figure whose layer is drawn at `scale` px per mm casts (CAST_MIN_PX). */
-export function castShown(heightMm: number, scale: number): boolean {
-  return heightMm * scale >= CAST_MIN_PX;
+/** Whether a figure casts in a scene drawn at `s` px per mm (CAST_MIN_PX): the scene's, so neighbours in one row all do or none. */
+export function castShown(heightMm: number, s: number): boolean {
+  return heightMm * s >= CAST_MIN_PX;
 }
 
-/** The shadow elements' px per mm in a scene drawn at `s`. */
-export function castDensity(s: number): number {
-  return Math.min(CAST_PX_PER_MM, s);
+/**
+ * The px per mm the shadow elements (laid out at 1) are drawn at in a scene drawn at `s`, within `maxPx`: CAST_PX_PER_MM
+ * and never finer than the scene, else half an octave coarser at a time to the first that fits; 0 (none drawn) where
+ * CAST_MIN_PX_PER_MM does not, or there are none.
+ */
+export function castFit(elements: readonly CastElement[], s: number, maxPx: number): number {
+  if (elements.length === 0) return 0;
+  for (let d = Math.min(CAST_PX_PER_MM, s); d >= CAST_MIN_PX_PER_MM; d /= Math.SQRT2) if (castPx(elements, d) <= maxPx) return d;
+  return 0;
 }
 
 /** A figure that casts: its picture's box (world mm) at its depth, its surface, the plane behind, its bitmaps. */
@@ -220,9 +242,12 @@ export interface CastFigure extends CastPlane {
   readonly bitmap: CastBitmaps;
 }
 
-/** A figure's shadow on an element: its bitmap over [s0, s0 + ds] x [t0, t0 + dt] of the element's face (may run past it). */
+/**
+ * A figure's shadow on an element: its bitmap over [s0, s0 + ds] x [t0, t0 + dt] of the element's face (may run past it).
+ * Reading its url is what makes the bitmap (castBitmaps).
+ */
 export interface CastPiece {
-  readonly url: string;
+  readonly url: string | null;
   readonly s0: number;
   readonly t0: number;
   readonly ds: number;
@@ -244,7 +269,7 @@ export interface CastElement {
 
 /** A shadow's rectangle on its plane: x across, `v` along the face's v (down the plane, or forward on the surface). */
 interface Rect {
-  readonly url: string;
+  readonly bitmap: CastBitmaps;
   readonly x0: number;
   readonly x1: number;
   readonly v0: number;
@@ -260,7 +285,18 @@ function element(kind: 'back' | 'floor', key: string, rects: readonly Rect[], lo
   if (!(x1 > x0) || !(v1 > v0)) return null;
   const W = x1 - x0;
   const V = v1 - v0;
-  return { kind, key, x0, W, v0, V, pieces: rects.map((r) => ({ url: r.url, s0: (r.x0 - x0) / W, t0: (r.v0 - v0) / V, ds: (r.x1 - r.x0) / W, dt: (r.v1 - r.v0) / V })) };
+  const pieces = rects.map(
+    (r): CastPiece => ({
+      get url() {
+        return r.bitmap[kind];
+      },
+      s0: (r.x0 - x0) / W,
+      t0: (r.v0 - v0) / V,
+      ds: (r.x1 - r.x0) / W,
+      dt: (r.v1 - r.v0) / V,
+    }),
+  );
+  return { kind, key, x0, W, v0, V, pieces };
 }
 
 /**
@@ -273,7 +309,11 @@ export function castLayout(figures: readonly CastFigure[], d: number): CastEleme
   const { lx, ly } = CAST_LIGHT;
   const k = lx / ly;
   const groups = new Map<string, CastFigure[]>();
-  for (const f of figures) groups.set(f.key, [...(groups.get(f.key) ?? []), f]);
+  for (const f of figures) {
+    const group = groups.get(f.key);
+    if (group) group.push(f);
+    else groups.set(f.key, [f]);
+  }
   const out: CastElement[] = [];
   for (const [key, fs] of groups) {
     const first = fs[0];
@@ -287,11 +327,11 @@ export function castLayout(figures: readonly CastFigure[], d: number): CastEleme
       const Hp = f.yTop - f.yBottom + 2 * pad;
       const dz = f.z - f.backZ;
       // the back plane's v runs down from its top: v = top - y
-      if (dz > 0) backs.push({ url: f.bitmap.back, x0: X0 + dz * lx, x1: X0 + dz * lx + Wp, v0: -(top - dz * ly), v1: -(top - dz * ly) + Hp });
+      if (dz > 0) backs.push({ bitmap: f.bitmap,x0: X0 + dz * lx, x1: X0 + dz * lx + Wp, v0: -(top - dz * ly), v1: -(top - dz * ly) + Hp });
       const hTop = top - f.floorY;
       const hBot = hTop - Hp;
       const fx0 = X0 + hBot * k;
-      floors.push({ url: f.bitmap.floor, x0: fx0, x1: fx0 + Wp * f.bitmap.widen, v0: f.z - hTop / ly, v1: f.z - hBot / ly });
+      floors.push({ bitmap: f.bitmap,x0: fx0, x1: fx0 + Wp * f.bitmap.widen, v0: f.z - hTop / ly, v1: f.z - hBot / ly });
     }
     const [bx0, bx1] = first.backX ?? [-Infinity, Infinity];
     const yCut = first.cuts ? first.floorY - (first.floorBackZ - first.backZ) * ly : -Infinity;
@@ -329,7 +369,7 @@ export function castLayout(figures: readonly CastFigure[], d: number): CastEleme
   return out;
 }
 
-/** The element px of `elements` (what they spend of the figures' budget). */
-export function castPx(elements: readonly CastElement[]): number {
-  return elements.reduce((s, e) => s + e.pu * e.pv, 0);
+/** The element px of `elements` drawn `k` times finer than they are laid out, each side rounded up to whole px (a layer's size). */
+export function castPx(elements: readonly CastElement[], k = 1): number {
+  return elements.reduce((s, e) => s + Math.ceil(e.pu * k) * Math.ceil(e.pv * k), 0);
 }

@@ -26,7 +26,7 @@ import {
   type FigureBox,
 } from './caseCull';
 import type { WallLayout, WallSlot } from './packCabinets';
-import { castDensity, castLayout, castPx, castShown, type CastFigure } from './castShadow';
+import { castFit, castLayout, castPx, castShown, type CastElement, type CastFigure } from './castShadow';
 
 /** The most the scene's composited layers may cost, in viewports of the screen's pixels (e2e/case-budget). */
 export const SCENE_CEILING_VIEWPORTS = 3;
@@ -53,6 +53,11 @@ export const SHADOW_PX = GRADIENT_GRID.u * GRADIENT_GRID.v;
  * which took the walk in over the ceiling 450 mm short of the doors; a flat pattern, they are drawn coarser first.
  */
 export const MESH_BUDGET_VIEWPORTS = 0.6;
+/**
+ * NAV-SHADE cast: the most the figures' cast shadows may cost together, in viewports. Soft, they are drawn coarser to fit
+ * it, and to fit what the rest of the scene leaves under the ceiling: they never take a px from the figures or the mesh.
+ */
+export const CAST_BUDGET_VIEWPORTS = 0.25;
 
 /** A figure as the scene draws it: its layer box (figureLayerBox, the figures' budget), its tap box's width and its plate. */
 export interface BudgetFigure extends FigureBox {
@@ -97,30 +102,18 @@ export interface SceneCost {
   readonly mesh: number;
   readonly room: number;
   readonly faces: number;
-  /** NAV-SHADE cast: the shadow elements (castLayout), spent from the figures' budget. */
+  /** NAV-SHADE cast: the shadow elements (castsAt), within their own budget and what the rest leaves under the ceiling. */
   readonly casts: number;
+  /** The px per mm they are drawn at (castFit); 0: none. */
+  readonly castS: number;
 }
 
-const casting = (c: CastFigure | null | undefined): c is CastFigure => !!c;
-
 /**
- * NAV-SHADE cast: the px per mm each figure is drawn at (figureScales) out of the figures' budget less what their
- * shadows could cost, and the shadow elements of those whose layer is drawn tall enough to show one (castShown).
+ * NAV-SHADE cast: the shadow elements, at `d` px per mm, of the figures that cast in a scene drawn at `s` px per mm
+ * (those tall enough to show one: castShown).
  */
-export function castAndScales(
-  view: Parameters<typeof figureScales>[0],
-  boxes: readonly FigureBox[],
-  casts: readonly (CastFigure | null | undefined)[],
-  s: number,
-  zoomS: number,
-  budgetPx: number,
-  at?: { x: number; y: number },
-): { scales: number[]; casts: ReturnType<typeof castLayout> } {
-  const d = castDensity(s);
-  const most = castPx(castLayout(casts.filter(casting), d));
-  const scales = figureScales(view, boxes, zoomS, budgetPx - most, at);
-  const shown = casts.filter((c, n): c is CastFigure => casting(c) && castShown(boxes[n].y1 - boxes[n].y0, scales[n]));
-  return { scales, casts: castLayout(shown, d) };
+export function castsAt(figures: readonly Pick<BudgetFigure, 'y0' | 'y1' | 'cast'>[], s: number, d: number): CastElement[] {
+  return castLayout(figures.flatMap((f) => (f.cast && castShown(f.y1 - f.y0, s) ? [f.cast] : [])), d);
 }
 
 const len = (u: Vec3) => Math.hypot(u[0], u[1], u[2]);
@@ -195,8 +188,7 @@ function cullOf(camera: Camera, scene: BudgetScene, figures: readonly BudgetFigu
 /** What `c` costs drawn at `s` px per mm: the mesh shelves at meshScale's, within their budget and what the rest leaves under the ceiling. */
 function costOf(c: Culled, scene: BudgetScene, s: number): Projected {
   const { frame } = c.view.camera;
-  const { scales, casts: shadowed } = castAndScales(c.view, c.boxes, c.boxes.map((f) => f.cast), s, s, FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height);
-  const casts = castPx(shadowed);
+  const scales = figureScales(c.view, c.boxes, s, FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height);
   let figures = 0;
   c.boxes.forEach((f, n) => {
     const k = scales[n];
@@ -206,7 +198,7 @@ function costOf(c: Culled, scene: BudgetScene, s: number): Projected {
   });
   const shadows = SHADOW_PX * c.boxes.length;
   const faces = CABINET_FACES_PX * c.drawn.length;
-  const vpOf = (mesh: number) => (figures + shadows + casts + mesh + c.room + faces) / scene.viewportPx + CONTROLS_VIEWPORTS;
+  const vpOf = (mesh: number) => (figures + shadows + mesh + c.room + faces) / scene.viewportPx + CONTROLS_VIEWPORTS;
   const meshPx = (k: number) => c.meshMm2 * k * k;
   const inBudget = (k: number) => meshPx(k) <= MESH_BUDGET_VIEWPORTS * scene.viewportPx;
   let meshS = s;
@@ -216,7 +208,12 @@ function costOf(c: Culled, scene: BudgetScene, s: number): Projected {
     if (!fitsCeiling(vpOf(meshPx(meshS)))) meshS = meshScale(s, inBudget);
   }
   const mesh = meshPx(meshS);
-  return { vp: vpOf(mesh), cost: { s, meshS, drawn: c.drawn, figuresDrawn: c.boxes.length, figures, shadows, mesh, room: c.room, faces, casts } };
+  // NAV-SHADE cast: last, out of what is left: the rest of the scene is drawn as it would be without them
+  const elements = castsAt(c.boxes, s, 1);
+  const left = Math.min(CAST_BUDGET_VIEWPORTS, SCENE_CEILING_VIEWPORTS - vpOf(mesh)) * scene.viewportPx;
+  const castS = castFit(elements, s, sized(scene) ? left : Infinity);
+  const casts = castS > 0 ? castPx(elements, castS) : 0;
+  return { vp: vpOf(mesh + casts), cost: { s, meshS, drawn: c.drawn, figuresDrawn: c.boxes.length, figures, shadows, mesh, room: c.room, faces, casts, castS } };
 }
 
 /**

@@ -3,13 +3,14 @@ import type { AlphaMask } from '../alphaMargin';
 import {
   CAST_LIGHT,
   CAST_MIN_PX,
+  CAST_MIN_PX_PER_MM,
   CAST_PAD,
   CAST_PX_PER_MM,
   CAST_ROWS,
   __clearCastCache,
   blurred,
   castBitmaps,
-  castDensity,
+  castFit,
   castLayout,
   castOnFor,
   castPlaneOf,
@@ -184,20 +185,32 @@ describe('castBitmaps: one pair of shadow bitmaps per picture, made once from it
     expect(castBitmaps('b.png', mask)).toBe(first);
     expect(put.length).toBe(n);
   });
-  it('none for a picture not read yet, or one that draws nothing, and none (kept) where no canvas encodes it', () => {
+  it('no bitmap is made until one is drawn (a whole wall is laid out and costed every render, most of it out of view)', () => {
+    const put = fakeCanvas();
+    const b = castBitmaps('e.png', maskOf(20, 40, () => true))!;
+    expect(b.widen).toBeGreaterThan(1);
+    const els = castLayout([fig({ bitmap: b })], 0.2);
+    castPx(els);
+    expect(put).toHaveLength(0);
+    expect(els[0].pieces[0].url).toBe(b.back);
+    expect(put).toHaveLength(1);
+    expect(els[1].pieces[0].url).toBe(b.floor);
+    expect(put).toHaveLength(2);
+  });
+  it('none for a picture not read yet, or one that draws nothing, and no URL (kept) where no canvas encodes it', () => {
     fakeCanvas();
     expect(castBitmaps('c.png', undefined)).toBeNull();
     expect(castBitmaps('c.png', null)).toBeNull();
     vi.restoreAllMocks();
     fakeCanvas(false);
     const mask = maskOf(2, 2, () => true);
-    expect(castBitmaps('d.png', mask)).toBeNull();
+    expect(castBitmaps('d.png', mask)).toMatchObject({ back: null, floor: null });
     vi.restoreAllMocks();
     fakeCanvas();
     // the failed make is kept for that read: it is not tried again each frame
-    expect(castBitmaps('d.png', mask)).toBeNull();
+    expect(castBitmaps('d.png', mask)).toMatchObject({ back: null, floor: null });
     // a new read of the picture (a new mask) is made again
-    expect(castBitmaps('d.png', maskOf(2, 2, () => true))).not.toBeNull();
+    expect(castBitmaps('d.png', maskOf(2, 2, () => true))!.back).not.toBeNull();
   });
 });
 
@@ -220,14 +233,10 @@ describe('castPlaneOf: where each surface throws its back shadow', () => {
   });
 });
 
-describe('castShown and castDensity: the LOD rung and the px a shadow is drawn at', () => {
-  it('a figure whose layer is under CAST_MIN_PX tall casts nothing (its shadow would be a smudge of a px or two)', () => {
+describe('castShown: the LOD rung', () => {
+  it('a figure under CAST_MIN_PX tall at the scene\'s px per mm casts nothing (its shadow would be a smudge of a px or two)', () => {
     expect(castShown(100, CAST_MIN_PX / 100)).toBe(true);
     expect(castShown(100, (CAST_MIN_PX - 0.01) / 100)).toBe(false);
-  });
-  it('CAST_PX_PER_MM, never finer than the scene', () => {
-    expect(castDensity(5)).toBe(CAST_PX_PER_MM);
-    expect(castDensity(CAST_PX_PER_MM / 2)).toBe(CAST_PX_PER_MM / 2);
   });
 });
 
@@ -345,9 +354,24 @@ describe('castLayout: one back element and one surface element per surface, each
     expect(castLayout([fig({ floorBackZ: -900, backZ: -950 })], 0.2).map((e) => e.kind)).toEqual(['floor']);
     expect(castLayout([], 0.2)).toEqual([]);
   });
-  it('castPx: the element px of them all (the figure budget spends them)', () => {
+  it('castPx: the element px of them all, each side rounded up to whole px (a layer\'s size); drawn k times finer, those', () => {
     const els = castLayout([fig(), fig({ key: '1:0' })], 0.2);
-    expect(castPx(els)).toBeCloseTo(els.reduce((s, e) => s + e.pu * e.pv, 0), 6);
+    expect(castPx(els)).toBe(els.reduce((s, e) => s + Math.ceil(e.pu) * Math.ceil(e.pv), 0));
+    expect(castPx(castLayout([fig(), fig({ key: '1:0' })], 1), 0.2)).toBe(castPx(els));
     expect(castPx([])).toBe(0);
+  });
+  it('castFit: the density asked where that fits, else half an octave coarser at a time to the first that does, none under CAST_MIN_PX_PER_MM', () => {
+    const els = castLayout([fig()], 1);
+    expect(castFit(els, 5, Infinity)).toBe(CAST_PX_PER_MM);
+    expect(castFit(els, 0.15, Infinity)).toBe(0.15);
+    const full = castPx(els, 0.2);
+    const half = castFit(els, 5, full - 1);
+    expect(half).toBeCloseTo(0.2 / Math.SQRT2, 12);
+    expect(castPx(els, half)).toBeLessThan(full);
+    expect(castFit(els, 5, full / 20)).toBeGreaterThanOrEqual(CAST_MIN_PX_PER_MM);
+    expect(castFit(els, 5, 1)).toBe(0);
+    expect(castFit(els, 5, 0)).toBe(0);
+    expect(castFit(els, 5, -1)).toBe(0);
+    expect(castFit([], 5, 100)).toBe(0);
   });
 });

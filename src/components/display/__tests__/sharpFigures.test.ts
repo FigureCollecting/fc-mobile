@@ -22,6 +22,7 @@ import {
 } from '../caseCull';
 import {
   CAST_BUDGET_VIEWPORTS,
+  CONTROLS_VIEWPORTS,
   SCENE_CEILING_VIEWPORTS,
   fitScale,
   fitsCeiling,
@@ -234,6 +235,9 @@ describe('SHARP-2: the scene around the figures is drawn as it is without it, on
           expect(cost.casts, at).toBeLessThanOrEqual(CAST_BUDGET_VIEWPORTS * scene.budget.viewportPx);
           if (fitsCeiling(old.vp)) expect(vp, at).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
           else expect(vp, at).toBe(old.vp);
+          // the viewports the dolly's budget stop reads: every part as drawn, the figures at their finer px
+          const px = cost.figures + cost.shadows + cost.mesh + cost.room + cost.faces + cost.casts;
+          expect(vp, at).toBeCloseTo(px / scene.budget.viewportPx + CONTROLS_VIEWPORTS, 9);
           if (cost.figures !== old.cost.figures) finer++;
         }
       }

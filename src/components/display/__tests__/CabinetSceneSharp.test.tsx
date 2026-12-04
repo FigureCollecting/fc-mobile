@@ -127,4 +127,61 @@ describe('SHARP-2: close figures drawn sharper than the scene', () => {
       if (first >= 0) expect(Math.min(...ks.slice(first)), ks.join(' ')).toBeGreaterThan(1);
     }
   });
+
+  // Figures of mixed sizes compete for what is left: without the last render's px per mm handed to closeScales, one on
+  // each of these walks is drawn softer, then sharper.
+  it.each([
+    ['the cover screen, a KLINGSBO wall, sideways', { width: 443, height: 418 }, 'ikea-klingsbo', [[50, 200]]],
+    ['the open Fold, a mixed wall, sideways and back', { width: 870, height: 335 }, 'ikea-klingsbo+ikea-detolf+open-steel-rack', [[50, 100], [-50, 100]]],
+  ] as const)('the hold is wired in: %s, no figure in view is drawn softer, then sharper', (_, frame, pattern, drive) => {
+    const part = (i: number) => {
+      const x = Math.sin(i * 12.9898) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    const figures = Array.from({ length: 500 }, (_, i) => ({
+      ...sized(i),
+      dimensions: { heightMm: 90 + Math.round(part(i) * 160), widthMm: 45 + Math.round(part(i + 999) * 65) },
+    })) as Figure[];
+    render(<CabinetScene figures={figures} onSelect={vi.fn()} prefs={{ ...DEFAULT_CASE_PREFS, clearanceMm: 0, pattern }} frameFallback={frame} />);
+    walkIn(90);
+    /** Each figure's px per mm, a stay in view at a time: `last` holds the stays still going on. */
+    const stays: number[][] = [];
+    let last = new Map<string, number[]>();
+    const note = () => {
+      const camera = JSON.parse(host().dataset.camera!) as Camera;
+      const now = new Map<string, number[]>();
+      for (const b of host().querySelectorAll<HTMLElement>('button.cab-figure')) {
+        const w = JSON.parse(b.dataset.world!) as { x0: number; x1: number; y0: number; y1: number; z: number };
+        const q = project({ ...camera, frame }, [(w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2, w.z]);
+        if (q.x < 0 || q.x > frame.width || q.y < 0 || q.y > frame.height) continue;
+        const id = b.getAttribute('aria-label')!;
+        const k = Number(b.style.getPropertyValue('--s'));
+        const stay = last.get(id) ?? [];
+        if (stay.length === 0) stays.push(stay);
+        if (stay.at(-1) !== k) stay.push(k);
+        now.set(id, stay);
+      }
+      last = now;
+    };
+    note();
+    const jog = useJogStore.getState().target!;
+    act(() => void jog.start());
+    const run = (frames: number) => {
+      for (let i = 0; i < frames; i++) {
+        tick();
+        note();
+      }
+    };
+    for (const [aim, frames] of drive) {
+      act(() => jog.aim(aim, 0));
+      run(frames);
+    }
+    // the rest render too: one softened on the way would be sharpened again there
+    act(() => jog.stop());
+    run(60);
+    expect(Math.max(...stays.flat())).toBeGreaterThan(1);
+    // (a stay lists only the changes: one that goes down and then up was softened and sharpened again in view)
+    const flickers = stays.filter((ks) => ks.some((k, i) => i > 1 && ks[i - 1] < ks[i - 2] && k > ks[i - 1]));
+    expect(flickers.map((ks) => ks.map((k) => k.toFixed(2)).join(' '))).toEqual([]);
+  });
 });

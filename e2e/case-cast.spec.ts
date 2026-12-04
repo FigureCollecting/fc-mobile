@@ -3,6 +3,7 @@ import { test, expect } from './fixtures';
 import { CASE_VIEWPORTS, FOLD8_DPR } from './caseViewports';
 import { goToFirstFigure } from './goTo';
 import { decodePng } from './paintCheck';
+import { CAST_BUDGET_VIEWPORTS } from '../src/components/display/caseBudget';
 
 /**
  * NAV-SHADE cast (Ross 11-24): each case figure's silhouette shadow, behind it and on the surface it stands on, as the
@@ -206,7 +207,7 @@ for (const size of [COVER, OPEN]) {
       const off = await scales();
       console.log(`case-cast ${size.name}${branch} figures=${on.length} shadow elements=${casts} viewports=${(castPx / (size.width * size.height)).toFixed(3)}`);
       expect(casts, 'shadow elements').toBeGreaterThan(0);
-      expect(castPx / (size.width * size.height), 'the shadows\' own budget').toBeLessThanOrEqual(0.26);
+      expect(castPx / (size.width * size.height), 'the shadows\' own budget').toBeLessThanOrEqual(CAST_BUDGET_VIEWPORTS);
       expect(on).toEqual(off);
     });
   }

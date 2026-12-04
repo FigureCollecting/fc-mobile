@@ -25,6 +25,17 @@ vi.mock('../alphaMargin', async (importOriginal) => {
   };
 });
 
+/** What the last render asked the shadows of (castsAt), and their elements, uncut. */
+const laid = vi.hoisted(() => ({ figures: [] as readonly import('../caseBudget').BudgetFigure[], elements: [] as readonly import('../castShadow').CastElement[] }));
+vi.mock('../caseBudget', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../caseBudget')>();
+  return {
+    ...real,
+    castsAt: (figures: readonly import('../caseBudget').BudgetFigure[], s: number, d: number) => Object.assign(laid, { figures, elements: real.castsAt(figures, s, d) }).elements,
+  };
+});
+const num = (n: number) => Math.round(n * 100) / 100;
+
 function fullMask(w: number, h: number): AlphaMask {
   return { width: w, height: h, bits: new Uint8Array(Math.ceil((w * h) / 8)).fill(255), drawn: w * h };
 }
@@ -33,16 +44,17 @@ function fullMask(w: number, h: number): AlphaMask {
 const photos = {
   asked: [] as string[],
   refused: new Set<string>(),
-  waiting: [] as { src: string; onload: (() => void) | null }[],
+  waiting: [] as { src: string; onload: (() => void) | null; onerror: (() => void) | null }[],
   land() {
     act(() => {
-      for (const img of photos.waiting.splice(0)) if (!photos.refused.has(img.src)) img.onload?.();
+      for (const img of photos.waiting.splice(0)) (photos.refused.has(img.src) ? img.onerror : img.onload)?.();
       vi.advanceTimersByTime(PHOTO_LANDING_BATCH_MS);
     });
   },
 };
 class FakeImage {
   onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
   #src = '';
   get src() {
     return this.#src;
@@ -141,25 +153,24 @@ describe('CabinetScene: the cast shadow (NAV-SHADE cast), on by default', () => 
     expect(figuresOf(off)).toEqual(on);
   });
 
-  it('a look projects the shadows\' cost with the rest (the figures\' budget spends them), and publishes it', () => {
+  it('a look\'s limits, and what it projected to find them, are the same with the cast on and off', () => {
     read.margins = { top: 0.1, bottom: 0.05, left: 0.1, right: 0.1 };
     read.mask = fullMask(16, 32);
-    const c = scene();
-    const host = c.querySelector<HTMLElement>('.cabinet-scene')!;
-    const at = { pointerId: 1, clientX: 200, clientY: 200, button: 2, pointerType: 'mouse' };
-    fireEvent.pointerDown(host, at);
-    for (let i = 1; i <= 6; i++) fireEvent.pointerMove(host, { ...at, clientX: 200 + 30 * i });
-    fireEvent.pointerUp(host, { ...at, clientX: 380 });
-    const budget = JSON.parse(host.dataset.yawBudget!) as { start: { px: { casts: number } } };
-    expect(budget.start.px.casts).toBeGreaterThan(0);
-    cleanup();
-    // off: none projected
+    const look = (drawn: boolean) => {
+      const host = scene().querySelector<HTMLElement>('.cabinet-scene')!;
+      expect(castsOf(host).length > 0).toBe(drawn);
+      const at = { pointerId: 1, clientX: 200, clientY: 200, button: 2, pointerType: 'mouse' };
+      fireEvent.pointerDown(host, at);
+      for (let i = 1; i <= 6; i++) fireEvent.pointerMove(host, { ...at, clientX: 200 + 30 * i });
+      fireEvent.pointerUp(host, { ...at, clientX: 380 });
+      const { ms: _ms, ...budget } = JSON.parse(host.dataset.yawBudget!) as { ms: number; asked: unknown[] };
+      cleanup();
+      return budget;
+    };
+    const on = look(true);
+    expect(on.asked.length).toBeGreaterThan(2);
     history.replaceState(null, '', '/?cast=0');
-    const off = scene().querySelector<HTMLElement>('.cabinet-scene')!;
-    fireEvent.pointerDown(off, at);
-    for (let i = 1; i <= 6; i++) fireEvent.pointerMove(off, { ...at, clientX: 200 + 30 * i });
-    fireEvent.pointerUp(off, { ...at, clientX: 380 });
-    expect((JSON.parse(off.dataset.yawBudget!) as { start: { px: { casts: number } } }).start.px.casts).toBe(0);
+    expect(look(false)).toEqual(on);
   });
 
   it('a figure whose photo is withheld, or failed to load, casts nothing; nor one whose mask is withheld (framed)', () => {
@@ -194,6 +205,107 @@ describe('CabinetScene: the cast shadow (NAV-SHADE cast), on by default', () => 
     expect(photos.asked).toContain('https://images.test/w1-b.webp');
     expect(artOf('w1').dataset.art).toBe('masked');
     expect(floorLayers(container)).toBe(1);
+  });
+
+  it('a photo that failed and loads once the link is back: its shadow is cast, and its picture drawn anew (a background that failed stays blank); the other is left as it is', () => {
+    read.margins = { top: 0.1, bottom: 0.05, left: 0.1, right: 0.1 };
+    read.mask = fullMask(16, 32);
+    const figures = [1, 2].map((i) => ({ _id: `w${i}`, name: `Figure ${i}`, dimensions: { heightMm: 250, widthMm: 100 } }) as Figure);
+    const floorLayers = () => castsOf(document).filter((e) => e.classList.contains('cab-cast--floor')).reduce((n, e) => n + layersOf(e), 0);
+    const picture = (id: string) => document.querySelector<HTMLElement>(`button[data-figure-id="${id}"] .cab-figure__art--masked`)!;
+    photos.refused.add('https://images.test/w1.webp');
+    const props = { figures, onSelect: vi.fn(), prefs: DEFAULT_CASE_PREFS, imageFor: photoOf };
+    const { rerender } = render(<CabinetScene {...props} imagesComplete={false} />);
+    photos.land();
+    expect(floorLayers()).toBe(1);
+    const [first, other] = [picture('w1'), picture('w2')];
+    const drawn = first.outerHTML;
+    // the image sync ends, and the photo is still refused: asked for again, and nothing changes
+    rerender(<CabinetScene {...props} imagesComplete />);
+    expect(photos.asked.filter((u) => u === 'https://images.test/w1.webp')).toHaveLength(2);
+    photos.land();
+    expect(floorLayers()).toBe(1);
+    expect(picture('w1')).toBe(first);
+    photos.refused.clear();
+    act(() => void window.dispatchEvent(new Event('online')));
+    expect(picture('w1')).toBe(first);
+    photos.land();
+    expect(floorLayers()).toBe(2);
+    expect(picture('w1')).not.toBe(first);
+    expect(picture('w1').outerHTML).toBe(drawn);
+    expect(picture('w2')).toBe(other);
+    expect(photos.asked.filter((u) => u === 'https://images.test/w1.webp')).toHaveLength(3);
+    expect(photos.asked.filter((u) => u === 'https://images.test/w2.webp')).toHaveLength(1);
+  });
+
+  /** A wall of 120 figures on the cover, walked in close, turned and at rest: the frame cuts its shelves and their shadows. */
+  function walkedIn() {
+    read.margins = { top: 0.1, bottom: 0.05, left: 0.1, right: 0.1 };
+    read.mask = fullMask(16, 32);
+    const figures = Array.from({ length: 120 }, (_, i) => ({ _id: `s${i}`, name: `Figure ${i}`, dimensions: { heightMm: 200, widthMm: 100 } }) as Figure);
+    const c = scene({ figures, imageFor: photoOf, frameFallback: { width: 443, height: 418 } });
+    photos.land();
+    const frames = (n: number) => {
+      for (let i = 0; i < n; i++) act(() => void vi.advanceTimersByTime(16));
+    };
+    const jog = useJogStore.getState().target!;
+    act(() => void jog.depth!.start(1));
+    frames(90);
+    act(() => jog.depth!.stop());
+    frames(40);
+    // turned right and down: the shadows fall right of their figures and below, so only then does the frame cut one on its
+    // left, or its top, while its figure is still drawn
+    act(() => {
+      jog.look!.start();
+      jog.look!.aim(60, 30);
+    });
+    frames(60);
+    act(() => jog.look!.stop());
+    frames(60);
+    return c;
+  }
+
+  it('close in, only the figures drawn cast: none of their cabinets\' figures out of the frame', () => {
+    const c = walkedIn();
+    const host = c.querySelector<HTMLElement>('.cabinet-scene')!;
+    const order = JSON.parse(host.dataset.order!) as string[][];
+    const held = Array.from(c.querySelectorAll<HTMLElement>('.cab')).reduce((n, e) => n + order[Number(e.dataset.index)].length, 0);
+    const drawn = Array.from(c.querySelectorAll<HTMLElement>('button.cab-figure')).map((b) => JSON.parse(b.dataset.world!) as { x0: number; y1: number; z: number });
+    expect(drawn.length).toBeGreaterThan(3);
+    expect(drawn.length, 'the drawn cabinets hold figures the frame does not show').toBeLessThan(held);
+    expect(laid.figures).toHaveLength(drawn.length);
+    expect(laid.figures.every((f) => f.cast)).toBe(true);
+    expect(laid.figures.map((f) => f.z)).toEqual(drawn.map((w) => w.z));
+    expect(laid.figures.map((f) => num(f.y1))).toEqual(drawn.map((w) => num(w.y1)));
+  });
+
+  it('a surface\'s shadows cut at the frame\'s edge stay where they land: every figure\'s at its own world place', () => {
+    const c = walkedIn();
+    const s = Number(c.querySelector<HTMLElement>('.cabinet-scene')!.dataset.pxPerMm);
+    // where each shadow's corner lands, from its surface's whole element, by its bitmap (each figure's own)
+    const lands = new Map(laid.elements.flatMap((el) => el.pieces.map((p) => [p.url!, { el, at: [0, 1, 2].map((k) => el.a[k] + p.s0 * el.u[k] + p.t0 * el.v[k]) }] as const)));
+    let cutLeft = 0;
+    let cutTop = 0;
+    let shadows = 0;
+    for (const e of castsOf(c)) {
+      const m = e.style.transform.match(/matrix3d\(([^)]*)\)/)![1].split(',').map(Number);
+      const urls = Array.from(e.style.backgroundImage.matchAll(/url\("?([^")]+)"?\)/g), (x) => x[1]);
+      const places = e.style.backgroundPosition.split(',').map((x) => x.trim().split(' ').map(parseFloat));
+      expect(places).toHaveLength(urls.length);
+      urls.forEach((url, i) => {
+        const [px, py] = places[i];
+        // the element's own px to world mm: its matrix, CSS y down, at the scene's px per mm
+        const world = [0, 1, 2].map((k) => ((k === 1 ? -1 : 1) * (m[12 + k] + px * m[k] + py * m[4 + k])) / s);
+        const { el, at } = lands.get(url)!;
+        world.forEach((w, k) => expect(Math.abs(w - at[k]), `${el.kind} ${'xyz'[k]}`).toBeLessThan(0.1));
+        shadows++;
+        if (m[12] / s > el.a[0] + 1) cutLeft++;
+        if (el.kind === 'back' && -m[13] / s < el.a[1] - 1) cutTop++;
+      });
+    }
+    expect(shadows).toBeGreaterThan(3);
+    expect(cutLeft, 'shadows on a surface the frame cuts on its left').toBeGreaterThan(0);
+    expect(cutTop, 'shadows on a back the frame cuts at its top').toBeGreaterThan(0);
   });
 
   it('a photo landing after the case is left tells nobody', () => {

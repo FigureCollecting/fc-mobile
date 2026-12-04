@@ -348,7 +348,7 @@ export function lookCone(scene: FreeScene, start: Pose, unturned: Pose | null, p
   const deg = (r: number) => num(r * DEG_PER_RAD);
   const shown = (yaw: number) => {
     const { vp, cost } = seen.get(yaw)!;
-    const px = { figures: num(cost.figures), shadows: num(cost.shadows), mesh: num(cost.mesh), room: num(cost.room), faces: num(cost.faces), casts: num(cost.casts) };
+    const px = { figures: num(cost.figures), shadows: num(cost.shadows), mesh: num(cost.mesh), room: num(cost.room), faces: num(cost.faces) };
     return { vp: num(vp), drawn: cost.drawn.length, figures: cost.figuresDrawn, px };
   };
   const side = (sign: 1 | -1, fit: YawSide | undefined) => {

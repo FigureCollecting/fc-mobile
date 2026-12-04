@@ -17,7 +17,7 @@ import {
   TEXEL_SCALE_MIN,
   cullRect,
   figureCap,
-  figureScales,
+  closeScales,
   figureTexelScale,
   figuresToDraw,
   freeTexelScale,
@@ -94,8 +94,10 @@ export interface BudgetScene {
 export interface SceneCost {
   /** The px per mm the scene is drawn at there (sceneCost's fit). */
   readonly s: number;
-  /** SHARP-2: the px per mm the figures are drawn at before their budget (figureTexelScale), at or over `s`. */
+  /** SHARP-2: the finest px per mm a figure may be drawn at there (what the eye asks, figureTexelScale), at or over `s`. */
   readonly figureS: number;
+  /** SHARP-2: the most px the figures may cost drawn finer than `s`: what the scene, its mesh and its shadows' budget leave under the ceiling. */
+  readonly figuresMost: number;
   /** The px per mm its open mesh shelves are drawn at: `s`, or whole octaves under it (meshScale). */
   readonly meshS: number;
   readonly drawn: readonly number[];
@@ -139,9 +141,9 @@ export function meshFaces(slot: WallSlot): [Vec3, Vec3, Vec3][] {
 
 /**
  * The element px of what the scene would draw with the camera at this pose, unzoomed and unswiped: the cull's cabinets
- * (frameCap's nearest), their figures (figuresToDraw, figureScales at the figures' px per mm: sceneFit's, from what the
- * eye asks, held from `unturned`, where the turn left yaw 0: figureTexelScale), every figure's shadow, its plate where it
- * draws, each side of a figure's or plate's layer rounded up to whole px; the mesh shelves' trimmed area at their own px
+ * (frameCap's nearest), their figures (figuresToDraw, closeScales at the scene's px per mm and finer close up: sceneFit's,
+ * from what the eye asks, held from `unturned`, where the turn left yaw 0: freeTexelScale, figureTexelScale), every
+ * figure's shadow, its plate where it draws, each side of a figure's or plate's layer rounded up to whole px; the mesh shelves' trimmed area at their own px
  * per mm (meshScale); the room's faces in view; CABINET_FACES_PX a cabinet.
  */
 export function sceneCost(camera: Camera, scene: BudgetScene, figures: readonly BudgetFigure[], unturned?: Camera): SceneCost {
@@ -188,17 +190,21 @@ function cullOf(camera: Camera, scene: BudgetScene, figures: readonly BudgetFigu
   return { view, drawn, boxes, plates, meshMm2, room };
 }
 
-/** What `c` costs drawn at `s` px per mm, its figures at `figureS`: the mesh shelves at meshScale's, within their budget and what the rest leaves under the ceiling. */
+/**
+ * What `c` costs drawn at `s` px per mm: the mesh shelves at meshScale's, within their budget and what the rest leaves
+ * under the ceiling; the cast shadows; then (SHARP-2) the figures finer, up to `figureS`, out of what is left.
+ */
 function costOf(c: Culled, scene: BudgetScene, s: number, figureS: number): Projected {
   const { frame } = c.view.camera;
-  const scales = figureScales(c.view, c.boxes, figureS, FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height);
-  let figures = 0;
-  c.boxes.forEach((f, n) => {
-    const k = scales[n];
-    figures += Math.ceil(f.tapMm * k) * Math.ceil((f.y1 - f.y0) * k);
-    const p = c.plates[n];
-    if (p) figures += Math.ceil(len(p.u) * k) * Math.ceil(len(p.v) * k);
-  });
+  const figuresAt = (max: number, most: number) => {
+    const scales = closeScales(c.view, c.boxes, s, max, FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height, most);
+    return c.boxes.reduce((sum, f, n) => {
+      const k = scales[n];
+      const p = c.plates[n];
+      return sum + Math.ceil(f.tapMm * k) * Math.ceil((f.y1 - f.y0) * k) + (p ? Math.ceil(len(p.u) * k) * Math.ceil(len(p.v) * k) : 0);
+    }, 0);
+  };
+  const figures = figuresAt(s, 0);
   const shadows = SHADOW_PX * c.boxes.length;
   const faces = CABINET_FACES_PX * c.drawn.length;
   const vpOf = (mesh: number) => (figures + shadows + mesh + c.room + faces) / scene.viewportPx + CONTROLS_VIEWPORTS;
@@ -216,7 +222,11 @@ function costOf(c: Culled, scene: BudgetScene, s: number, figureS: number): Proj
   const left = Math.min(CAST_BUDGET_VIEWPORTS, SCENE_CEILING_VIEWPORTS - vpOf(mesh)) * scene.viewportPx;
   const castS = castFit(elements, s, sized(scene) ? left : Infinity);
   const casts = castS > 0 ? castPx(elements, castS) : 0;
-  return { vp: vpOf(mesh + casts), cost: { s, figureS, meshS, drawn: c.drawn, figuresDrawn: c.boxes.length, figures, shadows, mesh, room: c.room, faces, casts, castS } };
+  // SHARP-2: the figures finer out of what is left then, the shadows' whole budget kept for them: so only the figures change
+  const figuresMost = sized(scene) ? figures + (SCENE_CEILING_VIEWPORTS - CAST_BUDGET_VIEWPORTS - vpOf(mesh)) * scene.viewportPx : Infinity;
+  const sharpened = figureS > s ? figuresAt(figureS, figuresMost) : figures;
+  const vp = vpOf(mesh + casts + sharpened - figures);
+  return { vp, cost: { s, figureS, figuresMost, meshS, drawn: c.drawn, figuresDrawn: c.boxes.length, figures: sharpened, shadows, mesh, room: c.room, faces, casts, castS } };
 }
 
 /**
@@ -253,7 +263,8 @@ export function sceneCostAt(camera: Camera, scene: BudgetScene, figures: readonl
  * NAV-DOLLY (Ross 11-22): the scene at this pose as it is drawn, and what that costs. The scene coarsens to fit the
  * ceiling, so the camera is never stopped for it: first its mesh shelves (meshScale: their own budget, and what the rest
  * of the scene leaves under the ceiling), the figures as sharp as the eye asks; still over, the whole scene a quarter
- * octave at a time (fitScale) from the px per mm the eye asks (freeTexelScale, held from `unturned`). A pose nothing
+ * octave at a time (fitScale) from the px per mm the eye asks (freeTexelScale, held from `unturned`). SHARP-2: what is left
+ * then draws the figures nearest the centre finer close up (closeScales). A pose nothing
  * fits is drawn as the eye asks (its mesh at its own budget) and its cost told as it is: dollyStep holds the eye. The render draws
  * at this `s` and `meshS` (CabinetScene), so the cost projected for a pose is the cost of the scene drawn there.
  */
@@ -262,7 +273,7 @@ export function sceneFit(camera: Camera, scene: BudgetScene, figures: readonly B
   const asked = freeTexelScale(camera, scene.span, unturned);
   const figuresAsked = figureTexelScale(camera, scene.span, unturned);
   let last: { s: number; at: Projected } | null = null;
-  // SHARP-2: the figures at what the eye asks of them; a scene coarsened to fit the ceiling draws them at its own
+  // SHARP-2: a scene coarsened to fit the ceiling has nothing to spare: its figures at its own px per mm
   const at = (s: number): Projected => {
     if (last?.s !== s) last = { s, at: costOf(c, scene, s, s === asked ? figuresAsked : s) };
     return last.at;

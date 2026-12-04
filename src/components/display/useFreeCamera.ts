@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef } from 'preact/hooks';
 import { cssSceneTransform, type Camera, type Vec3 } from './caseCamera';
 import { DEPTH_STOP_MM, aheadMm, depthSpeed, dollyStep } from './caseDepth';
 import { capSpanMm, frameSpanMm, yawCapRad, type Box, type RoomSpan } from './caseFraming';
-import { DRAWN_CABINETS_LIMIT, freeTexelScale, stickyWhole, type CullView } from './caseCull';
+import { DRAWN_CABINETS_LIMIT, figureTexelScale, stickyWhole, type CullView } from './caseCull';
 import { keepsWall, pitchCap, pitchKept, turnKept, wallKept, wallShown } from './caseWallView';
 import {
   DRAG_WALK_GAIN_X,
@@ -459,10 +459,10 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     onRender();
     return true;
   };
-  /** The px per mm the scene needs at `pose`, as CabinetScene works it out (freeTexelScale, the tilt composed). */
+  /** The px per mm the figures need at `pose`, as CabinetScene works it out (figureTexelScale, the tilt composed). */
   const needOf = (pose: Pose) => {
     const s = scene.current;
-    return freeTexelScale(tilted(cameraOf(pose)), s.budget.span, unturned.current === null ? undefined : withPose(s.base, unturned.current));
+    return figureTexelScale(tilted(cameraOf(pose)), s.budget.span, unturned.current === null ? undefined : withPose(s.base, unturned.current));
   };
 
   /**

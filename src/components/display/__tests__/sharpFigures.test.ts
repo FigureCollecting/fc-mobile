@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
 import { IKEA_KLINGSBO } from '../cabinetPresets';
-import type { Camera, Vec3 } from '../caseCamera';
+import { project, type Camera, type Vec3 } from '../caseCamera';
 import { frameCap, frameCase, frontsOf, roomBox } from '../caseFraming';
 import {
   FIGURE_BUDGET_VIEWPORTS,
   FIGURE_TEXEL_MAX,
+  RECULL_SHARE,
+  closeScales,
   cullRect,
   figureCap,
   figureScales,
@@ -17,8 +19,22 @@ import {
   texelScale,
   trimFace,
 } from '../caseCull';
-import { meshFaces, sceneCost, type BudgetFigure, type BudgetScene } from '../caseBudget';
+import {
+  CAST_BUDGET_VIEWPORTS,
+  SCENE_CEILING_VIEWPORTS,
+  fitScale,
+  fitsCeiling,
+  meshFaces,
+  projector,
+  sceneCost,
+  sceneCostAt,
+  type BudgetFigure,
+  type BudgetScene,
+} from '../caseBudget';
+import { EYE_MARGIN_MM, poseOf, withPose } from '../casePose';
 import { wallLayout } from '../packCabinets';
+import type { FreeScene } from '../useFreeCamera';
+import { KLINGSBO_WALL, LONG_WALL, ROSS_WALL, freeSceneOf, type SceneOpts } from './freeDrivesScene';
 
 // SHARP-2 (Ross 11-24, "raise limit"): a figure close to the eye is drawn at up to FIGURE_TEXEL_MAX px per mm, what the
 // screen shows of it, where the faces and the mesh shelves stay at 1; the figures' budget still binds, and the GPU
@@ -115,7 +131,7 @@ describe('sceneCost: the figures counted at the px per mm they are drawn at', ()
     };
   }
 
-  it('close: the figures at figureScales from the figures\' px per mm (2), the mesh shelves at the scene\'s (1)', () => {
+  it('close: the figures at closeScales up to the figures\' px per mm (2), the mesh shelves at the scene\'s (1)', () => {
     const figures = figuresOf(2);
     const scene = sceneOf(figures);
     const camera = at(FRAMING.camera.focalPx / 3, { y: 1000 });
@@ -130,7 +146,7 @@ describe('sceneCost: the figures counted at the px per mm they are drawn at', ()
     const { shown } = figuresToDraw(view, rect, inDrawn, set, scene.boards, figureCap(scene.counts, scene.kinds, drawn));
     expect(shown.length).toBeGreaterThan(0);
     const boxes = shown.map((i) => ({ ...inDrawn[i], plateMm2: 0 }));
-    const scales = figureScales(view, boxes, 2, FIGURE_BUDGET_VIEWPORTS * OPEN.width * OPEN.height);
+    const scales = closeScales(view, boxes, 1, 2, FIGURE_BUDGET_VIEWPORTS * OPEN.width * OPEN.height, cost.figuresMost);
     expect(Math.max(...scales)).toBe(2);
     const px = boxes.reduce((sum, f, n) => sum + Math.ceil(f.tapMm * scales[n]) * Math.ceil((f.y1 - f.y0) * scales[n]), 0);
     expect(cost.figures).toBe(px);
@@ -159,4 +175,199 @@ describe('sceneCost: the figures counted at the px per mm they are drawn at', ()
     expect(cost.figures).toBeLessThanOrEqual(budget * 1.1);
     expect(cost.figures).toBeGreaterThan(budget * 0.5);
   });
+});
+
+// SHARP-2 with NAV-DOLLY and NAV-SHADE: only the figures are drawn finer, out of what the scene leaves under its ceiling.
+describe('SHARP-2: the scene around the figures is drawn as it is without it, on the largest walls', () => {
+  const PANELS = {
+    cover: { frame: { width: 443, height: 418 }, viewportPx: 443 * 558 },
+    'cover sideways': { frame: { width: 616, height: 217 }, viewportPx: 616 * 357 },
+    open: { frame: { width: 870, height: 335 }, viewportPx: 870 * 475 },
+    PC: { frame: { width: 1280, height: 660 }, viewportPx: 1280 * 800 },
+    'a split screen': { frame: { width: 443, height: 300 }, viewportPx: 443 * 300 },
+  };
+  const WALLS = {
+    '7 KLINGSBOs, 622 figures': { wall: KLINGSBO_WALL, figures: 622, real: true },
+    '40 KLINGSBOs, 3400 figures': { wall: LONG_WALL, figures: 3400, real: true },
+    '7 KLINGSBOs, their front rows': { wall: KLINGSBO_WALL, figures: 622, real: true, rows: 1 },
+    'mixed, 1200 small figures': { wall: ROSS_WALL, figures: 1200, real: false },
+  };
+  const cases = Object.entries(WALLS).flatMap(([wall, w]) => Object.entries(PANELS).map(([panel, p]) => [wall, panel, { ...w, ...p, cast: true }] as const));
+
+  /** `rows`: only the figures of each shelf's front rows. */
+  function sceneWith({ rows = 3, ...opts }: SceneOpts & { rows?: number }): FreeScene {
+    const scene = freeSceneOf({ ...opts, focus: 2 });
+    const figures = scene.budget.figures().filter((f) => rows === 3 || f.z >= -60 - (rows - 1) * 110);
+    return { ...scene, budget: { ...scene.budget, figures: () => figures } };
+  }
+  /** The scene at this pose with its figures at its own px per mm, as it is fitted without SHARP-2. */
+  function without(camera: Camera, scene: FreeScene, figures: readonly BudgetFigure[], unturned?: Camera) {
+    const at = (s: number) => sceneCostAt(camera, scene.budget, figures, s);
+    return at(fitScale(freeTexelScale(camera, scene.budget.span, unturned), (s) => fitsCeiling(at(s).vp)));
+  }
+
+  it.each(cases)('%s on %s: the faces, the mesh, the room and the shadows keep their px; the figures stay within their budget; all of it under the ceiling', (_wall, _panel, opts) => {
+    const scene = sceneWith(opts);
+    const figures = scene.budget.figures();
+    const costAt = projector(scene.budget);
+    const p0 = poseOf(scene.base);
+    const margin = Math.max(...scene.boxes.map((b) => b.z1)) + EYE_MARGIN_MM;
+    let finer = 0;
+    for (const yaw of [0, 25 * DEG]) {
+      for (const dy of [0, -300]) {
+        for (let k = 0; k <= 40; k++) {
+          const unturned = withPose(scene.base, { ...p0, y: p0.y + dy, z: p0.z + (k / 40) * (margin - p0.z) });
+          const camera = { ...unturned, yaw };
+          const { vp, cost } = costAt(camera, unturned);
+          const old = without(camera, scene, figures, unturned);
+          const at = `z ${camera.z} dy ${dy} yaw ${yaw}`;
+          expect(cost.s, at).toBe(old.cost.s);
+          expect(cost.meshS, at).toBe(old.cost.meshS);
+          expect(cost.mesh, at).toBe(old.cost.mesh);
+          expect([cost.room, cost.shadows, cost.faces], at).toEqual([old.cost.room, old.cost.shadows, old.cost.faces]);
+          expect(cost.figureS, at).toBeGreaterThanOrEqual(cost.s);
+          expect(cost.figureS, at).toBeLessThanOrEqual(figureTexelScale(camera, scene.budget.span, unturned));
+          if (cost.figures > old.cost.figures) expect(cost.figures, at).toBeLessThanOrEqual(FIGURE_BUDGET_VIEWPORTS * opts.frame.width * opts.frame.height);
+          expect([cost.casts, cost.castS], at).toEqual([old.cost.casts, old.cost.castS]);
+          expect(cost.casts, at).toBeLessThanOrEqual(CAST_BUDGET_VIEWPORTS * scene.budget.viewportPx);
+          if (fitsCeiling(old.vp)) expect(vp, at).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+          else expect(vp, at).toBe(old.vp);
+          if (cost.figures !== old.cost.figures) finer++;
+        }
+      }
+    }
+    // (three rows deep a phone's figures may already spend all their budget: the rest of it shows where there is some left)
+    if ('rows' in opts || _panel === 'PC') expect(finer).toBeGreaterThan(0);
+  }, 60_000);
+});
+
+describe('closeScales: the nearest the centre finer out of what is left, no figure ever coarser than without it', () => {
+  const BUDGET = FIGURE_BUDGET_VIEWPORTS * OPEN.width * OPEN.height;
+  const arb = fc.record({
+    figures: fc.array(
+      fc.record({ x: fc.integer({ min: -900, max: 900 }), y: fc.integer({ min: 0, max: 1800 }), w: fc.integer({ min: 10, max: 400 }), h: fc.integer({ min: 20, max: 600 }), plate: fc.boolean() }),
+      { minLength: 1, maxLength: 60 },
+    ),
+    shown: fc.double({ min: 0.3, max: 5, noNaN: true }),
+    q: fc.integer({ min: 0, max: 6 }),
+    most: fc.oneof(fc.constant(Infinity), fc.double({ min: -1e5, max: 1e6, noNaN: true })),
+    aside: fc.boolean(),
+  });
+
+  it('property: in the frame at least figureScales\' at the scene\'s, outside it at most an octave under; at most `max`, finer ones on its quarter octaves; the px of those raised within the budget and `mostPx`, whole px counted', () => {
+    let raised = 0;
+    let partly = 0;
+    let gave = false;
+    fc.assert(
+      fc.property(arb, ({ figures, shown, q, most, aside }) => {
+        const camera = at(FRAMING.camera.focalPx / shown, { y: 1000 });
+        const view = { camera, panPx: 0 };
+        const boxes = figures.map((f) => ({ cab: 0, x0: camera.x + f.x, x1: camera.x + f.x + f.w, y0: f.y, y1: f.y + f.h, z: -150, plateMm2: f.plate ? f.w * Math.min(f.h, 17.2) : 0 }));
+        const s = 2 ** (-q / 4);
+        const centre = aside ? { x: 100, y: 50 } : undefined;
+        const base = figureScales(view, boxes, s, BUDGET, centre);
+        const scales = closeScales(view, boxes, s, 2, BUDGET, most, centre);
+        const near = cullRect(camera.frame, RECULL_SHARE);
+        scales.forEach((k, i) => {
+          const f = boxes[i];
+          const shows = trimFace(view, [f.x0, f.y0, f.z], [f.x1 - f.x0, 0, 0], [0, f.y1 - f.y0, 0], near) !== null;
+          expect(k).toBeGreaterThanOrEqual(shows ? base[i] : base[i] / 2);
+          expect(k).toBeLessThanOrEqual(2);
+          if (k <= base[i]) {
+            gave ||= k < base[i];
+            return;
+          }
+          expect(k).toBeGreaterThan(s);
+          expect(4 * Math.log2(2 / k)).toBeCloseTo(Math.round(4 * Math.log2(2 / k)), 9);
+        });
+        if (scales.every((k, i) => k <= base[i])) return;
+        raised++;
+        if (new Set(scales).size > 2) partly++;
+        const px = boxes.reduce(
+          (sum, f, i) => sum + Math.ceil((f.x1 - f.x0) * scales[i]) * Math.ceil((f.y1 - f.y0) * scales[i]) + (f.plateMm2 ? Math.ceil((f.x1 - f.x0) * scales[i]) * Math.ceil(Math.min(f.y1 - f.y0, 17.2) * scales[i]) : 0),
+          0,
+        );
+        expect(px).toBeLessThanOrEqual(Math.min(BUDGET, most) + 1e-6);
+      }),
+      { numRuns: 500, seed: 1124 },
+    );
+    expect(raised).toBeGreaterThan(50);
+    expect(partly).toBeGreaterThan(20);
+    expect(gave).toBe(true);
+  });
+
+  it('a `max` no finer than the scene\'s, or nothing left: figureScales\' own', () => {
+    const view = { camera: at(400, { y: 1000 }), panPx: 0 };
+    const boxes = [{ cab: 0, x0: view.camera.x - 50, x1: view.camera.x + 50, y0: 900, y1: 1100, z: -150 }];
+    expect(closeScales(view, boxes, 1, 1, BUDGET, Infinity)).toEqual([1]);
+    expect(closeScales(view, boxes, 1, 0.5, BUDGET, Infinity)).toEqual([1]);
+    expect(closeScales(view, boxes, 1, 2, BUDGET, 0)).toEqual([1]);
+    expect(closeScales(view, boxes, 1, 2, BUDGET, Infinity)).toEqual([2]);
+    expect(closeScales(view, [], 1, 2, BUDGET, Infinity)).toEqual([]);
+  });
+
+  it('the figures the frame may show are told from the pose last culled at, not from this one', () => {
+    const camera = at(FRAMING.camera.focalPx / 2, { y: 1000 });
+    const view = { camera, panPx: 0 };
+    const moved = { camera: { ...camera, x: camera.x - 600 }, panPx: 0 };
+    const boxes = Array.from({ length: 40 }, (_, i) => ({ cab: 0, x0: camera.x - 1000 + i * 50, x1: camera.x - 950 + i * 50, y0: 900, y1: 1100, z: -150 }));
+    const here = closeScales(view, boxes, 1, 2, BUDGET, Infinity);
+    const there = closeScales(view, boxes, 1, 2, BUDGET, Infinity, undefined, moved);
+    // the left end shows from where the scene was culled: it keeps its own there
+    expect(here[0]).toBe(0.5);
+    expect(there[0]).toBe(1);
+    expect(there.at(-1)).toBe(0.5);
+  });
+
+  // what flickers is a figure drawn softer, then sharper again, while the view moves one way: a render there comes once the
+  // picture has moved RECULL_SHARE of the frame
+  it.each([
+    ['PC, three rows deep', { width: 1280, height: 660 }, 1280 * 800, 3],
+    ['PC, the front row', { width: 1280, height: 660 }, 1280 * 800, 1],
+    ['open Fold, three rows deep', { width: 870, height: 335 }, 870 * 475, 3],
+    ['open Fold, the front row', { width: 870, height: 335 }, 870 * 475, 1],
+  ] as const)('%s: walked sideways close up, no figure in view is ever coarser than without it, and none sharpens, softens and sharpens again', (_, frame, viewportPx, rows) => {
+    const scene = freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, cast: true, frame, viewportPx, focus: 2 });
+    const figures = scene.budget.figures().filter((f) => f.z >= -60 - (rows - 1) * 110);
+    const costAt = projector({ ...scene.budget, figures: () => figures });
+    const p0 = poseOf(scene.base);
+    const budget = FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height;
+    let finer = 0;
+    let dips = 0;
+    for (const z of [350, 500, 700, 1000]) {
+      const step = (RECULL_SHARE * frame.width * (z - SPAN.z1)) / scene.base.focalPx;
+      const asked = new Set<number>();
+      const seen = new Map<BudgetFigure, number[]>();
+      let last = new Map<BudgetFigure, number>();
+      for (let x = p0.x - 1000; x < p0.x + 1000; x += step) {
+        const camera = withPose(scene.base, { ...p0, x, z });
+        const view = { camera, panPx: 0 };
+        const { cost } = costAt(camera);
+        asked.add(cost.figureS);
+        const drawn = new Set(cost.drawn);
+        const inDrawn = figures.filter((f) => drawn.has(f.cab));
+        const { shown } = figuresToDraw(view, cullRect(frame), inDrawn, drawn, scene.budget.boards, inDrawn.length);
+        const boxes = shown.map((i) => inDrawn[i]);
+        const without = figureScales(view, boxes, cost.s, budget);
+        const scales = closeScales(view, boxes, cost.s, cost.figureS, budget, cost.figuresMost, undefined, view, boxes.map((f) => last.get(f)));
+        last = new Map(boxes.map((f, i) => [f, scales[i]]));
+        boxes.forEach((f, i) => {
+          const q = project(camera, [(f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2, f.z]);
+          if (q.x < 0 || q.x > frame.width || q.y < 0 || q.y > frame.height) return;
+          expect(scales[i]).toBeGreaterThanOrEqual(without[i]);
+          if (scales[i] > without[i]) finer++;
+          seen.set(f, [...(seen.get(f) ?? []), scales[i]]);
+        });
+      }
+      // the finest they may be asks the depth alone: a sideways walk never moves it
+      expect(asked.size).toBe(1);
+      for (const ks of seen.values()) {
+        const turns = ks.slice(1).map((k, i) => Math.sign(k - ks[i])).filter((d) => d !== 0);
+        if (turns.some((d, i) => i > 0 && turns[i - 1] < 0 && d > 0)) dips++;
+      }
+    }
+    // (three rows deep the open Fold's budget holds what it drew already, and little more)
+    if (rows === 1 || frame.width === 1280) expect(finer).toBeGreaterThan(0);
+    expect(dips).toBe(0);
+  }, 60_000);
 });

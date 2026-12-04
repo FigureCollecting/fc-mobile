@@ -5,7 +5,7 @@ import { CabinetScene, LABEL_HEIGHT_MM, SWIPE_START_PX, quadStyle } from '../Cab
 import { CASE_PREFS_KEY, DEFAULT_CASE_PREFS, readCasePrefs, type CasePrefs } from '../casePrefs';
 import { FIXTURE_FIGURES, getFixtureFigures, getFixtureImageRef } from '../../../dev-fixtures/fixtures';
 import { IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from '../cabinetPresets';
-import { DRAWN_CABINETS_LIMIT, DRAWN_FIGURES_LIMIT, FIGURE_BUDGET_VIEWPORTS, FLAT_GRID, GRADIENT_GRID, MAX_DRAWN_CABINETS, MAX_DRAWN_FIGURES, cullRect, hiddenUnder, nearestCabinets, opaqueBoards, texelScale, trimFace } from '../caseCull';
+import { DRAWN_CABINETS_LIMIT, DRAWN_FIGURES_LIMIT, FIGURE_BUDGET_VIEWPORTS, FLAT_GRID, GRADIENT_GRID, MAX_DRAWN_CABINETS, MAX_DRAWN_FIGURES, RECULL_SHARE, cullRect, hiddenUnder, nearestCabinets, opaqueBoards, texelScale, trimFace } from '../caseCull';
 import { wallLayout } from '../packCabinets';
 import { cabinetBox, frameCase } from '../caseFraming';
 import { boxCorners, cssSceneTransform, project, unprojectToPlaneZ, type Camera } from '../caseCamera';
@@ -1087,7 +1087,7 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
     }
   }, 60_000);
 
-  it('the figures cost at most their budget of element px wherever the camera stands; the one nearest the frame centre drawn at the figures\' px per mm, the coarser ones farther out', () => {
+  it('the figures cost at most their budget of element px wherever the camera stands; the one nearest the frame centre drawn at the scene\'s px per mm or finer, the coarser ones farther out', () => {
     const dense = spikeWall();
     let coarsened = 0;
     for (const frame of DENSE_FRAMES) {
@@ -1097,9 +1097,8 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
           if (dx !== 0) drag(host, dx);
           const at = `${frame.width}x${frame.height} ${view} ${dx}`;
           const s = pxPerMm(host);
-          // SHARP-2: the figures' px per mm (the scene's, or finer close up) and the coarsest octave under it a figure is drawn at
+          // SHARP-2: the finest px per mm a figure may be drawn at (the scene's, or finer close up)
           const fs = Number(host.dataset.figurePxPerMm);
-          const coarsest = fs / 2 ** Math.floor(Math.log2(fs * 64));
           let area = 0;
           let floor = 0;
           let atScene = 0;
@@ -1119,8 +1118,11 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
             const tapBox = JSON.parse(b.dataset.world!) as { x0: number; x1: number; y0: number; y1: number; z: number };
             const artBox = JSON.parse(b.dataset.artBox!) as { x0: number; x1: number };
             const artW = artBox.x1 - artBox.x0;
-            const mid = project(cull, [(Math.min(tapBox.x0, artBox.x0 + il * artW) + Math.max(tapBox.x1, artBox.x1 - ir * artW)) / 2, (tapBox.y0 + tapBox.y1) / 2, tapBox.z]);
-            order.push({ d: Math.hypot(mid.x + Number(host.dataset.cullPan) - frame.width / 2, mid.y - frame.height / 2), k: Number(b.style.getPropertyValue('--s')) });
+            const [x0, x1] = [Math.min(tapBox.x0, artBox.x0 + il * artW), Math.max(tapBox.x1, artBox.x1 - ir * artW)];
+            const mid = project(cull, [(x0 + x1) / 2, (tapBox.y0 + tapBox.y1) / 2, tapBox.z]);
+            // SHARP-2: one the frame cannot come to show before the next cull may give an octave to the sharper ones
+            const shows = trimFace({ camera: cull, panPx: Number(host.dataset.cullPan) }, [x0, tapBox.y0, tapBox.z], [x1 - x0, 0, 0], [0, tapBox.y1 - tapBox.y0, 0], cullRect(frame, RECULL_SHARE)) !== null;
+            if (shows || fs === s) order.push({ d: Math.hypot(mid.x + Number(host.dataset.cullPan) - frame.width / 2, mid.y - frame.height / 2), k: Number(b.style.getPropertyValue('--s')) });
             const lw = Math.max(w, l + aw) - Math.min(0, l);
             const lh = Math.max(h, t + ah) - Math.min(0, t);
             area += lw * lh;
@@ -1128,14 +1130,16 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
             const k = Number(b.style.getPropertyValue('--s'));
             expect(k, at).toBeGreaterThan(0);
             expect(k, at).toBeLessThanOrEqual(fs);
-            expect(Number.isInteger(Math.log2(fs / k)), `${at} ${k}`).toBe(true);
+            // whole octaves under the scene's, or quarter octaves under the figures' finest above it
+            const under = k > s ? 4 * Math.log2(fs / k) : Math.log2(s / k);
+            expect(Math.abs(under - Math.round(under)), `${at} ${k}`).toBeLessThan(1e-9);
             expect(sideMm(b, 'u'), at).toBeCloseTo((w / k) * s, 3);
-            floor += (lw / k) * (lh / k) * coarsest ** 2;
-            if (k === fs) atScene++;
+            floor += (lw / k) * (lh / k) * (1 / 64) ** 2;
+            if (k >= s) atScene++;
           }
           expect(area, at).toBeLessThanOrEqual(FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height + floor + 1);
           expect(atScene, at).toBeGreaterThan(0);
-          // coarser only farther out: every figure drawn coarser than another lies no nearer the frame centre
+          // coarser only farther out: every figure the frame may show drawn coarser than another lies no nearer its centre
           const scales = [...new Set(order.map((o) => o.k))].sort((x, y) => y - x);
           for (let j = 1; j < scales.length; j++) {
             const finer = Math.max(...order.filter((o) => o.k === scales[j - 1]).map((o) => o.d));
@@ -1187,14 +1191,11 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
           const camera = cameraOf(host);
           const cull = { camera: { ...camera, x: Number(host.dataset.cullX) }, panPx: Number(host.dataset.cullPan) };
           const s = pxPerMm(host);
-          // SHARP-2: the coarsest octave under the figures' px per mm a figure the budget cannot hold is drawn at
-          const fs = Number(host.dataset.figurePxPerMm);
-          const coarsest = fs / 2 ** Math.floor(Math.log2(fs * 64));
           let area = 0;
           let floor = 0;
           const layer = (w: number, h: number, k: number) => {
             area += w * h;
-            floor += (w / k) * (h / k) * coarsest ** 2;
+            floor += (w / k) * (h / k) * (1 / 64) ** 2;
           };
           for (const b of figureButtons(host)) {
             const art = b.querySelector<HTMLElement>('.cab-figure__box')!;

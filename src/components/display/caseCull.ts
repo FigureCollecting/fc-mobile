@@ -525,3 +525,71 @@ export function figureScales(view: CullView, figures: readonly FigureBox[], s: n
   }
   return scales;
 }
+
+/** SHARP-2: the most element px a figure's layers cost at `k` px per mm, each side rounded up to whole px (its plate is no wider or taller than it). */
+function layerPxMost(f: FigureBox, k: number): number {
+  const w = f.x1 - f.x0;
+  const h = f.y1 - f.y0;
+  const rounding = (w + h) * k + 1;
+  return (w * h + (f.plateMm2 ?? 0)) * k * k + (f.plateMm2 ? 2 : 1) * rounding;
+}
+
+/** Whether a figure's box draws into `rect`. */
+function drawsInto(view: CullView, f: FigureBox, rect: Rect): boolean {
+  return trimFace(view, [f.x0, f.y0, f.z], [f.x1 - f.x0, 0, 0], [0, f.y1 - f.y0, 0], rect) !== null;
+}
+
+/**
+ * SHARP-2 (Ross 11-24): the px per mm each figure is drawn at close up. figureScales' at the scene's `s` first; what those
+ * leave of `mostPx` then draws the nearest the frame centre (or `at`) finer, at `max` px per mm while it holds, then a
+ * quarter octave less at a time, down to `s`: never finer than a nearer one. Where that is not enough to draw them all at
+ * `max`, the figures the frame cannot come to show before the scene is culled again (wholly past RECULL_SHARE of it round
+ * the pose last culled at, `culled`) give an octave of theirs: so no figure ever shows coarser than without it. While the
+ * view moves, `held` (each figure's px per mm at the last render) goes first: one drawn finer that the frame may still show
+ * keeps it, so none softens and sharpens again as others pass. A `max` no finer than `s` draws figureScales'.
+ */
+export function closeScales(
+  view: CullView,
+  figures: readonly FigureBox[],
+  s: number,
+  max: number,
+  budgetPx: number,
+  mostPx: number,
+  at?: { x: number; y: number },
+  culled: CullView = view,
+  held: readonly (number | undefined)[] = [],
+): number[] {
+  const scales = figureScales(view, figures, s, budgetPx, at);
+  if (!(max > s)) return scales;
+  const most = Math.min(budgetPx, mostPx);
+  const near = cullRect(culled.camera.frame, RECULL_SHARE);
+  const shows = figures.map((f) => drawsInto(culled, f, near));
+  if (figures.reduce((sum, f) => sum + layerPxMost(f, max), 0) > most) {
+    shows.forEach((show, i) => {
+      if (!show && scales[i] / 2 >= TEXEL_SCALE_MIN) scales[i] /= 2;
+    });
+  }
+  let spare = most - figures.reduce((sum, f, i) => sum + layerPxMost(f, scales[i]), 0);
+  /** Draws figure `i` at `k` where that is finer and there is enough left: whether it is drawn at `k` or finer. */
+  const raise = (i: number, k: number): boolean => {
+    if (k <= scales[i]) return true;
+    const more = layerPxMost(figures[i], k) - layerPxMost(figures[i], scales[i]);
+    if (more > spare) return false;
+    spare -= more;
+    scales[i] = k;
+    return true;
+  };
+  const order = byFrameCentre(view, figures, at);
+  // (a hair over `s` is `s`: the notches of `max` meet it but for the rounding)
+  const over = s * (1 + 1e-9);
+  for (const i of order) {
+    const k = Math.min(max, held[i] ?? 0);
+    if (shows[i] && k > over) raise(i, k);
+  }
+  let k = max;
+  for (const i of order) {
+    while (k > over && !raise(i, k)) k /= 2 ** 0.25;
+    if (!(k > over)) break;
+  }
+  return scales;
+}

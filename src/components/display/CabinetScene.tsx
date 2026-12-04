@@ -53,9 +53,9 @@ import {
   byFrameCentre,
   cullRect,
   figureCap,
-  figureScales,
+  closeScales,
+  figureTexelScale,
   figuresToDraw,
-  freeTexelScale,
   nearestCabinets,
   opaqueBoards,
   stickyWhole,
@@ -709,7 +709,7 @@ function SceneFigure({
   aspect: number;
   /** null while its picture's alpha is still being read: drawn meanwhile as its plate, not grounded. */
   margins: PictureMargins | null;
-  /** The px per mm its layer is drawn at (figureScales): the scene's, or whole octaves under it; its matrix stretches it to the scene's. */
+  /** The px per mm its layer is drawn at (closeScales): the scene's, whole octaves under it, or finer close up; its matrix stretches it to the scene's. */
   scale: number;
   /** Its name plate, when labels are on and the plate draws into the frame and its margin (SHOULD 29); else none. */
   plate: { a: Vec3; u: Vec3; v: Vec3 } | null;
@@ -1184,6 +1184,8 @@ export function CabinetScene({
   // cabinets' room (floor to headroom, back to the front of the feet) at its nearest
   const moving = fc.live();
   const chosen = useRef<number[]>([]);
+  /** SHARP-2: the px per mm each figure (its place in the list) was drawn at by the last render: a moving view keeps it. */
+  const drawnAt = useRef<ReadonlyMap<number, number>>(new Map());
   // NAV-JOG: the sticky cull holds only while what it drew takes in every front the frame shows (stickyWhole)
   const cull: CullView = moving ? stickyWhole(culled.current, { camera, panPx: 0 }, wall, chosen.current) : { camera, panPx: 0 };
   culled.current = cull;
@@ -1214,9 +1216,10 @@ export function CabinetScene({
       ),
     [wall],
   );
-  // LOD-STEP: the px per mm the eye asks here (NAV-1A (a): turned, the one in force where the turn left yaw 0), before
-  // the budget fits it (NAV-DOLLY's sceneFit, below); a held approach steps up once it is STEP_RATIO past the last render's
-  const need = freeTexelScale(camera, span, fc.unturned(base.camera));
+  // LOD-STEP: the px per mm the eye asks for its figures here (SHARP-2: up to FIGURE_TEXEL_MAX; NAV-1A (a): turned, the one
+  // in force where the turn left yaw 0), before the budget fits it (NAV-DOLLY's sceneFit, below); a held approach steps up
+  // once it is STEP_RATIO past the last render's
+  const need = figureTexelScale(camera, span, fc.unturned(base.camera));
   // what the turned view itself would ask (its nearest point in view, over the wall and a cabinet's reach past its
   // ends), published beside the px per mm the scene is drawn at
   const asked = camera.yaw ? texelScale(camera, span, [wall.leftMm - 1000, wall.rightMm + 1000]) : null;
@@ -1599,7 +1602,7 @@ export function CabinetScene({
   const onShow = showIdx.map((i) => inDrawn[i]);
   // FETCH-FIRST: what it draws, then the rest as it stands them, told once per change of either
   const standing = useMemo(() => packed.cabinets.flatMap((c) => c.surfaces.flatMap((x) => x.items.map((p) => p.item.figure))), [packed]);
-  // PINCH-1: the middle of the zoomed view once a zoom settles, in frame px (figureScales draws the figures nearest it sharpest)
+  // PINCH-1: the middle of the zoomed view once a zoom settles, in frame px (closeScales draws the figures nearest it sharpest)
   const middle = toPicture(sharp, { x: camera.frame.width / 2, y: camera.frame.height / 2 });
   const zoomedAt = isZoomed(sharp) ? middle : undefined;
   // PHOTOS1: nearest the middle of the view first (of the zoomed view when zoomed), so a wall's photos come in from where the eye is
@@ -1677,14 +1680,21 @@ export function CabinetScene({
   // magnifies it by; so once a zoom settles the figures nearest the middle of the zoomed view are drawn at the zoom
   // times the scene's px per mm, out of the same budget (the rest coarser outward from it). LOD-HOLD: nearest the centre
   // of the frame drawn now, not of the sticky cull's (a held control's rest render draws them as its lift would).
-  // LOD-STEP: at the fitted px per mm, which is the scene's but in a step-up's render (the room's kept)
-  const scales = figureScales(
+  // LOD-STEP: at the fitted px per mm, which is the scene's but in a step-up's render (the room's kept). SHARP-2: close up
+  // the nearest the centre finer, up to the fit's figureS, out of what the fit leaves them (figuresMost)
+  const scales = closeScales(
     { camera, panPx: 0 },
     showIdx.map((i, n) => ({ ...inDrawnBoxes[i], plateMm2: plates[n] ? plates[n].u[0] * LABEL_HEIGHT_MM : 0 })),
     fit.s * sharp.k,
+    fit.figureS * sharp.k,
     FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height,
+    fit.figuresMost,
     zoomedAt,
+    cull,
+    // (an approach or a pull back that asks another px per mm draws the nearest the centre at it, as its rest will)
+    moving && freeScene.current!.figureS === need ? showIdx.map((i) => drawnAt.current.get(inDrawn[i].draw.placed.item.index)) : undefined,
   );
+  drawnAt.current = new Map(showIdx.map((i, n) => [inDrawn[i].draw.placed.item.index, scales[n]]));
   // NAV-SHADE cast (Ross 11-24): each figure drawn as its own shape casts its shadow, on its surface and the plane behind,
   // at the fit's px per mm for them (sceneFit); a step-up keeps theirs as the mesh's, never sharper than the fit's
   const castS = stepping ? Math.min(freeScene.current!.castS ?? fit.castS, fit.castS) : fit.castS;
@@ -1768,6 +1778,7 @@ export function CabinetScene({
       data-cone={JSON.stringify({ soft: num((cone.soft * 180) / Math.PI), hard: num((cone.hard * 180) / Math.PI) })}
       data-room={JSON.stringify({ ceilingMm: num(room.y1), zBack: num(room.zBack) })}
       data-px-per-mm={String(s)}
+      data-figure-px-per-mm={String(fit.figureS)}
       data-mesh-px-per-mm={String(meshS)}
       data-cast-px-per-mm={String(castS)}
       data-turned-px-per-mm={asked === null ? undefined : String(asked)}

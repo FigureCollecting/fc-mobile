@@ -5,7 +5,7 @@ import * as camera from '../caseCamera';
 import { EYE_MARGIN_MM, JOG_FULL_PX, poseOf, withPose, type Pose } from '../casePose';
 import { SCENE_CEILING_VIEWPORTS, projector } from '../caseBudget';
 import { capSpanMm, frameSpanMm, type Box } from '../caseFraming';
-import { DRAWN_CABINETS_LIMIT, freeTexelScale, type CullView } from '../caseCull';
+import { DRAWN_CABINETS_LIMIT, figureTexelScale, freeTexelScale, type CullView } from '../caseCull';
 import { REST_RENDER_MS, REST_SLOP, STEP_RATIO, STEP_RENDER_MS, restShiftPx, useFreeCamera, type FreeScene } from '../useFreeCamera';
 import { COVER, COVER_PX, KLINGSBO_WALL, LONG_WALL, freeDom, freeSceneOf, handFrames } from './freeDrivesScene';
 
@@ -994,8 +994,8 @@ describe('LOD-HOLD: a held control at rest asks for one render', () => {
 
   /**
    * The hook as CabinetScene drives it: each render keeps the cull at the drawn camera, builds a new scene and syncs.
-   * `scaled`: the new scene's px per mm as CabinetScene works it out too (the eye's own, freeTexelScale; a step-up's
-   * render keeps the room's and draws the figures at the eye's), with every render's kind kept in `kinds`.
+   * `scaled`: the new scene's px per mm as CabinetScene works it out too (the eye's own, freeTexelScale, its figures'
+   * figureTexelScale; a step-up's render keeps the room's), with every render's kind kept in `kinds`.
    */
   function mountScene(scene: FreeScene = freeSceneOf(), scaled = false) {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1012,10 +1012,10 @@ describe('LOD-HOLD: a held control at rest asks for one render', () => {
         const camera = fc.camera(ref.current.base);
         culled.current = { camera, panPx: 0 };
         if (scaled) {
-          const need = freeTexelScale(camera, ref.current.budget.span, fc.unturned(ref.current.base));
+          const unturned = fc.unturned(ref.current.base);
           const figuresOnly = fc.live() && fc.stepping();
-          const s = figuresOnly ? ref.current.s : need;
-          ref.current = { ...ref.current, s, figureS: figuresOnly ? Math.max(need, s) : s };
+          const s = figuresOnly ? ref.current.s : freeTexelScale(camera, ref.current.budget.span, unturned);
+          ref.current = { ...ref.current, s, figureS: figureTexelScale(camera, ref.current.budget.span, unturned) };
           kinds.push({ at: performance.now(), figuresOnly, s, figureS: ref.current.figureS! });
         } else ref.current = { ...ref.current };
         fc.sync();
@@ -1313,6 +1313,36 @@ describe('LOD-HOLD: a held control at rest asks for one render', () => {
     expect(m.renders()).toBe(n + 1);
     act(() => void m.fc().depthStop());
     expect(m.kinds[m.kinds.length - 1].figuresOnly).toBe(false);
+  });
+
+  // SHARP-2: close up the figures go past the scene's 1 px per mm, so a hold's rest there renders once the eye crosses a
+  // notch of theirs (it did not before: the scene's stays 1)
+  it('a small push inside the slop that crosses a finer quarter octave of the figures above 1 px per mm renders', () => {
+    const s0 = freeSceneOf();
+    const { span } = s0.budget;
+    const c = s0.base;
+    const edge = span.z1 + c.focalPx / 2 ** (2 / 4);
+    for (const [ahead, crossed] of [
+      [6, false],
+      [1, true],
+    ] as const) {
+      const base = { ...c, z: edge + ahead };
+      const m = mountScene({ ...s0, base, s: 1, figureS: figureTexelScale(base, span) });
+      m.fc().sync();
+      const p0 = m.pose();
+      m.fc().depthStart(0.2);
+      for (let i = 0; i < 200 && m.pose().z > p0.z - 3; i++) m.run(1);
+      m.fc().depthRate(0);
+      m.run(1);
+      const p1 = m.pose();
+      expect(restShiftPx(p0, p1, c)).toBeLessThan(REST_SLOP * Math.min(c.frame.width, c.frame.height));
+      expect(freeTexelScale(withPose(c, p1), span)).toBe(1);
+      const need = (p: Pose) => figureTexelScale(withPose(c, p), span);
+      expect(need(p1) !== need(p0)).toBe(crossed);
+      m.wait(REST_RENDER_MS);
+      expect(m.renders()).toBe(crossed ? 1 : 0);
+      m.unmount();
+    }
   });
 
   it('LOD-STEP: the rocker rested a frame after a step-up: the rest render still draws the room at the eye\'s px per mm', () => {

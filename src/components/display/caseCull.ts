@@ -57,6 +57,18 @@ export const DRAWN_FIGURES_LIMIT = 1440;
  * camera in raises that px per mm; the faces, on their texel grids, cost a fraction of a viewport.
  */
 export const FIGURE_BUDGET_VIEWPORTS = 1.5;
+/**
+ * SHARP-2 (Ross 11-24): the finest px per mm a figure is drawn at (figureTexelScale): close up, the screen shows a
+ * figure at more than the faces' 1, so its picture is drawn at up to this, out of what is left of the scene's; the faces stay at 1.
+ */
+export const FIGURE_TEXEL_MAX = 2;
+/**
+ * SHARP-2: what the figures may cost together once some are drawn finer than the scene, as a share of the frame's area,
+ * where the scene leaves it under its ceiling (caseBudget's figuresMost). At FIGURE_BUDGET_VIEWPORTS a full wall close up
+ * has nothing to spare for it (the open Fold, the cover); half a frame over it draws the nearest the centre at what the
+ * eye asks on every panel.
+ */
+export const FIGURE_CLOSE_VIEWPORTS = 2;
 
 /** A face's own element size in px, when it is not its size in the world at the scene's px per mm. */
 export interface TexelGrid {
@@ -281,12 +293,12 @@ const REACH_MM = 1e6;
 /**
  * The px per mm the faces are drawn at: what the screen shows at the nearest point of `span` (the cabinets'
  * room: floor to headroom, back to the front of their feet), rounded up to a quarter octave so a camera
- * walking the wall keeps it and nothing is drawn coarser than it shows; at most 1 (the world's own mm), at
- * least 1/64. NAV-1A: a turned camera sees the room nearer at one edge than at the other, so its nearest point
+ * walking the wall keeps it and nothing is drawn coarser than it shows; at most `max` (1, the world's own mm;
+ * the figures' FIGURE_TEXEL_MAX), at least 1/64. NAV-1A: a turned camera sees the room nearer at one edge than at the other, so its nearest point
  * is the nearest the frame and its margin show of the room over `xs` (the wall's reach; not clamped: the figures'
  * own budget bounds what that costs, rulings S3); none shown, the coarsest.
  */
-export function texelScale(camera: Camera, span: RoomSpan, xs?: readonly [number, number]): number {
+export function texelScale(camera: Camera, span: RoomSpan, xs?: readonly [number, number], max = 1): number {
   const sin = Math.sin(camera.pitch);
   const cos = Math.cos(camera.pitch);
   const depths = camera.yaw
@@ -295,7 +307,7 @@ export function texelScale(camera: Camera, span: RoomSpan, xs?: readonly [number
   if (depths.length === 0) return TEXEL_SCALE_MIN;
   const nearest = Math.max(NEAR_MM, Math.min(...depths));
   const shown = camera.focalPx / nearest;
-  if (shown >= 1) return 1;
+  if (shown >= max) return max;
   return Math.max(TEXEL_SCALE_MIN, 2 ** (Math.ceil(4 * Math.log2(shown)) / 4));
 }
 
@@ -306,10 +318,18 @@ export function texelScale(camera: Camera, span: RoomSpan, xs?: readonly [number
  * sharpens the scene, so a cabinet beside the eye cannot raise every face and figure in view to its own need (things at
  * the frame's edge near the eye may draw a little soft). With no `unturned`, this eye unturned.
  */
-export function freeTexelScale(camera: Camera, span: RoomSpan, unturned?: Camera): number {
-  if (!camera.yaw) return texelScale(camera, span);
-  const level = texelScale({ ...camera, yaw: 0 }, span);
-  return unturned === undefined ? level : Math.min(level, texelScale(unturned, span));
+export function freeTexelScale(camera: Camera, span: RoomSpan, unturned?: Camera, max = 1): number {
+  if (!camera.yaw) return texelScale(camera, span, undefined, max);
+  const level = texelScale({ ...camera, yaw: 0 }, span, undefined, max);
+  return unturned === undefined ? level : Math.min(level, texelScale(unturned, span, undefined, max));
+}
+
+/**
+ * SHARP-2 (Ross 11-24): the px per mm the figures are drawn at, before their budget (figureScales): freeTexelScale's
+ * rule up to FIGURE_TEXEL_MAX, so a figure the screen shows finer than 1 px per mm is drawn finer; elsewhere the scene's.
+ */
+export function figureTexelScale(camera: Camera, span: RoomSpan, unturned?: Camera): number {
+  return freeTexelScale(camera, span, unturned, FIGURE_TEXEL_MAX);
 }
 
 /** The depths of the corners of what the frame and its margin show of the room's box over `xs`. */
@@ -509,6 +529,73 @@ export function figureScales(view: CullView, figures: readonly FigureBox[], s: n
     while (s / 2 ** (octave + 1) >= TEXEL_SCALE_MIN && spent + area * (s / 2 ** octave) ** 2 > budgetPx) octave++;
     scales[i] = s / 2 ** octave;
     spent += area * scales[i] ** 2;
+  }
+  return scales;
+}
+
+/** SHARP-2: the most element px a figure's layers cost at `k` px per mm, each side rounded up to whole px (its plate is no wider or taller than it). */
+function layerPxMost(f: FigureBox, k: number): number {
+  const w = f.x1 - f.x0;
+  const h = f.y1 - f.y0;
+  const rounding = (w + h) * k + 1;
+  return (w * h + (f.plateMm2 ?? 0)) * k * k + (f.plateMm2 ? 2 : 1) * rounding;
+}
+
+/** Whether a figure's box draws into `rect`. */
+function drawsInto(view: CullView, f: FigureBox, rect: Rect): boolean {
+  return trimFace(view, [f.x0, f.y0, f.z], [f.x1 - f.x0, 0, 0], [0, f.y1 - f.y0, 0], rect) !== null;
+}
+
+/**
+ * SHARP-2 (Ross 11-24): the px per mm each figure is drawn at close up. figureScales' at the scene's `s` first; what those
+ * leave of `mostPx` then draws the nearest the frame centre (or `at`) finer, at `max` px per mm while it holds, then a
+ * quarter octave less at a time, down to `s`: never finer than a nearer one. Where that is not enough to draw them all at
+ * `max`, the figures the frame cannot come to show before the scene is culled again (wholly past RECULL_SHARE of it round
+ * the pose last culled at, `culled`) give an octave of theirs: so no figure ever shows coarser than without it. While the
+ * view moves, `held` (each figure's px per mm at the last render) goes first: one drawn finer that the frame may still show
+ * keeps it, so none softens and sharpens again as others pass. A `max` no finer than `s` draws figureScales'.
+ */
+export function closeScales(
+  view: CullView,
+  figures: readonly FigureBox[],
+  s: number,
+  max: number,
+  budgetPx: number,
+  mostPx: number,
+  at?: { x: number; y: number },
+  culled: CullView = view,
+  held: readonly (number | undefined)[] = [],
+): number[] {
+  const scales = figureScales(view, figures, s, budgetPx, at);
+  if (!(max > s)) return scales;
+  const near = cullRect(culled.camera.frame, RECULL_SHARE);
+  const shows = figures.map((f) => drawsInto(culled, f, near));
+  if (figures.reduce((sum, f) => sum + layerPxMost(f, max), 0) > mostPx) {
+    shows.forEach((show, i) => {
+      if (!show && scales[i] / 2 >= TEXEL_SCALE_MIN) scales[i] /= 2;
+    });
+  }
+  let spare = mostPx - figures.reduce((sum, f, i) => sum + layerPxMost(f, scales[i]), 0);
+  /** Draws figure `i` at `k` where that is finer and there is enough left: whether it is drawn at `k` or finer. */
+  const raise = (i: number, k: number): boolean => {
+    if (k <= scales[i]) return true;
+    const more = layerPxMost(figures[i], k) - layerPxMost(figures[i], scales[i]);
+    if (more > spare) return false;
+    spare -= more;
+    scales[i] = k;
+    return true;
+  };
+  const order = byFrameCentre(view, figures, at);
+  // (a hair over `s` is `s`: the notches of `max` meet it but for the rounding)
+  const over = s * (1 + 1e-9);
+  for (const i of order) {
+    const k = Math.min(max, held[i] ?? 0);
+    if (shows[i] && k > over) raise(i, k);
+  }
+  let k = max;
+  for (const i of order) {
+    while (k > over && !raise(i, k)) k /= 2 ** 0.25;
+    if (!(k > over)) break;
   }
   return scales;
 }

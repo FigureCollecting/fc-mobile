@@ -61,6 +61,8 @@ export interface FreeScene {
   readonly figureS?: number;
   /** NAV-DOLLY: the px per mm the open mesh shelves are drawn at (absent: the scene's fit); a step-up keeps it. */
   readonly meshS?: number;
+  /** NAV-SHADE cast: the px per mm the cast shadows are drawn at (0: none; absent: the scene's fit); a step-up keeps it. */
+  readonly castS?: number;
   readonly wall: WallLayout;
   readonly fronts: RoomSpan;
   /** The cabinets (wall indexes) the last render drew: a move re-culls once the frame shows a front not among them. */

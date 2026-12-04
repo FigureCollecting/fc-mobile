@@ -1010,7 +1010,9 @@ for (const panel of FOLD8) {
       const openingS = await pxPerMmOf(page);
       // the opening is the panel's own framing, nothing held (no Reset), and its layers are drawn afresh: the projection's check
       await expect(page.locator('.cabinet-scene__reset')).toHaveCount(0);
-      const openingVp = (await sceneLayerArea(page)).sceneArea / (panel.width * panel.height);
+      // (NAV-SHADE cast: less the cast shadows, which a projection leaves out: they take only what is left under the ceiling)
+      const castPx = await page.locator('.cab-cast').evaluateAll((els) => els.reduce((n, e) => n + (e as HTMLElement).offsetWidth * (e as HTMLElement).offsetHeight, 0));
+      const openingVp = ((await sceneLayerArea(page)).sceneArea - castPx) / (panel.width * panel.height);
       const cone = await coneOf(page);
       await page.evaluate(() => {
         const host = document.querySelector<HTMLElement>('.cabinet-scene')!;

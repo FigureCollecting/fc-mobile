@@ -1381,7 +1381,7 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
   });
 
   it('a face of one flat colour (steel, wood, rods, glass edges and fills) costs the flat texel grid; a gradient (shadows, rack boards) a small one', () => {
-    const FLAT = '.m-steel, .m-wood, .m-rod, .m-glass-edge, .m-glass-plate, .m-glass-rim, .m-glass-top, .cab-pane';
+    const FLAT = '.m-steel, .m-wood, .m-rod, .m-glass-edge, .m-glass-plate, .m-glass-rim, .m-glass-top, .cab-pane, .cab-pane-fill';
     const GRADIENT = '.cab-shadow, .m-board';
     for (const pattern of ['ikea-klingsbo', 'ikea-detolf', 'open-steel-rack'] as const) {
       for (const view of STANDS) {

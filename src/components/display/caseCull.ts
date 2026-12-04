@@ -59,9 +59,16 @@ export const DRAWN_FIGURES_LIMIT = 1440;
 export const FIGURE_BUDGET_VIEWPORTS = 1.5;
 /**
  * SHARP-2 (Ross 11-24): the finest px per mm a figure is drawn at (figureTexelScale): close up, the screen shows a
- * figure at more than the faces' 1, so its picture is drawn at up to this, out of its budget; the faces stay at 1.
+ * figure at more than the faces' 1, so its picture is drawn at up to this, out of what is left of the scene's; the faces stay at 1.
  */
 export const FIGURE_TEXEL_MAX = 2;
+/**
+ * SHARP-2: what the figures may cost together once some are drawn finer than the scene, as a share of the frame's area,
+ * where the scene leaves it under its ceiling (caseBudget's figuresMost). At FIGURE_BUDGET_VIEWPORTS a full wall close up
+ * has nothing to spare for it (the open Fold, the cover); half a frame over it draws the nearest the centre at what the
+ * eye asks on every panel.
+ */
+export const FIGURE_CLOSE_VIEWPORTS = 2;
 
 /** A face's own element size in px, when it is not its size in the world at the scene's px per mm. */
 export interface TexelGrid {
@@ -561,15 +568,14 @@ export function closeScales(
 ): number[] {
   const scales = figureScales(view, figures, s, budgetPx, at);
   if (!(max > s)) return scales;
-  const most = Math.min(budgetPx, mostPx);
   const near = cullRect(culled.camera.frame, RECULL_SHARE);
   const shows = figures.map((f) => drawsInto(culled, f, near));
-  if (figures.reduce((sum, f) => sum + layerPxMost(f, max), 0) > most) {
+  if (figures.reduce((sum, f) => sum + layerPxMost(f, max), 0) > mostPx) {
     shows.forEach((show, i) => {
       if (!show && scales[i] / 2 >= TEXEL_SCALE_MIN) scales[i] /= 2;
     });
   }
-  let spare = most - figures.reduce((sum, f, i) => sum + layerPxMost(f, scales[i]), 0);
+  let spare = mostPx - figures.reduce((sum, f, i) => sum + layerPxMost(f, scales[i]), 0);
   /** Draws figure `i` at `k` where that is finer and there is enough left: whether it is drawn at `k` or finer. */
   const raise = (i: number, k: number): boolean => {
     if (k <= scales[i]) return true;

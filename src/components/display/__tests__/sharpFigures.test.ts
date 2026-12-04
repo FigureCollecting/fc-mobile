@@ -5,6 +5,7 @@ import { project, type Camera, type Vec3 } from '../caseCamera';
 import { frameCap, frameCase, frontsOf, roomBox } from '../caseFraming';
 import {
   FIGURE_BUDGET_VIEWPORTS,
+  FIGURE_CLOSE_VIEWPORTS,
   FIGURE_TEXEL_MAX,
   RECULL_SHARE,
   closeScales,
@@ -54,8 +55,9 @@ const shownAt = (camera: Camera) => camera.focalPx / Math.min(...[SPAN.z0, SPAN.
 const at = (mm: number, patch: Partial<Camera> = {}): Camera => ({ ...FRAMING.camera, z: SPAN.z1 + mm, pitch: 0, ...patch });
 
 describe('figureTexelScale: a close figure drawn at up to FIGURE_TEXEL_MAX px per mm', () => {
-  it('the ceiling is 2 px per mm', () => {
+  it('the ceiling is 2 px per mm, the close budget half a frame over the figures\' own', () => {
     expect(FIGURE_TEXEL_MAX).toBe(2);
+    expect(FIGURE_CLOSE_VIEWPORTS - FIGURE_BUDGET_VIEWPORTS).toBe(0.5);
   });
 
   it('a close figure is not capped at 1: an eye the screen shows 3 px per mm at draws figures at 2, faces at 1', () => {
@@ -166,13 +168,13 @@ describe('sceneCost: the figures counted at the px per mm they are drawn at', ()
     expect(cost.figureS).toBe(cost.s);
   });
 
-  it('close over large figures the budget still binds: about it, never past it but by whole-px rounding', () => {
+  it('close over large figures their close budget still binds: never past it, whole px counted', () => {
     const big = figuresOf(3, 100, 200);
     const camera = at(FRAMING.camera.focalPx / 3, { y: 1000 });
     const cost = sceneCost(camera, sceneOf(big), big);
     const budget = FIGURE_BUDGET_VIEWPORTS * OPEN.width * OPEN.height;
     expect(cost.figuresDrawn * 100 * 200 * cost.figureS ** 2).toBeGreaterThan(2 * budget);
-    expect(cost.figures).toBeLessThanOrEqual(budget * 1.1);
+    expect(cost.figures).toBeLessThanOrEqual(FIGURE_CLOSE_VIEWPORTS * OPEN.width * OPEN.height);
     expect(cost.figures).toBeGreaterThan(budget * 0.5);
   });
 });
@@ -227,7 +229,7 @@ describe('SHARP-2: the scene around the figures is drawn as it is without it, on
           expect([cost.room, cost.shadows, cost.faces], at).toEqual([old.cost.room, old.cost.shadows, old.cost.faces]);
           expect(cost.figureS, at).toBeGreaterThanOrEqual(cost.s);
           expect(cost.figureS, at).toBeLessThanOrEqual(figureTexelScale(camera, scene.budget.span, unturned));
-          if (cost.figures > old.cost.figures) expect(cost.figures, at).toBeLessThanOrEqual(FIGURE_BUDGET_VIEWPORTS * opts.frame.width * opts.frame.height);
+          if (cost.figures > old.cost.figures) expect(cost.figures, at).toBeLessThanOrEqual(FIGURE_CLOSE_VIEWPORTS * opts.frame.width * opts.frame.height);
           expect([cost.casts, cost.castS], at).toEqual([old.cost.casts, old.cost.castS]);
           expect(cost.casts, at).toBeLessThanOrEqual(CAST_BUDGET_VIEWPORTS * scene.budget.viewportPx);
           if (fitsCeiling(old.vp)) expect(vp, at).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
@@ -236,8 +238,7 @@ describe('SHARP-2: the scene around the figures is drawn as it is without it, on
         }
       }
     }
-    // (three rows deep a phone's figures may already spend all their budget: the rest of it shows where there is some left)
-    if ('rows' in opts || _panel === 'PC') expect(finer).toBeGreaterThan(0);
+    expect(finer).toBeGreaterThan(0);
   }, 60_000);
 });
 
@@ -250,11 +251,11 @@ describe('closeScales: the nearest the centre finer out of what is left, no figu
     ),
     shown: fc.double({ min: 0.3, max: 5, noNaN: true }),
     q: fc.integer({ min: 0, max: 6 }),
-    most: fc.oneof(fc.constant(Infinity), fc.double({ min: -1e5, max: 1e6, noNaN: true })),
+    most: fc.oneof(fc.constant(FIGURE_CLOSE_VIEWPORTS * OPEN.width * OPEN.height), fc.double({ min: -1e5, max: 1e6, noNaN: true })),
     aside: fc.boolean(),
   });
 
-  it('property: in the frame at least figureScales\' at the scene\'s, outside it at most an octave under; at most `max`, finer ones on its quarter octaves; the px of those raised within the budget and `mostPx`, whole px counted', () => {
+  it('property: in the frame at least figureScales\' at the scene\'s, outside it at most an octave under; at most `max`, finer ones on its quarter octaves; their px, whole px counted, within `mostPx` once any is raised', () => {
     let raised = 0;
     let partly = 0;
     let gave = false;
@@ -287,7 +288,7 @@ describe('closeScales: the nearest the centre finer out of what is left, no figu
           (sum, f, i) => sum + Math.ceil((f.x1 - f.x0) * scales[i]) * Math.ceil((f.y1 - f.y0) * scales[i]) + (f.plateMm2 ? Math.ceil((f.x1 - f.x0) * scales[i]) * Math.ceil(Math.min(f.y1 - f.y0, 17.2) * scales[i]) : 0),
           0,
         );
-        expect(px).toBeLessThanOrEqual(Math.min(BUDGET, most) + 1e-6);
+        expect(px).toBeLessThanOrEqual(most + 1e-6);
       }),
       { numRuns: 500, seed: 1124 },
     );
@@ -302,7 +303,7 @@ describe('closeScales: the nearest the centre finer out of what is left, no figu
     expect(closeScales(view, boxes, 1, 1, BUDGET, Infinity)).toEqual([1]);
     expect(closeScales(view, boxes, 1, 0.5, BUDGET, Infinity)).toEqual([1]);
     expect(closeScales(view, boxes, 1, 2, BUDGET, 0)).toEqual([1]);
-    expect(closeScales(view, boxes, 1, 2, BUDGET, Infinity)).toEqual([2]);
+    expect(closeScales(view, boxes, 1, 2, BUDGET, BUDGET)).toEqual([2]);
     expect(closeScales(view, [], 1, 2, BUDGET, Infinity)).toEqual([]);
   });
 
@@ -311,8 +312,8 @@ describe('closeScales: the nearest the centre finer out of what is left, no figu
     const view = { camera, panPx: 0 };
     const moved = { camera: { ...camera, x: camera.x - 600 }, panPx: 0 };
     const boxes = Array.from({ length: 40 }, (_, i) => ({ cab: 0, x0: camera.x - 1000 + i * 50, x1: camera.x - 950 + i * 50, y0: 900, y1: 1100, z: -150 }));
-    const here = closeScales(view, boxes, 1, 2, BUDGET, Infinity);
-    const there = closeScales(view, boxes, 1, 2, BUDGET, Infinity, undefined, moved);
+    const here = closeScales(view, boxes, 1, 2, BUDGET, BUDGET);
+    const there = closeScales(view, boxes, 1, 2, BUDGET, BUDGET, undefined, moved);
     // the left end shows from where the scene was culled: it keeps its own there
     expect(here[0]).toBe(0.5);
     expect(there[0]).toBe(1);
@@ -334,6 +335,7 @@ describe('closeScales: the nearest the centre finer out of what is left, no figu
     const budget = FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height;
     let finer = 0;
     let dips = 0;
+    let short = 0;
     for (const z of [350, 500, 700, 1000]) {
       const step = (RECULL_SHARE * frame.width * (z - SPAN.z1)) / scene.base.focalPx;
       const asked = new Set<number>();
@@ -351,13 +353,16 @@ describe('closeScales: the nearest the centre finer out of what is left, no figu
         const without = figureScales(view, boxes, cost.s, budget);
         const scales = closeScales(view, boxes, cost.s, cost.figureS, budget, cost.figuresMost, undefined, view, boxes.map((f) => last.get(f)));
         last = new Map(boxes.map((f, i) => [f, scales[i]]));
+        let top = 0;
         boxes.forEach((f, i) => {
           const q = project(camera, [(f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2, f.z]);
           if (q.x < 0 || q.x > frame.width || q.y < 0 || q.y > frame.height) return;
           expect(scales[i]).toBeGreaterThanOrEqual(without[i]);
           if (scales[i] > without[i]) finer++;
+          top = Math.max(top, scales[i]);
           seen.set(f, [...(seen.get(f) ?? []), scales[i]]);
         });
+        if (top > 0 && top < cost.figureS) short++;
       }
       // the finest they may be asks the depth alone: a sideways walk never moves it
       expect(asked.size).toBe(1);
@@ -366,8 +371,9 @@ describe('closeScales: the nearest the centre finer out of what is left, no figu
         if (turns.some((d, i) => i > 0 && turns[i - 1] < 0 && d > 0)) dips++;
       }
     }
-    // (three rows deep the open Fold's budget holds what it drew already, and little more)
-    if (rows === 1 || frame.width === 1280) expect(finer).toBeGreaterThan(0);
+    // the one nearest the centre at all the eye asks, at every step
+    expect(finer).toBeGreaterThan(0);
+    expect(short).toBe(0);
     expect(dips).toBe(0);
   }, 60_000);
 });

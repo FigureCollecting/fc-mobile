@@ -5,7 +5,7 @@ import { CabinetScene, LABEL_HEIGHT_MM, SWIPE_START_PX, quadStyle } from '../Cab
 import { CASE_PREFS_KEY, DEFAULT_CASE_PREFS, readCasePrefs, type CasePrefs } from '../casePrefs';
 import { FIXTURE_FIGURES, getFixtureFigures, getFixtureImageRef } from '../../../dev-fixtures/fixtures';
 import { IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from '../cabinetPresets';
-import { DRAWN_CABINETS_LIMIT, DRAWN_FIGURES_LIMIT, FIGURE_BUDGET_VIEWPORTS, FLAT_GRID, GRADIENT_GRID, MAX_DRAWN_CABINETS, MAX_DRAWN_FIGURES, RECULL_SHARE, cullRect, hiddenUnder, nearestCabinets, opaqueBoards, texelScale, trimFace } from '../caseCull';
+import { DRAWN_CABINETS_LIMIT, DRAWN_FIGURES_LIMIT, FIGURE_BUDGET_VIEWPORTS, FIGURE_CLOSE_VIEWPORTS, FLAT_GRID, GRADIENT_GRID, MAX_DRAWN_CABINETS, MAX_DRAWN_FIGURES, RECULL_SHARE, cullRect, hiddenUnder, nearestCabinets, opaqueBoards, texelScale, trimFace } from '../caseCull';
 import { wallLayout } from '../packCabinets';
 import { cabinetBox, frameCase } from '../caseFraming';
 import { boxCorners, cssSceneTransform, project, unprojectToPlaneZ, type Camera } from '../caseCamera';
@@ -1137,7 +1137,8 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
             floor += (lw / k) * (lh / k) * (1 / 64) ** 2;
             if (k >= s) atScene++;
           }
-          expect(area, at).toBeLessThanOrEqual(FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height + floor + 1);
+          // SHARP-2: close up, where some are drawn finer than the scene, their close budget
+          expect(area, at).toBeLessThanOrEqual((fs > s ? FIGURE_CLOSE_VIEWPORTS : FIGURE_BUDGET_VIEWPORTS) * frame.width * frame.height + floor + 1);
           expect(atScene, at).toBeGreaterThan(0);
           // coarser only farther out: every figure the frame may show drawn coarser than another lies no nearer its centre
           const scales = [...new Set(order.map((o) => o.k))].sort((x, y) => y - x);
@@ -1191,6 +1192,7 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
           const camera = cameraOf(host);
           const cull = { camera: { ...camera, x: Number(host.dataset.cullX) }, panPx: Number(host.dataset.cullPan) };
           const s = pxPerMm(host);
+          const fs = Number(host.dataset.figurePxPerMm);
           let area = 0;
           let floor = 0;
           const layer = (w: number, h: number, k: number) => {
@@ -1220,7 +1222,8 @@ describe('CabinetScene: the Fold8 tile budget (MOB-NAV-2)', () => {
           }
           plates += drawnPlates.length;
           culled += figureButtons(host).length - drawnPlates.length;
-          expect(area, at).toBeLessThanOrEqual(FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height + floor + 1);
+          // SHARP-2: close up, where some are drawn finer than the scene, their close budget
+          expect(area, at).toBeLessThanOrEqual((fs > s ? FIGURE_CLOSE_VIEWPORTS : FIGURE_BUDGET_VIEWPORTS) * frame.width * frame.height + floor + 1);
           expect(s, at).toBeGreaterThan(0);
         }
         cleanup();

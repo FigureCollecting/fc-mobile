@@ -13,6 +13,7 @@ import type { Camera, Vec3 } from './caseCamera';
 import { frameCap, type RoomSpan } from './caseFraming';
 import {
   FIGURE_BUDGET_VIEWPORTS,
+  FIGURE_CLOSE_VIEWPORTS,
   GRADIENT_GRID,
   TEXEL_SCALE_MIN,
   cullRect,
@@ -96,7 +97,7 @@ export interface SceneCost {
   readonly s: number;
   /** SHARP-2: the finest px per mm a figure may be drawn at there (what the eye asks, figureTexelScale), at or over `s`. */
   readonly figureS: number;
-  /** SHARP-2: the most px the figures may cost drawn finer than `s`: what the scene, its mesh and its shadows' budget leave under the ceiling. */
+  /** SHARP-2: the most px the figures may cost drawn finer than `s`: FIGURE_CLOSE_VIEWPORTS, or what the scene, its mesh and its shadows' budget leave under the ceiling. */
   readonly figuresMost: number;
   /** The px per mm its open mesh shelves are drawn at: `s`, or whole octaves under it (meshScale). */
   readonly meshS: number;
@@ -219,11 +220,12 @@ function costOf(c: Culled, scene: BudgetScene, s: number, figureS: number): Proj
   const mesh = meshPx(meshS);
   // NAV-SHADE cast: last, out of what is left: the rest of the scene is drawn as it would be without them
   const elements = castsAt(c.boxes, s, 1);
-  const left = Math.min(CAST_BUDGET_VIEWPORTS, SCENE_CEILING_VIEWPORTS - vpOf(mesh)) * scene.viewportPx;
-  const castS = castFit(elements, s, sized(scene) ? left : Infinity);
+  const castsMost = Math.min(CAST_BUDGET_VIEWPORTS, SCENE_CEILING_VIEWPORTS - vpOf(mesh)) * scene.viewportPx;
+  const castS = castFit(elements, s, sized(scene) ? castsMost : Infinity);
   const casts = castS > 0 ? castPx(elements, castS) : 0;
   // SHARP-2: the figures finer out of what is left then, the shadows' whole budget kept for them: so only the figures change
-  const figuresMost = sized(scene) ? figures + (SCENE_CEILING_VIEWPORTS - CAST_BUDGET_VIEWPORTS - vpOf(mesh)) * scene.viewportPx : Infinity;
+  const left = sized(scene) ? (SCENE_CEILING_VIEWPORTS - CAST_BUDGET_VIEWPORTS - vpOf(mesh)) * scene.viewportPx : Infinity;
+  const figuresMost = Math.min(FIGURE_CLOSE_VIEWPORTS * frame.width * frame.height, figures + left);
   const sharpened = figureS > s ? figuresAt(figureS, figuresMost) : figures;
   const vp = vpOf(mesh + casts + sharpened - figures);
   return { vp, cost: { s, figureS, figuresMost, meshS, drawn: c.drawn, figuresDrawn: c.boxes.length, figures: sharpened, shadows, mesh, room: c.room, faces, casts, castS } };

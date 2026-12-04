@@ -227,7 +227,8 @@ describe('PACK-KIND-1 round 1: walls the challenger shrank', () => {
   it("a shelf search takes a held tier or top for a figure tall for that cabinet: f36 on the KLINGSBO's top, not the next rack's", () => {
     const { items, groups } = parse(HELD_IN_SEARCH);
     const r = pack(items, groups, wallAt(25.4, 'R', 'K'));
-    expect(r.cabinets.map((c) => c.profile.id)).toEqual([R.id, K.id, R.id]);
+    // (GAPS b: two cabinets, the series sharing shelves; three before)
+    expect(r.cabinets.map((c) => c.profile.id)).toEqual([R.id, K.id]);
     expect(r.cabinets[1].surfaces[0].items.map((p) => p.item.index)).toContain(36);
     expect(strandedHeld(r, true)).toEqual([]);
   });
@@ -614,23 +615,24 @@ const GOLDEN: Record<string, string> = {
   'open-steel-rack date-added': '7839352f527c44ab',
 };
 
-// and every arrangement, 300 figures of another seed
+// and every arrangement, 300 figures of another seed (GAPS b, Ross 11-24: the two series orders recorded again, each
+// series now going on in the room the one before it left on its shelf)
 const GOLDEN_ALL: Record<string, string> = {
-  'ikea-klingsbo series-scale-name': '40ce1a4e2283deca',
+  'ikea-klingsbo series-scale-name': '8c99d97b414851b7',
   'ikea-klingsbo scale-series-name': '72e7d6d15a098f9d',
-  'ikea-klingsbo series-name': 'ad4037efa62fe27a',
+  'ikea-klingsbo series-name': '24affdaa9cee1af0',
   'ikea-klingsbo scale-name': 'c37f5f3c585c50fd',
   'ikea-klingsbo name': '749a5c23b0e722ac',
   'ikea-klingsbo date-added': '02cf6372463dd6c5',
-  'ikea-detolf series-scale-name': '7d453af7cca75c32',
+  'ikea-detolf series-scale-name': '5f7b893ec5a09d34',
   'ikea-detolf scale-series-name': '95c6a4bf40438a2f',
-  'ikea-detolf series-name': '020fc5e4961dee62',
+  'ikea-detolf series-name': '231a9c2d36eba645',
   'ikea-detolf scale-name': '03163bf335f24024',
   'ikea-detolf name': 'c8bb8d4d18d1beb6',
   'ikea-detolf date-added': 'ed890d3e4ef91d13',
-  'open-steel-rack series-scale-name': 'a381364327f8a68c',
+  'open-steel-rack series-scale-name': '33c1a00030dbe198',
   'open-steel-rack scale-series-name': '958a37de25bb5dad',
-  'open-steel-rack series-name': '8333b1c73cf78204',
+  'open-steel-rack series-name': '0efdc3e8e6498cc6',
   'open-steel-rack scale-name': '84df2319dfe2473e',
   'open-steel-rack name': 'e9816975b0f5e778',
   'open-steel-rack date-added': '57332256d12a18af',
@@ -718,11 +720,11 @@ describe('PACK-KIND-1 round 2: no cabinet stands empty where 363ba92 filled it',
     }
   });
 
-  it('PACK1: filling an empty cabinet never runs a series onto the shelf of the one before (g1 and g5 keep a shelf each)', () => {
+  it('PACK1, GAPS b: g5 goes on in the room g1 left on its shelf, and filling an empty cabinet moves neither series', () => {
     const { items, groups } = parse(OWN_SHELF);
     const r = pack(items, groups, wallAt(25.4, 'K', 'D', 'R'));
-    // the first KLINGSBO's rows below its top, in reading order: its tier (f2), g1's shelf, g5's shelf
-    expect(r.cabinets[0].surfaces.flatMap((s) => (s.slot.isTop || s.items.length === 0 ? [] : [s.items.map((p) => p.item.index)]))).toEqual([[2], [0, 1], [8, 9]]);
+    // the first KLINGSBO's rows below its top, in reading order: its tier (f2), g1's shelf with g5's first, g5's second
+    expect(r.cabinets[0].surfaces.flatMap((s) => (s.slot.isTop || s.items.length === 0 ? [] : [s.items.map((p) => p.item.index)]))).toEqual([[2], [0, 1, 8], [9]]);
     // (no more empty than on 363ba92: 5)
     expect(emptyOf(r)).toBeLessThanOrEqual(5);
   });
@@ -757,7 +759,8 @@ describe('PACK-KIND-1 round 2: no cabinet stands empty where 363ba92 filled it',
     const r = pack(items, groups, wall);
     const k = r.cabinets.find((c) => c.surfaces.some((s) => s.items.some((p) => p.item.index === 183)))!;
     expect(k.profile.layout?.removed ?? []).toEqual([]);
-    expect(costOf(r)).toEqual([12, 0]);
+    // (GAPS b: eleven, the series sharing shelves; twelve before)
+    expect(costOf(r)).toEqual([11, 0]);
   });
 
   it('the first cabinet too stands with its stock shelves when it is left empty', () => {

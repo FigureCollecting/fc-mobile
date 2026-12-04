@@ -7,8 +7,8 @@ import { bareCabinets, fitCheck, packCabinets, PACK_RULES, type CaseFigure, type
 
 /**
  * PACK1 (Ross 10-26, Q2 a): the case packs in its arrangement's order, and a gap is filled only with figures of the
- * same group; a later group never takes room an earlier one left behind. A group one shelf could hold is never split
- * across two: it starts on the next shelf when the room left on the shelf it would start on cannot take it whole.
+ * same group; a later group never takes room an earlier one left behind it. GAPS b (Ross 11-24): a group starts on the
+ * room left on the shelf where the one before it ended, and what does not fit there goes on to the next shelf.
  */
 
 function item(index: number, heightMm: number, widthMm = 100, depthMm = 80): CaseFigure {
@@ -62,30 +62,55 @@ describe('PACK1: gaps are filled only within a group', () => {
     );
   });
 
-  describe('where a group starts: a group one shelf holds is never split', () => {
+  // GAPS b (Ross 11-24): a series that ends part-way along a shelf leaves its room to the next series, which goes on there
+  describe('where a group starts: on the room left where the group before it ended (GAPS b)', () => {
     it('it starts on the room left when it fits there whole', () => {
       // 200 + 10 leaves 220 mm of the top: two 100 mm figures take 210
       const packed = packCabinets([item(0, 200, 200), item(1, 200, 100), item(2, 200, 100)], [IKEA_DETOLF], undefined, PACK_RULES, ['A', 'B', 'B']);
       expect(rowsOf(packed)[0]).toEqual([0, 1, 2]);
     });
 
-    it('it starts on the next shelf, whole, when the room left cannot take it all (not one there and one below)', () => {
-      // 300 + 10 leaves 120 mm of the top: one 100 mm figure would fit it, the pair does not
+    it('it fills the room left with what fits there and goes on to the next shelf (no gap kept between series)', () => {
+      // 300 + 10 leaves 120 mm of the top: the first 100 mm figure takes it, the second goes on below
       const packed = packCabinets([item(0, 200, 300), item(1, 200, 100), item(2, 200, 100)], [IKEA_DETOLF], undefined, PACK_RULES, ['A', 'B', 'B']);
-      expect(rowsOf(packed).slice(0, 2)).toEqual([[0], [1, 2]]);
+      expect(rowsOf(packed).slice(0, 2)).toEqual([[0, 1], [2]]);
     });
 
-    it('a group wider than a shelf starts on the room left: it could never stand whole on one shelf', () => {
+    it('each series keeps its order and stands together in reading order: A, then B, then C', () => {
+      // the top (430 mm): A 300 leaves 120; B's first takes it; B's second and C go on along the first glass shelf
+      const items = [item(0, 200, 300), item(1, 200, 100), item(2, 200, 100), item(3, 200, 120), item(4, 200, 120)];
+      const packed = packCabinets(items, [IKEA_DETOLF], undefined, PACK_RULES, ['A', 'B', 'B', 'C', 'C']);
+      expect(rowsOf(packed).slice(0, 2)).toEqual([[0, 1], [2, 3, 4]]);
+      expect(rowsOf(packed).flat()).toEqual([0, 1, 2, 3, 4]);
+    });
+
+    it('a figure too wide for the room left moves on as before; a later one of its series that fits takes the room', () => {
+      // 120 mm left on the top: B's 150 mm figure goes below, its 100 mm one fills the room (within its own series)
+      const packed = packCabinets([item(0, 200, 300), item(1, 200, 150), item(2, 200, 100)], [IKEA_DETOLF], undefined, PACK_RULES, ['A', 'B', 'B']);
+      expect(rowsOf(packed).slice(0, 2)).toEqual([[0, 2], [1]]);
+    });
+
+    it('a group wider than a shelf starts on the room left', () => {
       const wide = [item(0, 200, 300), ...Array.from({ length: 5 }, (_, i) => item(i + 1, 200, 100))];
       const packed = packCabinets(wide, [IKEA_DETOLF], undefined, PACK_RULES, ['A', 'B', 'B', 'B', 'B', 'B']);
       expect(rowsOf(packed).slice(0, 2)).toEqual([[0, 1], [2, 3, 4]]);
     });
 
-    it('a figure of the group too tall for the room left: the group starts on the next shelf', () => {
-      // after A on the first glass shelf (378 mm high), a 200 mm figure would fit the 123 mm left, its 390 mm partner (only
-      // the 396 mm base floor takes it) would not: the group starts on the next shelf, the room left stays empty
+    it('a figure of the group too tall for the room left: the rest of the group still fills it, the tall one goes on', () => {
+      // after A on the first glass shelf (378 mm high), the 200 mm B figure takes the 123 mm left; its 390 mm partner (only
+      // the 396 mm base floor takes it) goes on to the floor
       const packed = packCabinets([item(0, 200, 380), item(1, 200, 250), item(2, 200, 50), item(3, 390, 50)], [IKEA_DETOLF], undefined, PACK_RULES, ['A', 'A', 'B', 'B']);
-      expect(rowsOf(packed)).toEqual([[0], [1], [2], [], [3]]);
+      expect(rowsOf(packed)).toEqual([[0], [1, 2], [], [], [3]]);
+    });
+
+    it('a figure standing alone after a series fills the room it left, as without groups', () => {
+      const packed = packCabinets([item(0, 200, 300), item(1, 200, 100), item(2, 200, 100)], [IKEA_DETOLF], undefined, PACK_RULES, ['A', null, null]);
+      expect(rowsOf(packed).slice(0, 2)).toEqual([[0, 1], [2]]);
+    });
+
+    it('a series after a figure standing alone fills the room it left', () => {
+      const packed = packCabinets([item(0, 200, 300), item(1, 200, 100), item(2, 200, 100)], [IKEA_DETOLF], undefined, PACK_RULES, [null, 'B', 'B']);
+      expect(rowsOf(packed).slice(0, 2)).toEqual([[0, 1], [2]]);
     });
 
     it('a group with no shelf figures starts where the cursor is', () => {

@@ -520,9 +520,9 @@ function rowWidth(row: readonly CaseFigure[], extra: CaseFigure): number {
  * top, then its compartments top to bottom); a shelf figure takes the first place from there with room, so a later figure
  * of the group fills a gap an earlier one left, and a tall one the earliest tier, else top, from there with room, or one
  * left empty in the cabinet where its group starts (nothing stands there: no group's gap); else it waits for the next
- * cabinet, as below. A group one shelf could hold is never split across two: it starts on the room
- * left on the shelf where the figures before it ended only when all its shelf figures fit there, else on the next shelf;
- * a group wider than that shelf starts on the room left. A figure that stands alone is placed exactly as without groups.
+ * cabinet, as below. GAPS b (Ross 11-24): a group starts on the room left on the shelf where the figures before it
+ * ended; its figures that fit there fill it and the rest go on to the next shelf, so no gap is kept between groups.
+ * A figure that stands alone is placed exactly as without groups.
  * Without `groups`, the figures are placed in their order by the rules below alone.
  *
  * `rules` (caseInterim): with tallOnOpenedTops, a figure only a top takes stands on the earliest top of a cabinet the
@@ -1001,31 +1001,13 @@ function placeAll(
 
   let cab = 0;
   let k = 0;
-  /**
-   * PACK1: where group `g`, starting at figure `i`, starts: on the room left on the shelf cursor's place when all its
-   * shelf figures fit there, or when they would not fit one such shelf anyway; else on the next place.
-   */
-  const startOf = (i: number, g: string) => {
-    const b = building[cab];
-    if (b === undefined || k >= b.slots.length || b.rows[k].length === 0) return { cab, k };
-    const kind = kinds[pattern.indexOf(b.stock)];
-    const slot = b.slots[k];
-    let widthMm = 0;
-    let fits = !b.tall.has(k);
-    for (let j = i; j < items.length && groups![j] === g; j++) {
-      if (kind[j] !== 'shelf') continue;
-      widthMm += span(items[j]);
-      fits &&= within(items[j].heightMm, slot.maxHeightMm);
-    }
-    // (each span counts the gap after its figure: the last one needs none)
-    const left = slot.widthMm - b.rows[k].reduce((x, it) => x + span(it), 0) + FIGURE_GAP_MM;
-    return (fits && within(widthMm, left)) || !within(widthMm, slot.widthMm + FIGURE_GAP_MM) ? { cab, k } : { cab, k: k + 1 };
-  };
   for (const [i, item] of items.entries()) {
     if (groups !== undefined) {
       const g = groups[i] ?? null;
       grouped = g !== null;
-      if (g !== null && (i === 0 || g !== groups[i - 1])) mark = startOf(i, g);
+      // PACK1, GAPS b (Ross 11-24): a group starts on the room left on the shelf cursor's place (where the figures before
+      // it ended), never on the next place: what fits there fills it, the rest goes on
+      if (g !== null && (i === 0 || g !== groups[i - 1])) mark = { cab, k };
     }
     if (kinds.every((ks) => ks[i] === 'none')) {
       violators.push({ item, reason: violation(item, pattern, ceilingMm, rules.shelfRemoval).reason });

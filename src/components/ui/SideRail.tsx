@@ -14,10 +14,18 @@ export const RAIL_WIDTH_PX = 60;
 /** One button's height, icon over label. */
 export const RAIL_ITEM_HEIGHT_PX = 52;
 const RAIL_GAP_PX = 6;
+/**
+ * PRC-1: a short screen (the Fold8 cover held sideways is 357 px tall) packs the rail tighter, so four sections still
+ * leave the viewer's sheet room for its summary: every button a thumb's height, the gaps narrow.
+ */
+export const RAIL_COMPACT_QUERY = '(max-height: 420px)';
+export const RAIL_COMPACT_ITEM_HEIGHT_PX = 44;
+const RAIL_COMPACT_GAP_PX = 2;
 
-/** The height of a rail of `count` buttons: they and the gaps between them. */
-export function railHeightPx(count: number): number {
-  return count === 0 ? 0 : count * RAIL_ITEM_HEIGHT_PX + (count - 1) * RAIL_GAP_PX;
+/** The height of a rail of `count` buttons: they and the gaps between them (`compact`: on a short screen). */
+export function railHeightPx(count: number, compact = false): number {
+  if (count === 0) return 0;
+  return compact ? count * RAIL_COMPACT_ITEM_HEIGHT_PX + (count - 1) * RAIL_COMPACT_GAP_PX : count * RAIL_ITEM_HEIGHT_PX + (count - 1) * RAIL_GAP_PX;
 }
 
 export interface RailItem {
@@ -88,6 +96,17 @@ export function SideRail({ label, items, current = null, onSelect, class: classN
           font-size: var(--font-xs);
           line-height: 1;
           font-weight: var(--font-weight-semibold, 600);
+        }
+
+        @media ${RAIL_COMPACT_QUERY} {
+          .side-rail {
+            gap: ${RAIL_COMPACT_GAP_PX}px;
+          }
+
+          .side-rail__item {
+            min-height: ${RAIL_COMPACT_ITEM_HEIGHT_PX}px;
+            padding: 3px 2px;
+          }
         }
       `} />
     </nav>

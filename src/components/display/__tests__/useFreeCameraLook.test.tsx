@@ -17,6 +17,24 @@ vi.mock('../caseDepth', async (importOriginal) => {
   return { ...real, dollyStep: vi.fn(real.dollyStep) };
 });
 const dollyStep = vi.mocked(depth.dollyStep);
+/**
+ * NAV-DOLLY: the scene fits the ceiling at any turn (sceneFit), so a Look's budget is a safety net. A budget marked
+ * `overPast` is projected as a scene nothing fits turned further than that, each way.
+ */
+vi.mock('../caseBudget', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../caseBudget')>();
+  const projector: typeof real.projector = (budget) => {
+    const project = real.projector(budget);
+    const past = (budget as { overPast?: { left: number; right: number } }).overPast;
+    if (past === undefined) return project;
+    return (camera, unturned) => {
+      const at = project(camera, unturned);
+      const yaw = camera.yaw ?? 0;
+      return yaw > past.right || yaw < -past.left ? { ...at, vp: real.SCENE_CEILING_VIEWPORTS + 1 } : at;
+    };
+  };
+  return { ...real, projector };
+});
 vi.mock('../caseCamera', async (importOriginal) => {
   const real = await importOriginal<typeof import('../caseCamera')>();
   return { ...real, cssSceneTransform: vi.fn(real.cssSceneTransform) };
@@ -553,9 +571,10 @@ describe('(d) Look and depth together', () => {
 });
 
 describe('(e) a side the GPU budget tightened caps the hat\'s Look where it caps a scene Look', () => {
-  /** 622 figures on a screen small enough that, 400 mm in, a turn either way passes the ceiling within ten degrees. */
+  /** 622 figures, 400 mm in, on a scene nothing fits past a turn of 8 degrees right or 6 left (the mock above). */
   const tight = () => {
-    const scene = freeSceneOf({ figures: 622, viewportPx: 120_000 });
+    const plain = freeSceneOf({ figures: 622 });
+    const scene: FreeScene = { ...plain, budget: { ...plain.budget, overPast: { left: 6 * DEG, right: 8 * DEG } } as FreeScene['budget'] };
     const at = { ...poseOf(scene.base), z: poseOf(scene.base).z - 400 };
     const m = mount(scene);
     m.fc().hold(at);
@@ -635,7 +654,8 @@ describe('(h) a drive or a drag begun while a look eases back never makes the vi
     return { m, rest: rest!, mid };
   };
 
-  it('the depth pushed 48 ms after the lift: the view stays where it is drawn, goes on easing as the eye moves, and rests at the soft limit', () => {
+  // NAV-1127 N4 (Ross 11-27): a depth or a Move start faces front first, so the ease now runs to front, not to the soft limit
+  it('the depth pushed 48 ms after the lift: the view stays where it is drawn, eases to front as the eye moves, and dollies straight ahead', () => {
     const { m, rest, mid } = easing(48);
     const before = writes.mock.calls.length;
     expect(m.fc().depthStart(1)).toBe(true);
@@ -643,27 +663,28 @@ describe('(h) a drive or a drag begun while a look eases back never makes the vi
     expect(m.pose()).toEqual(mid);
     expect(writes.mock.calls.length).toBe(before);
     let last = mid;
-    m.run(9, 16, () => {
+    m.run(11, 16, () => {
       const p = m.pose();
-      // toward its rest, never past it, a little a frame
-      expect(p.yaw).toBeGreaterThan(last.yaw);
-      expect(p.yaw).toBeLessThan(rest.yaw);
-      expect(p.yaw - last.yaw).toBeLessThan(0.45 * (rest.yaw - mid.yaw));
+      // toward front, never past it, a little a frame
+      expect(Math.abs(p.yaw)).toBeLessThan(Math.abs(last.yaw));
+      expect(Math.sign(p.yaw)).toBe(Math.sign(mid.yaw));
+      expect(Math.abs(p.yaw - last.yaw)).toBeLessThan(0.45 * Math.abs(mid.yaw));
       last = p;
     });
     expect(m.pose().z).toBeLessThan(mid.z);
-    m.run(1);
-    expect(m.pose().yaw).toBe(rest.yaw);
+    m.run(2);
+    expect(m.pose().yaw).toBe(0);
     m.run(10);
-    expect(m.pose().yaw).toBe(rest.yaw);
-    // the dolly went along the heading at rest all the while
+    expect(m.pose().yaw).toBe(0);
+    // the dolly went along the front axis all the while
     const p = m.pose();
-    expect(Math.atan2(p.x - mid.x, -(p.z - mid.z))).toBeCloseTo(rest.yaw, 6);
+    expect(p.x).toBeCloseTo(mid.x, 6);
     expect(m.stop('depthStop')).toEqual(p);
+    expect(rest.yaw).not.toBe(0);
   });
 
-  it('the jog started mid-ease: the same; let go before the ease is over, the ease runs on to its rest where the jog left the eye', () => {
-    const { m, rest, mid } = easing(48);
+  it('the jog started mid-ease: the same; let go before the ease is over, the ease runs on to front where the jog left the eye', () => {
+    const { m, mid } = easing(48);
     expect(m.fc().jogStart()).toBe(true);
     expect(m.pose()).toEqual(mid);
     m.fc().jogAim(0, -JOG_FULL_PX);
@@ -671,10 +692,10 @@ describe('(h) a drive or a drag begun while a look eases back never makes the vi
     m.run(4);
     const p = m.pose();
     expect(p.y).toBeGreaterThan(mid.y);
-    expect(p.yaw).toBeGreaterThan(mid.yaw);
-    expect(p.yaw).toBeLessThan(rest.yaw);
+    expect(Math.abs(p.yaw)).toBeLessThan(Math.abs(mid.yaw));
+    expect(Math.abs(p.yaw)).toBeGreaterThan(0);
     const left = m.stop('jogStop')!;
-    expect(left.yaw).toBe(rest.yaw);
+    expect(left.yaw).toBe(0);
     expect(left.y).toBe(p.y);
     // no jump at the lift either
     expect(m.pose().yaw).toBeCloseTo(p.yaw, 3);

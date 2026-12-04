@@ -7,9 +7,10 @@ import { getDisplayMeta } from './displayMeta';
 import { FigureDetailContent, useCopiesAction } from './FigureDetailContent';
 import { FigureRail, readySections } from './figureSections';
 import { PhotosSheet } from './PhotosSheet';
+import { StoresSheet } from './StoresSheet';
 import { PhotosChip } from './PhotosChip';
 import type { LocalFigure } from '../../local/figures';
-import { RAIL_INSET_PX, RAIL_WIDTH_PX, railHeightPx } from '../ui/SideRail';
+import { RAIL_COMPACT_QUERY, RAIL_INSET_PX, RAIL_WIDTH_PX, railHeightPx } from '../ui/SideRail';
 import { Style } from '../../styles/Style';
 import { useSheetDrag } from '../ui/useSheetDrag';
 import { useBackToClose } from '../../hooks/useBackToClose';
@@ -308,6 +309,8 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
   const openCopies = useCopiesAction(figure ?? ({} as Figure), closeViewer);
   // GALLERY-1: the figure's photos, over the viewer; another figure (a swipe) is another figure's photos
   const [photosOpen, setPhotosOpen] = useState(false);
+  // PRC-1: the figure's store prices, over the viewer
+  const [storesOpen, setStoresOpen] = useState(false);
   if (!figure) return null;
 
   // Portaled to document.body so it shares a stacking context with PhotoSwipe
@@ -326,7 +329,7 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
     <motion.div
       class="figure-viewer-sheet"
       ref={sheetRef}
-      style={{ y, '--rail-room': `${railHeightPx(readySections().length) + RAIL_ROOM_PX}px` }}
+      style={{ y, '--rail-room': `${railHeightPx(readySections().length) + RAIL_ROOM_PX}px`, '--rail-room-compact': `${railHeightPx(readySections().length, true) + RAIL_ROOM_PX}px` }}
       data-detent={expanded ? 'all' : 'summary'}
     >
       {/* SIDE-RAIL-1: the figure card's sections on a right rail, riding the sheet's top edge so it is always above it */}
@@ -339,6 +342,7 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
         }}
         onPhotos={(figure as Partial<LocalFigure>).local === undefined ? null : () => setPhotosOpen(true)}
         onCopies={openCopies}
+        onStores={(figure as Partial<LocalFigure>).local === undefined ? null : () => setStoresOpen(true)}
       />
       {/* PHOTOS-FIND-1: how many photos the figure has, when more than this one; low on the photo at the left, the rail's opposite */}
       <PhotosChip headId={(figure as Partial<LocalFigure>).local?.headId} onOpen={() => setPhotosOpen(true)} class="figure-viewer-sheet__photos" />
@@ -385,6 +389,13 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
           box-shadow: var(--shadow-lg);
           /* the handle and the rest of the card are the sheet's to drag; its body scrolls */
           touch-action: none;
+        }
+
+        /* PRC-1: on a short screen the rail packs tighter (SideRail), and the sheet leaves it that tighter room */
+        @media ${RAIL_COMPACT_QUERY} {
+          .figure-viewer-sheet {
+            max-height: min(80dvh, calc(100dvh - var(--rail-room-compact, 0px)));
+          }
         }
 
         /* the rail: 24 px in from the edge, just above the sheet's top edge (its own height away from it) */
@@ -482,6 +493,7 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
       `} />
     </motion.div>
     <PhotosSheet key={figure._id} figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} />
+    <StoresSheet key={`stores-${figure._id}`} figure={figure} open={storesOpen} onClose={() => setStoresOpen(false)} />
     </>,
     document.body,
   );

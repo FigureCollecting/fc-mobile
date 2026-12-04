@@ -199,8 +199,9 @@ describe('NAV-SCOPE (c): a stored view is not read', () => {
 });
 
 describe('NAV-SCOPE (d): no shelf arrows and no hidden step keys', () => {
-  it('no .cabinet-scene__shelves node, no Shelf above or below, no Previous or Next cabinet, whatever view is handed in', () => {
-    for (const view of [undefined, 'wall', 'cabinet', 'shelf']) {
+  it.each([undefined, 'wall', 'cabinet', 'shelf'])(
+    'no .cabinet-scene__shelves node, no Shelf above or below, no Previous or Next cabinet, view %s handed in',
+    (view) => {
       const { container, unmount } = scene(view === undefined ? {} : { view });
       expect(container.querySelector('.cabinet-scene__shelves'), String(view)).toBeNull();
       expect(container.querySelector('.cabinet-scene__step'), String(view)).toBeNull();
@@ -208,12 +209,14 @@ describe('NAV-SCOPE (d): no shelf arrows and no hidden step keys', () => {
         expect(screen.queryByRole('button', { name }), `${String(view)}: ${name}`).toBeNull();
       }
       unmount();
-    }
-  });
+    },
+  );
 });
 
-describe('NAV-SCOPE (e): the Reset chip shows only while zoomed and clears only the zoom', () => {
-  it('a look leaves no chip; a pinch shows it; its tap clears the zoom and leaves data-camera as it was', () => {
+// NAV-1127 N3 (Ross 11-27, reversing NAV-SCOPE's "clears only the zoom"; R4 a): the chip still shows only while zoomed,
+// and its tap is now the reset: 1x and front-facing, the eye where it stands
+describe('NAV-SCOPE (e): the Reset chip shows only while zoomed; its tap resets the zoom and the facing (NAV-1127 N3)', () => {
+  it('a look leaves no chip; a pinch shows it; its tap gives 1x and front-facing, the eye where it stood', () => {
     scene();
     look({ x: 300, y: 200 }, { x: 120, y: 120 });
     const looked = pose();
@@ -221,14 +224,12 @@ describe('NAV-SCOPE (e): the Reset chip shows only while zoomed and clears only 
     expect(resetChip()).toBeNull();
     pinchOut();
     expect(zoomK()).toBeGreaterThan(1);
-    const zoomedCamera = host().dataset.camera;
     const chip = resetChip()!;
     expect(chip).not.toBeNull();
     fireEvent.click(chip);
     tick(500);
     expect(zoomK()).toBe(1);
-    expect(host().dataset.camera).toBe(zoomedCamera);
-    expect(pose()).toEqual(looked);
+    expect(pose()).toEqual({ ...looked, yaw: 0, pitch: 0 });
     expect(resetChip()).toBeNull();
   });
 

@@ -7,12 +7,27 @@ import { __clearAlphaMarginCache } from '../alphaMargin';
 import { AXIS_UNLOCK_PX, DRAG_WALK_GAIN_X, DRAG_WALK_GAIN_Y, EYE_MARGIN_MM, JOG_FRAMES_PER_S, JOG_FULL_PX, JOG_MAX_STEP_MS, JOG_MAX_X, LOOK_HOLD_MS, PITCH, jogSpeed, jogStep, move as movePose, yawLimits } from '../casePose';
 import { coneOf } from '../useFreeCamera';
 import { useJogStore } from '../../../stores/jog';
-import { CABINET_FACES_PX, CONTROLS_VIEWPORTS, SCENE_CEILING_VIEWPORTS, SHADOW_PX } from '../caseBudget';
+import { useNavHint } from '../../../stores/navHint';
+import { CABINET_FACES_PX, CONTROLS_VIEWPORTS, MESH_BUDGET_VIEWPORTS, SCENE_CEILING_VIEWPORTS, SHADOW_PX } from '../caseBudget';
 import { wallLayout } from '../packCabinets';
 import { IKEA_KLINGSBO } from '../cabinetPresets';
 import { project } from '../caseCamera';
-import { DRAWN_CABINETS_LIMIT } from '../caseCull';
+import { DRAWN_CABINETS_LIMIT, texelScale } from '../caseCull';
 import { DEPTH_DEAD } from '../caseDepth';
+
+// The scene's fit (NAV-DOLLY's sceneFit) as CabinetScene reads it, its cost passed through a test's hook when one is set
+// (none: the real fit, unchanged)
+const fitHook = vi.hoisted(() => ({ cost: null as null | ((cost: import('../caseBudget').SceneCost) => import('../caseBudget').SceneCost) }));
+vi.mock('../caseBudget', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../caseBudget')>();
+  return {
+    ...real,
+    sceneFit: (...args: Parameters<typeof real.sceneFit>) => {
+      const fit = real.sceneFit(...args);
+      return fitHook.cost ? { ...fit, cost: fitHook.cost(fit.cost) } : fit;
+    },
+  };
+});
 
 // NAV-1A, the Free camera, in the scene: MOVE and LOOK from one finger, the hold that arms Look without swallowing
 // a tap, the realism cone and its ease back, the pose held across a fold, the arrows and Reset from the frame-centre
@@ -68,6 +83,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  fitHook.cost = null;
 });
 
 describe('Free camera (the only camera, NAV-GRAD): what the scene publishes and draws', () => {
@@ -752,9 +768,9 @@ describe('the GPU budget under a turn (NAV-1A a+b, Ross 10-28)', () => {
     up(1, { x: 290, y: 200 });
   }, HEAVY_MS);
 
-  it('(b) engaged: past the ceiling at the hard limit, the turn stops at the last yaw that fits and eases back to the band\'s soft limit', () => {
-    // read the costs (px, the same on any screen) on a screen where every yaw fits, so the search gets to the hard limit,
-    // then size the screen so the start fits and the hard limit right does not
+  it('NAV-DOLLY: where the hard limit at the eye\'s px per mm would pass the ceiling, the scene is drawn coarser there and the turn goes all the way (the camera is never stopped for the budget)', () => {
+    // read the costs (px, the same on any screen) on a screen where every yaw fits at the px per mm the eye asks, then
+    // size the screen so the start fits at it and the hard limit right does not
     const big = screenOf(4000, 4000);
     scene({}, { figures: WIDE });
     lookRight();
@@ -773,17 +789,21 @@ describe('the GPU budget under a turn (NAV-1A a+b, Ross 10-28)', () => {
       const most = lookRight();
       const b = budget();
       expect(b.start!.vp).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
-      // a yaw to the right past the ceiling, where the search stopped
-      expect(b.asked.some(([yaw, vp]) => yaw > 0 && vp > SCENE_CEILING_VIEWPORTS)).toBe(true);
-      expect(b.right.fit).not.toBeNull();
-      expect(b.right.fit!).toBeLessThan(cone.hard);
-      expect(b.right.fit!).toBeGreaterThan(0);
-      // shown never past the last yaw that fits
-      expect(most / DEG).toBeLessThanOrEqual(b.right.fit! + 1e-6);
+      expect(total(b.start!.px)).toBe(startPx);
+      // every yaw asked fits, the hard limit too: projected as drawn there, coarser than the eye asks (fewer px than
+      // the big screen's, where it was drawn at that)
+      expect(b.asked.every(([, vp]) => vp <= SCENE_CEILING_VIEWPORTS)).toBe(true);
+      expect(b.right.fit).toBeNull();
+      expect(b.right.atHard!.vp).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+      expect(total(b.right.atHard!.px)).toBeLessThan(hardPx);
+      // the turn went to the cone's own hard limit
+      expect(most / DEG).toBeGreaterThan(cone.soft);
       up(1, { x: 0, y: 200 });
       tick(500);
-      // let go: eased back to the band's soft limit, the cone's band moved in to end at the fit
-      expect(pose().yaw / DEG).toBeCloseTo(Math.max(0, b.right.fit! - (cone.hard - cone.soft)), 1);
+      // let go: eased back to the cone's soft limit; the scene drawn there is within the ceiling
+      expect(pose().yaw / DEG).toBeCloseTo(cone.soft, 1);
+      const dom = domPx();
+      expect((dom.figures + dom.shadows + dom.mesh + dom.room + dom.faces) / (window.innerWidth * window.innerHeight) + CONTROLS_VIEWPORTS).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
     } finally {
       restore();
     }
@@ -1166,36 +1186,22 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
     end();
   });
 
-  it('turned on a wall longer than the case draws at once, a jog backing away keeps to the Classic cap: it stops where a swipe does', () => {
-    const backAway = (how: 'swipe' | 'jog') => {
-      const { unmount } = scene({}, { figures: LONG });
-      lookRight();
-      up(1, { x: 0, y: 200 });
-      tick(500);
-      const rest = pose();
-      if (how === 'swipe') {
-        // turned right, a finger right to left walks the eye back, as far as the cap lets it
-        for (let i = 0; i < 3; i++) {
-          drag({ x: 400, y: 300 }, { x: 40, y: 300 }, { id: 30 + i });
-          tick(100);
-        }
-      } else {
-        begin();
-        run(JOG_FULL_PX, 0, 100);
-        end();
-      }
-      const at = pose();
-      unmount();
-      return { rest, at };
-    };
-    const swipe = backAway('swipe');
-    const jogged = backAway('jog');
-    expect(jogged.rest).toEqual(swipe.rest);
-    expect(swipe.at.z).toBeGreaterThan(swipe.rest.z + 1000);
-    // a swipe's steps are coarse (60 px a move): it stops up to one short of the cap; the jog's finer steps get closer
-    expect(jogged.at.z).toBeGreaterThanOrEqual(swipe.at.z);
-    expect(jogged.at.z - swipe.at.z).toBeLessThan(300);
-    // (the 1,300-figure wall drawn twice: slow under coverage on a loaded host)
+  // NAV-1127 N4 (Ross 11-27): a jog from a turned view faces front first, so it walks along the wall, never backs away
+  it('turned on a wall longer than the case draws at once, a jog faces front first and walks along the wall, within the Classic cap', () => {
+    scene({}, { figures: LONG });
+    lookRight();
+    up(1, { x: 0, y: 200 });
+    tick(500);
+    const rest = pose();
+    expect(rest.yaw).toBeGreaterThan(0);
+    begin();
+    run(JOG_FULL_PX, 0, 100);
+    const at = pose();
+    end();
+    expect([at.yaw, at.pitch]).toEqual([0, 0]);
+    expect(Math.abs(at.z - rest.z)).toBeLessThanOrEqual(1);
+    expect(at.x).toBeGreaterThan(rest.x + 500);
+    expect(Number(host().dataset.drawnCap)).toBeLessThanOrEqual(DRAWN_CABINETS_LIMIT);
   }, 30_000);
 
   it('a finger on the scene owns the camera: the jog refuses meanwhile; a finger pressed while the jog runs moves nothing of its own', () => {
@@ -1221,7 +1227,7 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
     end();
   });
 
-  it('turned, a jog keeps the turn and never draws sharper than where the turn left yaw 0 (a)', () => {
+  it('turned, a jog eases to front first (NAV-1127 N4), walks along the wall, and never draws sharper than where the turn left yaw 0 (a)', () => {
     scene();
     const opening = pxPerMm();
     lookRight();
@@ -1230,20 +1236,18 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
     const rest = pose();
     expect(rest.yaw).toBeGreaterThan(0);
     begin();
-    // turned right, the jog left walks the eye toward the fronts
-    let nearest = rest.z;
     for (let i = 0; i < 6; i++) {
       run(-JOG_FULL_PX, 0, 10);
-      nearest = Math.min(nearest, pose().z);
-      expect(pose().yaw).toBe(rest.yaw);
-      expect(pxPerMm(), `jog ${i + 1} while turned`).toBeLessThanOrEqual(opening);
+      expect(Math.abs(pose().z - rest.z), `jog ${i + 1}: along the front axis`).toBeLessThanOrEqual(1);
+      expect(pxPerMm(), `jog ${i + 1}`).toBeLessThanOrEqual(opening);
     }
+    expect(pose().yaw).toBe(0);
+    expect(pose().x).toBeLessThan(rest.x - 100);
     end();
-    expect(nearest).toBeLessThan(rest.z - 100);
-    expect(pxPerMm(), 'let go turned').toBeLessThanOrEqual(opening);
+    expect(pxPerMm(), 'let go').toBeLessThanOrEqual(opening);
   });
 
-  it('a jog while a look eases back starts from where the ease rests (the soft limit), the view easing on to it under the jog (NAV-LOOKDRIVE: no jump)', () => {
+  it('a jog while a look eases back starts from where it is drawn, the view easing on to front under the jog (NAV-1127 N4; NAV-LOOKDRIVE: no jump)', () => {
     scene();
     const cone = JSON.parse(host().dataset.cone!) as { soft: number; hard: number };
     drag({ x: 440, y: 200 }, { x: 0, y: 200 }, { button: 2, steps: 20, lift: false });
@@ -1256,16 +1260,16 @@ describe('the jog (NAV-JOG): the eye moves the way the thumb holds the bottom-ce
       ok = jog().start();
     });
     expect(ok).toBe(true);
-    // drawn where the ease had it, and a frame on a little nearer its rest
+    // drawn where the ease had it, and a frame on a little nearer front
     expect(pose().yaw).toBe(easing);
     frames(1);
     expect(pose().yaw).toBeLessThan(easing);
-    expect(pose().yaw / DEG).toBeGreaterThan(cone.soft);
+    expect(pose().yaw).toBeGreaterThan(easing / 2);
     run(JOG_FULL_PX, 0, 20);
-    expect(pose().yaw / DEG).toBeCloseTo(cone.soft, 3);
+    expect(pose().yaw).toBe(0);
     end();
     tick(500);
-    expect(pose().yaw / DEG).toBeCloseTo(cone.soft, 3);
+    expect(pose().yaw).toBe(0);
   });
 
   it('zoomed, a jog drops the magnification and moves the camera', () => {
@@ -1522,6 +1526,56 @@ describe('the depth rocker\'s drive (NAV-DEPTH-3): the offered jog\'s depth move
     expect(pose()).toEqual(running);
   });
 
+  it('NAV-DOLLY: held forward on the cover, the eye reaches the shelves\' margin; all the way the scene is drawn within the ceiling, its mesh shelves (not its figures) drawn coarser to fit', () => {
+    const restore = screenOf(443, 558);
+    onTestFinished(restore);
+    scene();
+    const screenPx = 443 * 558;
+    const meshS = () => Number(host().dataset.meshPxPerMm);
+    // at the framing the mesh costs little: drawn at the scene's px per mm
+    expect(meshS()).toBe(pxPerMm());
+    // the cabinets' room, front to back (a level eye's px per mm asks nothing of its height)
+    const boxes = JSON.parse(host().dataset.wall!) as number[][];
+    const span = { y0: 0, y1: 2400, z0: Math.min(...boxes.map((b) => b[3])), z1: Math.max(...boxes.map((b) => b[4])) };
+    expect(pose().pitch).toBe(0);
+    const level = () => texelScale({ ...cam(), frame: { width: cam().width, height: cam().height } }, span);
+    // the eye 200 mm below the framing's height (a finger moving up lowers it): more of the shelves' tops in view
+    const y0 = pose().y;
+    for (let i = 0; i < 20 && pose().y > y0 - 200; i++) drag({ x: 200, y: 300 }, { x: 200, y: 280 });
+    tick(500);
+    expect(pose().y).toBeLessThanOrEqual(y0 - 200);
+    let coarser = 0;
+    let stops = 0;
+    for (let z = pose().z; ; ) {
+      // a stretch of the walk in, then let go: rendered where the eye stands
+      expect(press(1)).toBe(true);
+      frames(4);
+      lift();
+      tick();
+      const dom = domPx();
+      const s = pxPerMm();
+      // the figures' scene at the px per mm the eye asks, never coarser for the mesh's sake
+      expect(s, `scene at z ${pose().z}`).toBe(level());
+      const octaves = Math.log2(s / meshS());
+      expect(octaves).toBe(Math.round(octaves));
+      expect(octaves).toBeGreaterThanOrEqual(0);
+      if (octaves > 0) coarser++;
+      // every mesh shelf is drawn at the mesh's px per mm (its element's size and its pattern's)
+      const meshes = Array.from(host().querySelectorAll<HTMLElement>('.cabinet-scene__root .m-mesh'));
+      for (const el of meshes) expect(el.style.getPropertyValue('--s')).toBe(String(meshS()));
+      expect(dom.mesh, `mesh at z ${pose().z}`).toBeLessThanOrEqual(MESH_BUDGET_VIEWPORTS * screenPx + 1);
+      if (octaves > 0) expect(dom.mesh * 4, `an octave finer at z ${pose().z}`).toBeGreaterThan(MESH_BUDGET_VIEWPORTS * screenPx - 1);
+      expect((dom.figures + dom.shadows + dom.mesh + dom.room + dom.faces) / screenPx + CONTROLS_VIEWPORTS, `scene at z ${pose().z}`).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+      stops++;
+      if (pose().z === z) break;
+      z = pose().z;
+    }
+    expect(stops).toBeGreaterThan(5);
+    expect(coarser).toBeGreaterThan(0);
+    expect(pose().z).toBeCloseTo(span.z1 + EYE_MARGIN_MM, 6);
+    expect(host().dataset.dollyHeld).toBe('room');
+  }, HEAVY_MS);
+
   it('inside the dead zone the drive runs and moves nothing', () => {
     scene();
     const before = pose();
@@ -1576,6 +1630,155 @@ describe('the depth rocker\'s drive (NAV-DEPTH-3): the offered jog\'s depth move
     expect(Number(host().dataset.focus)).toBe(nearest);
   });
 
+  // LOD-HOLD (Ross 11-22): the figure layers' px per mm follow the eye while the control is still held, once it rests
+  const scales = () => [...host().querySelectorAll<HTMLElement>('button.cab-figure')].map((b) => Number(b.style.getPropertyValue('--s')));
+  const sharpest = () => Math.max(...scales());
+
+  it('LOD-HOLD: the rocker held still after an approach draws the figures as sharp as its lift does', () => {
+    scene();
+    const far = sharpest();
+    press(1);
+    frames(60);
+    act(() => depth().rate(0));
+    frames(10);
+    expect(host().dataset.gesture).toBe('depth');
+    const held = sharpest();
+    // 0.1768 px per mm from the opening to 0.7071 (two octaves) at the eye's new depth
+    expect(far).toBeCloseTo(Math.SQRT1_2 / 4, 6);
+    expect(held).toBeCloseTo(Math.SQRT1_2, 6);
+    lift();
+    frames(1);
+    expect(held).toBe(sharpest());
+  });
+
+  it('LOD-HOLD: a finger MOVE resting with no pointermove draws the figures as its lift does', () => {
+    scene();
+    press(1);
+    frames(60);
+    lift();
+    frames(1);
+    const near = scales();
+    // a short rise that keeps the cull: no re-cull render while the finger is down
+    down(1, { x: 220, y: 200 });
+    for (let i = 1; i <= 20; i++) {
+      move(1, { x: 220, y: 200 + 4 * i });
+      tick(16);
+    }
+    expect(host().dataset.gesture).toBe('move');
+    frames(10);
+    const held = scales();
+    expect(held).not.toEqual(near);
+    up(1, { x: 220, y: 280 });
+    frames(1);
+    expect(held).toEqual(scales());
+  });
+
+  // CHALLENGE-1 S1: a finger resting after an approach, wobbling a pixel every 200 ms, re-sizes no figure layer
+  it('LOD-HOLD: a resting finger\'s 1 px wobble (LOOK on the fixture, MOVE on a varied collection) re-sizes no figure', () => {
+    const varied = Array.from({ length: 120 }, (_, i) => ({ _id: `v${i}`, name: `F${i}`, dimensions: { heightMm: 120 + ((i * 37) % 211), widthMm: 60 + ((i * 53) % 141) } }) as Figure);
+    for (const [button, figures] of [
+      [2, FIGURES],
+      [0, varied],
+    ] as const) {
+      const { unmount } = scene({}, { figures });
+      press(1);
+      frames(60);
+      lift();
+      frames(1);
+      down(1, { x: 220, y: 200 }, { button });
+      for (let i = 1; i <= 10; i++) {
+        move(1, { x: 220 + 6 * i, y: 200 });
+        tick(16);
+      }
+      frames(20);
+      const before = cam();
+      let changed = 0;
+      let s = scales();
+      for (let k = 0; k < 25; k++) {
+        move(1, { x: 280 + ((k + 1) % 2), y: 200 });
+        frames(12);
+        const now = scales();
+        if (JSON.stringify(now) !== JSON.stringify(s)) changed++;
+        s = now;
+      }
+      expect(cam()).not.toEqual(before);
+      expect(changed).toBe(0);
+      up(1, { x: 280, y: 200 });
+      unmount();
+    }
+  });
+
+  // LOD-STEP (Ross 11-24): on a long approach the figures sharpen on the way in, before the rocker rests; the room's
+  // faces keep their px per mm till then (a step-up re-rasters the figures only)
+  it('LOD-STEP: the rocker held on a long approach sharpens the figures on the way in; the room waits for the rest', () => {
+    scene();
+    const far = sharpest();
+    const root = () => Number((document.querySelector('.cabinet-scene__root') as HTMLElement).style.getPropertyValue('--s'));
+    const room = root();
+    // NAV-DOLLY's mesh shelves: their own px per mm, kept through a step-up as the room's faces are
+    const meshPx = () => Number(host().dataset.meshPxPerMm);
+    const mesh = meshPx();
+    press(1);
+    const seen: { z: number; figures: number; room: number; mesh: number }[] = [];
+    for (let i = 0; i < 60; i++) {
+      frames(1);
+      seen.push({ z: pose().z, figures: sharpest(), room: root(), mesh: meshPx() });
+    }
+    // still closing in when the figures were sharpened, the room and the mesh still at the opening's
+    const stepped = seen.findIndex((f) => f.figures >= 1.5 * far);
+    expect(stepped).toBeGreaterThan(0);
+    expect(seen[stepped + 1].z).toBeLessThan(seen[stepped].z);
+    expect(seen.slice(0, 59).every((f) => f.room === room)).toBe(true);
+    expect(seen.slice(0, 59).every((f) => f.mesh === mesh)).toBe(true);
+    act(() => depth().rate(0));
+    frames(10);
+    expect(sharpest()).toBeCloseTo(Math.SQRT1_2, 6);
+    expect(root()).toBeCloseTo(Math.SQRT1_2, 6);
+    cleanup();
+
+    // the same approach lifted in the frame that asks a step-up (one render for both): the lift's render is a full one
+    scene();
+    press(1);
+    frames(stepped);
+    act(() => {
+      vi.advanceTimersByTime(16);
+      depth().stop();
+    });
+    expect(host().dataset.gesture).toBeUndefined();
+    expect(root()).toBeGreaterThan(room);
+    expect(root()).toBe(sharpest());
+  });
+
+  // APEX F1: on a walk in the fit can raise the figures' px per mm while it draws the mesh shelves coarser (the recheck's
+  // z 2151: fit.s 0.0884 to 0.125, fit.meshS 0.0884 to 0.0625); a step-up keeping the sharper mesh draws over the ceiling
+  it('LOD-STEP x NAV-DOLLY: a step-up where the fit wants the mesh coarser than the kept draws the mesh at the fit\'s', () => {
+    scene();
+    const far = sharpest();
+    const meshPx = () => Number(host().dataset.meshPxPerMm);
+    const kept = meshPx();
+    // from here on the fit draws the mesh two octaves under the opening's (fake: the figures' fit left as it is)
+    const coarse = kept / 4;
+    fitHook.cost = (cost) => ({ ...cost, meshS: Math.min(cost.meshS, coarse) });
+    press(1);
+    let stepped = -1;
+    const before: number[] = [];
+    for (let i = 0; i < 60 && stepped < 0; i++) {
+      before.push(meshPx());
+      frames(1);
+      if (sharpest() >= 1.5 * far) stepped = i;
+    }
+    expect(stepped).toBeGreaterThan(0);
+    // the walk in held the opening's mesh till the step-up, which draws it at the fit's, not at the kept sharper one
+    expect(before.every((m) => m === kept)).toBe(true);
+    expect(meshPx()).toBe(coarse);
+    const z = pose().z;
+    frames(1);
+    expect(pose().z).toBeLessThan(z);
+    act(() => depth().rate(0));
+    frames(10);
+    expect(meshPx()).toBe(coarse);
+  });
+
   it('a stop with no depth drive running (after the hat alone) changes nothing', () => {
     scene();
     const before = pose();
@@ -1583,5 +1786,136 @@ describe('the depth rocker\'s drive (NAV-DEPTH-3): the offered jog\'s depth move
     frames(2);
     expect(pose()).toEqual(before);
     expect(host().dataset.focus).toBe('0');
+  });
+});
+
+// NAV-1127 N3 (Ross 11-27): one reset, the hat's centre double-tap (the offered jog's reset) and the Reset view chip alike:
+// unzoomed AND front-facing, the eye where it stands; the focus from the frame centre. R5 a: the room's double-tap stays
+// the zoom's toggle and leaves the facing alone.
+describe('the reset (NAV-1127 N3): the offered jog\'s reset and the Reset view chip', () => {
+  const jog = () => useJogStore.getState().target!;
+  const zoomK = () => (JSON.parse(host().dataset.zoom!) as { k: number }).k;
+  /** A right-button look up and to the right, let go; then a pinch out: turned, pitched and zoomed. */
+  const turnedAndZoomed = () => {
+    drag({ x: 300, y: 150 }, { x: 120, y: 260 }, { button: 2, steps: 10 });
+    tick(500);
+    const turned = pose();
+    expect(Math.abs(turned.yaw)).toBeGreaterThan(5 * DEG);
+    expect(Math.abs(turned.pitch)).toBeGreaterThan(2 * DEG);
+    down(11, { x: 180, y: 260 });
+    down(12, { x: 260, y: 260 });
+    move(11, { x: 140, y: 260 });
+    move(12, { x: 300, y: 260 });
+    up(11, { x: 140, y: 260 });
+    up(12, { x: 300, y: 260 });
+    tick(500);
+    expect(zoomK()).toBeGreaterThan(1);
+    return turned;
+  };
+
+  beforeEach(() => useJogStore.setState({ target: null }));
+
+  it('(a) the jog offers a reset: from turned, pitched and zoomed it gives 1x, yaw 0 and pitch 0 at the same x/y/z', () => {
+    scene();
+    const turned = turnedAndZoomed();
+    expect(jog().reset).toBeTypeOf('function');
+    act(() => jog().reset!());
+    tick(50);
+    expect(zoomK()).toBe(1);
+    expect(pose()).toEqual({ ...turned, yaw: 0, pitch: 0 });
+    expect(screen.queryByRole('button', { name: 'Reset view' })).toBeNull();
+  });
+
+  it('(f) R4 a: the Reset view chip, zoomed and turned: one tap gives 1x and front-facing', () => {
+    scene();
+    const turned = turnedAndZoomed();
+    const chip = screen.getByRole('button', { name: 'Reset view' });
+    act(() => void fireEvent.click(chip));
+    tick(50);
+    expect(zoomK()).toBe(1);
+    expect(pose()).toEqual({ ...turned, yaw: 0, pitch: 0 });
+  });
+
+  it('the reset, unzoomed and turned: front-facing at once, the zoom untouched, and it stays there', () => {
+    scene();
+    drag({ x: 400, y: 200 }, { x: 60, y: 200 }, { button: 2, steps: 10 });
+    tick(500);
+    const turned = pose();
+    expect(turned.yaw).toBeGreaterThan(5 * DEG);
+    act(() => jog().reset!());
+    expect(pose()).toEqual({ ...turned, yaw: 0 });
+    expect(zoomK()).toBe(1);
+    tick(1000);
+    expect(pose()).toEqual({ ...turned, yaw: 0 });
+  });
+
+  it('a finger on the scene has the view: the reset is refused, the facing and the focus left to that finger\'s lift', () => {
+    scene();
+    drag({ x: 400, y: 200 }, { x: 60, y: 200 }, { button: 2, steps: 10 });
+    tick(500);
+    const turned = pose();
+    const focus = host().dataset.focus;
+    down(5, { x: 200, y: 200 });
+    act(() => jog().reset!());
+    expect(pose()).toEqual(turned);
+    expect(host().dataset.focus).toBe(focus);
+    up(5, { x: 200, y: 200 });
+    tick(500);
+    expect(pose()).toEqual(turned);
+  });
+
+  it('R5 a: the room\'s double-tap, zoomed and turned, goes back to 1x and leaves the facing alone', () => {
+    scene();
+    const turned = turnedAndZoomed();
+    for (let i = 0; i < 2; i++) {
+      down(21 + i, { x: 220, y: 200 }, { pointerType: 'touch' });
+      up(21 + i, { x: 220, y: 200 });
+      tick(60);
+    }
+    tick(1000);
+    expect(zoomK()).toBe(1);
+    expect(pose()).toEqual(turned);
+  });
+
+  it('N1 hint threshold at the scene: an unzoomed turn of 11 deg is resettable, one of 9 deg is not', () => {
+    const resettable = () => useNavHint.getState().resettable;
+    scene();
+    const turnTo = (deg: number) => {
+      act(() => jog().reset!());
+      tick(50);
+      drag({ x: 300, y: 200 }, { x: 300 - Math.tan(deg * DEG) * cam().focalPx, y: 200 }, { button: 2, steps: 4 });
+      tick(500);
+      return Math.abs(pose().yaw) / DEG;
+    };
+    const nine = turnTo(9);
+    expect(nine).toBeGreaterThan(8);
+    expect(nine).toBeLessThan(10);
+    expect(resettable(), `${nine} deg off front`).toBe(false);
+    const eleven = turnTo(11);
+    expect(eleven).toBeGreaterThan(10);
+    expect(eleven).toBeLessThan(12);
+    expect(resettable(), `${eleven} deg off front`).toBe(true);
+  });
+
+  it('N1 hint: the scene says when the view is resettable: zoomed, or turned past 10 deg; not after the reset; not once gone', () => {
+    const resettable = () => useNavHint.getState().resettable;
+    const { unmount } = scene();
+    expect(resettable()).toBe(false);
+    // a 5 deg look is a glance: not off-front
+    drag({ x: 300, y: 200 }, { x: 300 - Math.tan(5 * DEG) * cam().focalPx, y: 200 }, { button: 2, steps: 4 });
+    tick(500);
+    expect(Math.abs(pose().yaw)).toBeGreaterThan(3 * DEG);
+    expect(resettable()).toBe(false);
+    act(() => jog().reset!());
+    turnedAndZoomed();
+    expect(resettable()).toBe(true);
+    act(() => jog().reset!());
+    tick(50);
+    expect(resettable()).toBe(false);
+    drag({ x: 400, y: 200 }, { x: 60, y: 200 }, { button: 2, steps: 10 });
+    tick(500);
+    expect(resettable()).toBe(true);
+    unmount();
+    expect(resettable()).toBe(false);
   });
 });

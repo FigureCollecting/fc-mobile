@@ -38,7 +38,7 @@ const hold = (page: Page, ms: number) =>
   );
 
 /** The case in Free camera (the default) at `size`; the prefs are seeded once a tab, so a reload keeps what the page saved. */
-async function openFree(page: Page, size: { width: number; height: number }) {
+async function openFree(page: Page, size: { width: number; height: number }, query = '/?layout=case&fx=40') {
   await page.addInitScript(() => {
     if (sessionStorage.getItem('seeded') === '1') return;
     sessionStorage.setItem('seeded', '1');
@@ -47,7 +47,7 @@ async function openFree(page: Page, size: { width: number; height: number }) {
     localStorage.setItem('fc-case-prefs', JSON.stringify({ view: 'wall', clearanceMm: 0 }));
   });
   await page.setViewportSize(size);
-  await page.goto('/?layout=case&fx=40');
+  await page.goto(query);
   await ready(page);
 }
 
@@ -65,6 +65,47 @@ async function ready(page: Page) {
 type Cam = { x: number; y: number; z: number; yaw: number; pitch: number };
 const cameraOf = async (page: Page) => JSON.parse((await page.locator('.cabinet-scene').getAttribute('data-camera'))!) as Cam;
 const rocker = depth;
+
+// NAV-DOLLY (Ross 11-22: "I hit the rack and stop... cannot move closer"): on the Fold8's cover, a dense wall of
+// KLINGSBOs and the eye below the framing's height, the walk in passed the GPU ceiling some 450 mm short of the doors
+// (the open mesh shelves alone cost 1.7 viewports there) and the Z rail stopped. The scene now coarsens to fit (its mesh
+// shelves first), so the rail takes the eye to the shelves' margin.
+for (const lowerMm of [0, 200]) {
+  test(`NAV-DOLLY fold8-cover, a dense wall, the eye ${lowerMm} mm below the framing's height: the Z rail at full reach takes the eye to the shelves' margin`, async ({ page }) => {
+    test.setTimeout(90_000);
+    const cover = CASE_VIEWPORTS.find((v) => v.name === 'fold8-cover')!;
+    await openFree(page, cover, '/?layout=case&fx=170&fxbranch=framed&fxwidth=narrow&labels=1');
+    const scene = page.locator('.cabinet-scene');
+    const f = await touchFingers(page);
+    const c0 = await cameraOf(page);
+    if (lowerMm > 0) {
+      // the hat, thumb down, until the eye is that much lower
+      const h = await centreOf(hat(page));
+      await f.down(1, h.x, h.y);
+      await f.to(1, h.x, h.y + JOG_FULL_PX / 2, 6);
+      await expect.poll(async () => (await cameraOf(page)).y, { intervals: [50], timeout: 20_000 }).toBeLessThanOrEqual(c0.y - lowerMm);
+      await f.up(1);
+      await settle(page);
+    }
+    const boxes = JSON.parse((await scene.getAttribute('data-wall'))!) as number[][];
+    // the fronts' margin: 100 mm (EYE_MARGIN_MM) off the cabinets' feet
+    const margin = Math.max(...boxes.map((b) => b[4])) + 100;
+    const at = await centreOf(rocker(page));
+    await f.down(2, at.x, at.y);
+    await f.to(2, at.x, at.y - DEPTH_FULL_PX, 6);
+    await expect.poll(async () => (await cameraOf(page)).z, { intervals: [100], timeout: 30_000 }).toBeLessThanOrEqual(margin + 1);
+    await hold(page, 300);
+    await expect(scene, 'the furniture, not the budget, holds it').toHaveAttribute('data-dolly-held', 'room');
+    await f.up(2);
+    await settle(page, 500);
+    const c1 = await cameraOf(page);
+    expect(c1.z).toBeGreaterThanOrEqual(margin);
+    expect(c1.z).toBeLessThanOrEqual(margin + 1);
+    // close in, the mesh shelves are drawn coarser than the figures' scene, never the other way
+    const [s, mesh] = [Number(await scene.getAttribute('data-px-per-mm')), Number(await scene.getAttribute('data-mesh-px-per-mm'))];
+    expect(mesh).toBeLessThanOrEqual(s);
+  });
+}
 
 for (const panel of PANELS) {
   test(`NAV-DEPTH-3 ${panel.name}: the Z rail left of the hat: up moves closer, down backs away, x kept; the lift stops it`, async ({ page }) => {
@@ -158,6 +199,114 @@ for (const panel of PANELS) {
       await f.up(2);
     });
   }
+
+  // LOD-HOLD (Ross 11-22): the rail held still after an approach draws the figures as sharp as its lift does, before the
+  // lift. The longest frame around that rest render and around the lift's render are recorded (annotations), not gated
+  test(`LOD-HOLD ${panel.name}: held still after an approach, the figures are as sharp as the lift draws them`, async ({ page }, testInfo) => {
+    await openFree(page, panel);
+    const sharpest = () =>
+      page.evaluate(() => Math.max(...Array.from(document.querySelectorAll<HTMLElement>('button.cab-figure')).map((b) => Number(b.style.getPropertyValue('--s')))));
+    // every frame's time from here on, to find the longest around each render
+    await page.evaluate(() => {
+      const w = window as unknown as { __frames: number[] };
+      w.__frames = [];
+      const on = (t: number) => {
+        w.__frames.push(t);
+        requestAnimationFrame(on);
+      };
+      requestAnimationFrame(on);
+    });
+    const now = () => page.evaluate(() => performance.now());
+    const longest = (t0: number, t1: number) =>
+      page.evaluate(
+        ([a, b]) => {
+          const f = (window as unknown as { __frames: number[] }).__frames.filter((t) => t >= a && t <= b);
+          return Math.max(...f.slice(1).map((t, i) => t - f[i]));
+        },
+        [t0, t1],
+      );
+    const far = await sharpest();
+    const at = await centreOf(rocker(page));
+    const f = await touchFingers(page);
+    await f.down(1, at.x, at.y);
+    await f.to(1, at.x, at.y - DEPTH_FULL_PX, 6);
+    await hold(page, 600);
+    // back to the centre, still held: the eye rests
+    await f.to(1, at.x, at.y, 6);
+    const rested = await now();
+    await hold(page, 800);
+    await expect(page.locator('.cabinet-scene')).toHaveAttribute('data-gesture', 'depth');
+    const held = await sharpest();
+    const restMs = await longest(rested, rested + 800);
+    expect(held, 'sharper at rest, before the lift').toBeGreaterThan(far);
+    // still held: nothing more is drawn (no figure restyled, no camera written), so no render loop at rest
+    const redrawn = await page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          let n = 0;
+          const scene = document.querySelector('.cabinet-scene')!;
+          const o = new MutationObserver((records) => {
+            n += records.filter((r) => r.attributeName === 'data-camera' || (r.target as Element).matches('button.cab-figure')).length;
+          });
+          o.observe(scene, { attributes: true, subtree: true, attributeFilter: ['style', 'data-camera'] });
+          setTimeout(() => {
+            o.disconnect();
+            resolve(n);
+          }, 1000);
+        }),
+    );
+    expect(redrawn, 'nothing redrawn while held still').toBe(0);
+    await f.up(1);
+    const lifted = await now();
+    await hold(page, 800);
+    expect(await sharpest(), 'the lift draws them no sharper').toBe(held);
+    const liftMs = await longest(lifted, lifted + 800);
+    const measured = JSON.stringify({ panel: panel.name, far, held, restLongestFrameMs: restMs, liftLongestFrameMs: liftMs });
+    testInfo.annotations.push({ type: 'lod-hold', description: measured });
+    console.log(`lod-hold ${measured}`);
+  });
+
+  // LOD-STEP (Ross 11-24): on a long approach the figures sharpen on the way in, before the rail rests; the room's faces
+  // keep their px per mm till the rest render (a step-up re-rasters the figures only)
+  test(`LOD-STEP ${panel.name}: a long approach sharpens the figures while the eye still closes in`, async ({ page }) => {
+    await openFree(page, panel);
+    // every frame: the eye's z, the sharpest figure's px per mm and the room's
+    await page.evaluate(() => {
+      const w = window as unknown as { __seen: { t: number; z: number; figures: number; room: number }[] };
+      w.__seen = [];
+      const scene = document.querySelector<HTMLElement>('.cabinet-scene')!;
+      const root = document.querySelector<HTMLElement>('.cabinet-scene__root')!;
+      const on = (t: number) => {
+        const figures = Math.max(...Array.from(scene.querySelectorAll<HTMLElement>('button.cab-figure')).map((b) => Number(b.style.getPropertyValue('--s'))));
+        w.__seen.push({ t, z: JSON.parse(scene.dataset.camera!).z, figures, room: Number(root.style.getPropertyValue('--s')) });
+        requestAnimationFrame(on);
+      };
+      requestAnimationFrame(on);
+    });
+    const at = await centreOf(rocker(page));
+    const f = await touchFingers(page);
+    await f.down(1, at.x, at.y);
+    await f.to(1, at.x, at.y - DEPTH_FULL_PX / 2, 6);
+    // A step-up re-rasters the figures only, so the figures' px per mm pulls 1.5x ahead of the room's. A full render on
+    // the way in (a re-cull, or a loaded runner's frame over REST_RENDER_MS letting the rest timer fire) sharpens both and
+    // keeps their ratio, so the ratio is the step-up's mark, not the figures' --s alone. Held till it shows (a loaded
+    // runner's long frames move the eye less a frame, JOG_MAX_STEP_MS), then on a little: the near stop is far past it.
+    await page.waitForFunction(() => {
+      const seen = (window as unknown as { __seen: { figures: number; room: number }[] }).__seen;
+      return seen.some((s) => s.figures / s.room >= 1.5 * (seen[0].figures / seen[0].room));
+    }, undefined, { timeout: 20_000 }).catch(() => undefined);
+    await hold(page, 400);
+    await f.up(1);
+    const seen = await page.evaluate(() => (window as unknown as { __seen: { t: number; z: number; figures: number; room: number }[] }).__seen);
+    const ahead = seen[0].figures / seen[0].room;
+    const stepped = seen.findIndex((s) => s.figures / s.room >= 1.5 * ahead);
+    // what changed and when, for a failure's reading: frame time, z, figures, room, and the longest frame
+    const changes = seen.filter((s, i) => i === 0 || s.figures !== seen[i - 1].figures || s.room !== seen[i - 1].room);
+    const longest = Math.max(...seen.slice(1).map((s, i) => s.t - seen[i].t));
+    console.log(`lod-step ${panel.name} longest frame ${longest.toFixed(1)} ms; ${changes.map((s) => `${(s.t - seen[0].t).toFixed(0)}ms z${s.z.toFixed(0)} f${s.figures.toFixed(3)} r${s.room.toFixed(3)}`).join(' | ')}`);
+    expect(stepped, 'sharper figures, the room as it was').toBeGreaterThan(0);
+    expect(Math.min(...seen.slice(stepped + 1).map((s) => s.z)), 'the eye still closing in').toBeLessThan(seen[stepped].z);
+  });
 
   // chal1 NOTE-1 (ruled a fix): the capture released mid-push and the finger lifted off the rocker: no lift reaches it, so
   // the lost capture springs it back and stops the drive

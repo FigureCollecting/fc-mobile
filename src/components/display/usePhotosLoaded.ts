@@ -19,8 +19,8 @@ export const PHOTO_LANDING_BATCH_MS = 100;
  */
 export function usePhotosLoaded(urls: readonly string[], imagesComplete: boolean): ReadonlyMap<string, boolean> {
   const loaded = useRef(new Map<string, boolean>());
-  /** Asked for: in flight, or loaded. */
-  const asked = useRef(new Map<string, HTMLImageElement>());
+  /** Asked for and not answered yet. An image is held no longer: a long walk passes thousands (e2e/screens/case-memory). */
+  const inFlight = useRef(new Map<string, HTMLImageElement>());
   /** Of the photos now in view, those that failed and were not asked for since. */
   const failed = useRef(new Set<string>());
   const batch = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -29,8 +29,13 @@ export function usePhotosLoaded(urls: readonly string[], imagesComplete: boolean
   const [, told] = useState(0);
   const ask = (url: string, again = false) => {
     const img = new Image();
-    asked.current.set(url, img);
+    inFlight.current.set(url, img);
+    const answered = () => {
+      img.onload = img.onerror = null;
+      inFlight.current.delete(url);
+    };
     img.onload = () => {
+      answered();
       loaded.current.set(url, again);
       batch.current ??= setTimeout(() => {
         batch.current = undefined;
@@ -38,7 +43,7 @@ export function usePhotosLoaded(urls: readonly string[], imagesComplete: boolean
       }, PHOTO_LANDING_BATCH_MS);
     };
     img.onerror = () => {
-      asked.current.delete(url);
+      answered();
       if (inView.current.includes(url)) failed.current.add(url);
     };
     img.src = url;
@@ -48,7 +53,7 @@ export function usePhotosLoaded(urls: readonly string[], imagesComplete: boolean
   };
   useEffect(() => {
     for (const url of [...failed.current]) if (!urls.includes(url)) failed.current.delete(url);
-    for (const url of urls) if (!asked.current.has(url) && !failed.current.has(url)) ask(url);
+    for (const url of urls) if (![loaded, inFlight, failed].some((r) => r.current.has(url))) ask(url);
   }, [urls.join('\n')]);
   useEffect(() => {
     const again = () => [...failed.current].forEach(askAgain);
@@ -68,7 +73,7 @@ export function usePhotosLoaded(urls: readonly string[], imagesComplete: boolean
   useEffect(
     () => () => {
       clearTimeout(batch.current);
-      for (const img of asked.current.values()) img.onload = img.onerror = null;
+      for (const img of inFlight.current.values()) img.onload = img.onerror = null;
     },
     [],
   );

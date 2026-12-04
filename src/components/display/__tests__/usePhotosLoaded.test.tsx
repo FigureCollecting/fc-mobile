@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/preact';
 import { PHOTO_LANDING_BATCH_MS, usePhotosLoaded } from '../usePhotosLoaded';
@@ -35,6 +37,16 @@ const answer = (how: 'load' | 'fail', only?: string) =>
   });
 const fire = (on: EventTarget, type: string) => act(() => void on.dispatchEvent(new Event(type)));
 const visibility = (state: DocumentVisibilityState) => vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
+
+/** A garbage collection, once this job and its weak references' hold are over. */
+async function collected() {
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+  for (let i = 0; i < 3; i++) {
+    await new Promise((r) => setTimeout(r, 0));
+    gc();
+  }
+}
 
 function photos(urls: readonly string[], imagesComplete = true) {
   return renderHook((p: { urls: readonly string[]; imagesComplete: boolean }) => new Map(usePhotosLoaded(p.urls, p.imagesComplete)), {
@@ -129,6 +141,32 @@ describe('usePhotosLoaded: a photo that failed is asked for again', () => {
     expect(images.asked).toEqual([A, B]);
     rerender({ urls: [A, B], imagesComplete: true });
     expect(images.asked).toEqual([A, B, A]);
+  });
+
+  it('once a photo loads or fails, its image is let go: no element held, no handler on it, however many the walk has passed', async () => {
+    const { rerender } = photos([]);
+    let handlers = 0;
+    // weakly, so that what a garbage collection leaves is what the hook holds
+    const made: WeakRef<FakeImage>[] = [];
+    // (a function of its own, so this test's frame keeps none of them)
+    const pass = (i: number) => {
+      rerender({ urls: [`https://images.test/${i}.webp`], imagesComplete: true });
+      const [img] = images.waiting;
+      made.push(new WeakRef(img));
+      answer(i % 2 ? 'load' : 'fail');
+      handlers += Number(img.onload !== null) + Number(img.onerror !== null);
+    };
+    for (let i = 0; i < 20; i++) pass(i);
+    // the last one is still in flight: that one is held, so the collection below can tell
+    rerender({ urls: [A], imagesComplete: true });
+    made.push(new WeakRef(images.waiting.pop()!));
+    vi.useRealTimers();
+    await collected();
+    const alive = made.flatMap((r) => r.deref()?.src ?? []);
+    expect({ handlers, alive }).toEqual({ handlers: 0, alive: [A] });
+    // and what loaded is remembered all the same: back in view, it is not asked for again
+    rerender({ urls: ['https://images.test/1.webp'], imagesComplete: true });
+    expect(images.asked).toHaveLength(21);
   });
 
   it('the case left: its listeners are gone, and a photo answering late does nothing', () => {

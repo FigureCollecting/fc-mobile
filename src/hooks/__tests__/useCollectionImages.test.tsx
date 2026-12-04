@@ -15,7 +15,7 @@ import { seedFigures } from '../../local/__tests__/seedFigures';
 import { localSession } from '../../local/session';
 import { headOf } from '../../sync/__tests__/engineSupport';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
-import { ABSENT_RECHECK_MS, OWNED_MEDIA_CACHE, recallImages, rememberImages, syncKeptImages } from '../../media/keptImages';
+import { ABSENT_RECHECK_MS, OWNED_MEDIA_CACHE, onImageKept, recallImages, rememberImages, syncKeptImages } from '../../media/keptImages';
 import { installFakeLocks } from '../../test/fakeLocks';
 
 const D = 'https://images.figurecollecting.com/d';
@@ -869,6 +869,555 @@ describe('useCollectionImages', () => {
     expect(result.current.size).toBe(0);
   });
 
+  // LISTLESS-RECHECK (PICS 11-22: the same figures stood as plates on two devices for a long time, the case view left open): a
+  // figure whose list came back empty (the spine had no display copy of it yet) was never asked about again until a new sync.
+  describe('a figure the sync found no image for (LISTLESS-RECHECK)', { timeout: 30_000 }, () => {
+    const MIN = 60_000;
+    const listed = (i: number, c: string) => ({ headId: headOf(i), images: [{ derivativeId: c.repeat(64), role: 'gallery', primary: true, url: url(c), width: 550, height: 800 }] });
+    type Rig = Awaited<ReturnType<typeof localRig>>;
+    /**
+     * Figure 0 listed from the first; figures 1.. listed once `derived` names them. Each call answers only the heads it asks
+     * about; `hold` makes a call wait until released, `failing` makes it fail.
+     */
+    const spine = (r: Rig) => {
+      const s = { derived: new Set<number>(), failing: false, hold: undefined as Promise<void> | undefined };
+      r.clients.getProductImages.mockImplementation(async (req: { headIds: string[] }, opts?: { signal?: AbortSignal }) => {
+        // a held call ends when released, or fails when its signal aborts, as a Connect call does
+        if (s.hold !== undefined) await Promise.race([s.hold, new Promise((_res, rej) => opts?.signal?.addEventListener('abort', () => rej(opts.signal!.reason)))]);
+        if (s.failing) throw new ConnectError('blip', Code.Unavailable);
+        const products = [listed(0, 'a'), ...[...s.derived].map((i) => listed(i, String.fromCharCode(97 + i)))];
+        return create(GetProductImagesResponseSchema, { products: products.filter((p) => req.headIds.includes(p.headId)) });
+      });
+      return s;
+    };
+    const idle = (client: QueryClient) =>
+      waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['local', 'kept-images'], fetchStatus: 'idle', predicate: (q) => q.state.data !== undefined })).toHaveLength(1));
+    /** The case view open on `n` figures, its sync done (only figure 0 listed), and the clock held there. */
+    const open = async (n = 2) => {
+      const r = await localRig();
+      const s = spine(r);
+      await seedFigures(r, Array.from({ length: n }, (_, i) => ({ title: `F${i}` })));
+      const client = appClient();
+      const view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(client) });
+      await waitFor(() => expect(view.result.current.get(headOf(0))?.url).toBe(url('a')), { timeout: 3000 });
+      await idle(client);
+      await settle();
+      const t0 = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+      restoreClock = () => clock.mockRestore();
+      /** The engine's pass `min` minutes after the sync. */
+      const passAt = async (min: number, trigger: 'poll' | 'visible' = 'poll') => {
+        clock.mockReturnValue(t0 + min * MIN);
+        r.clock.advance(MIN);
+        await r.engine.trigger(trigger);
+        await quiet();
+      };
+      const calls = () => r.clients.getProductImages.mock.calls.length;
+      const asked = (n: number) => (r.clients.getProductImages.mock.calls[n - 1]![0] as { headIds: string[] }).headIds;
+      return { r, s, client, view, passAt, calls, asked, clock };
+    };
+    let restoreClock = () => {};
+    afterEach(() => {
+      restoreClock();
+      restoreClock = () => {};
+      delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+    });
+
+    it('is asked about again, alone, by the first pass ten minutes after the sync, and its photo shown; not before, and not again once listed', async () => {
+      const { s, view, passAt, calls, asked } = await open();
+      expect(calls()).toBe(1);
+      s.derived.add(1);
+      for (const min of [1, 5, 9]) {
+        await passAt(min);
+        expect(calls()).toBe(1);
+      }
+      expect(view.result.current.has(headOf(1))).toBe(false);
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(calls()).toBe(2);
+      expect(asked(2)).toEqual([headOf(1)]);
+      expect(view.result.current.get(headOf(0))?.url).toBe(url('a'));
+      expect(imagesComplete(view.result.current)).toBe(true);
+      // listed: nothing is asked about it again
+      for (const min of [30, 60, 120]) await passAt(min);
+      expect(calls()).toBe(2);
+    });
+
+    it('one still without an image is asked about again after a wait that doubles, at most an hour: 10, 30, 70, 130, 190 min', async () => {
+      const { passAt, calls, asked } = await open();
+      const seen: [number, number][] = [];
+      for (const min of [10, 29, 30, 69, 70, 129, 130, 189, 190]) {
+        await passAt(min);
+        seen.push([min, calls()]);
+      }
+      expect(seen).toEqual([
+        [10, 2],
+        [29, 2],
+        [30, 3],
+        [69, 3],
+        [70, 4],
+        [129, 4],
+        [130, 5],
+        [189, 5],
+        [190, 6],
+      ]);
+      expect(asked(6)).toEqual([headOf(1)]);
+    });
+
+    it('asks only about those still without an image: one listed since leaves them, one call for the rest', async () => {
+      const { s, view, passAt, calls, asked } = await open(3);
+      s.derived.add(1);
+      await passAt(10);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(asked(2)).toEqual([headOf(1), headOf(2)]);
+      s.derived.add(2);
+      await passAt(29);
+      expect(calls()).toBe(2);
+      await passAt(30);
+      await waitFor(() => expect(view.result.current.get(headOf(2))?.url).toBe(url('c')), { timeout: 3000 });
+      expect(asked(3)).toEqual([headOf(2)]);
+      expect(view.result.current.get(headOf(1))?.url).toBe(url('b'));
+      await passAt(200);
+      expect(calls()).toBe(3);
+    });
+
+    it('a hidden page asks nothing; the pass on its return asks, the wait being over', async () => {
+      const { s, view, passAt, calls, asked } = await open();
+      s.derived.add(1);
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      await passAt(11);
+      await passAt(40);
+      expect(calls()).toBe(1);
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      await passAt(41, 'visible');
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(calls()).toBe(2);
+      expect(asked(2)).toEqual([headOf(1)]);
+    });
+
+    it('asks nothing more while its call is under way; the photo shown once it answers', async () => {
+      const { s, view, passAt, calls } = await open();
+      s.derived.add(1);
+      let release!: () => void;
+      s.hold = new Promise<void>((res) => (release = res));
+      await passAt(11);
+      await waitFor(() => expect(calls()).toBe(2));
+      await passAt(12);
+      await passAt(25);
+      setFetchOrder([headOf(1)]);
+      await quiet();
+      expect(calls()).toBe(2);
+      s.hold = undefined;
+      release();
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(calls()).toBe(2);
+    });
+
+    it('the case view going away while its call is under way aborts the call and asks nothing more', async () => {
+      const { r, s, view, passAt, calls } = await open();
+      s.derived.add(1);
+      s.hold = new Promise<void>(() => {});
+      await passAt(11);
+      await waitFor(() => expect(calls()).toBe(2));
+      const call = r.clients.getProductImages.mock.calls[1]![1] as { signal: AbortSignal };
+      expect(call.signal.aborted).toBe(false);
+      view.unmount();
+      expect(call.signal.aborted).toBe(true);
+      s.hold = undefined;
+      await passAt(40);
+      expect(calls()).toBe(2);
+    });
+
+    it('a call that fails leaves the case as it was and is asked again a wait later, not at the next pass', async () => {
+      const { s, view, passAt, calls, asked } = await open();
+      s.derived.add(1);
+      s.failing = true;
+      await passAt(11);
+      expect(calls()).toBe(2);
+      expect(view.result.current.get(headOf(0))?.url).toBe(url('a'));
+      expect(view.result.current.has(headOf(1))).toBe(false);
+      expect(imagesComplete(view.result.current)).toBe(true);
+      s.failing = false;
+      await passAt(12);
+      await passAt(20);
+      expect(calls()).toBe(2);
+      await passAt(21);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(calls()).toBe(3);
+      expect(asked(3)).toEqual([headOf(1)]);
+    });
+
+    it('another document\'s sync holding the lock: it asks nothing, and the next pass after asks', async () => {
+      const uninstall = installFakeLocks();
+      try {
+        const { s, view, passAt, calls } = await open();
+        s.derived.add(1);
+        let answer!: () => void;
+        // another document's sync of the same figures, reading its lists
+        const list = await recallImages(headOf(0), storage);
+        const other = syncKeptImages([headOf(0), headOf(1)], async () => {
+          await new Promise<void>((res) => (answer = res));
+          return new Map([[headOf(0), list!.map((i) => ({ ...i, derivativeId: i.url.slice(-64), $typeName: 'fc.api.v1.ProductImage' }) as never)]]);
+        }, { storage, lockWaitMs: 60 * MIN });
+        await settle();
+        await passAt(11);
+        expect(calls()).toBe(1);
+        answer();
+        await other;
+        await passAt(12);
+        await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+        expect(calls()).toBe(2);
+      } finally {
+        uninstall();
+      }
+    });
+
+    it('a fill in between (another figure\'s image the link refused at the sync) keeps it owed: still asked about at ten minutes', async () => {
+      let refusing = true;
+      storage = fakeCaches(async (req) => (refusing && req.url === url('a') ? new Response('', { status: 503 }) : new Response('img')));
+      vi.stubGlobal('caches', storage);
+      vi.stubGlobal('fetch', storage.fetch);
+      const r = await localRig();
+      const s = spine(r);
+      await seedFigures(r, [{ title: 'F0' }, { title: 'F1' }]);
+      const client = appClient();
+      const view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(client) });
+      await waitFor(() => expect(storage.added.filter((q) => q.url === url('a'))).toHaveLength(1));
+      await idle(client);
+      await settle();
+      const t0 = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+      restoreClock = () => clock.mockRestore();
+      refusing = false;
+      clock.mockReturnValue(t0 + MIN);
+      r.clock.advance(MIN);
+      await r.engine.trigger('poll');
+      await waitFor(() => expect(view.result.current.get(headOf(0))?.url).toBe(url('a')), { timeout: 3000 });
+      expect(r.clients.getProductImages).toHaveBeenCalledTimes(1);
+      s.derived.add(1);
+      clock.mockReturnValue(t0 + 11 * MIN);
+      r.clock.advance(MIN);
+      await r.engine.trigger('poll');
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(r.clients.getProductImages).toHaveBeenCalledTimes(2);
+      expect((r.clients.getProductImages.mock.calls[1]![0] as { headIds: string[] }).headIds).toEqual([headOf(1)]);
+    });
+
+    it('a figure listed but whose image is refused: the photo comes with a later fill, its list not asked again', async () => {
+      let refusing = true;
+      storage = fakeCaches(async (req) => (refusing && req.url === url('b') ? new Response('', { status: 503 }) : new Response('img')));
+      vi.stubGlobal('caches', storage);
+      vi.stubGlobal('fetch', storage.fetch);
+      const { s, view, passAt, calls } = await open();
+      s.derived.add(1);
+      await passAt(11);
+      await waitFor(() => expect(storage.added.filter((q) => q.url === url('b'))).toHaveLength(1));
+      await waitFor(() => expect(imagesComplete(view.result.current)).toBe(false));
+      expect(view.result.current.has(headOf(1))).toBe(false);
+      refusing = false;
+      await passAt(13);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(calls()).toBe(2);
+    });
+
+    /** Another document's sync, past its read of the lists, telling this one (its tellKeptSync); resolves once this case view answered again from kept. */
+    const toldBySync = async (view: { result: { current: ReadonlyMap<string, unknown> } }, client: QueryClient, end: 'synced' | 'stopped' = 'synced') => {
+      const before = view.result.current;
+      const other = new BroadcastChannel('fc-owned-images');
+      other.postMessage(end);
+      other.close();
+      await waitFor(() => expect(view.result.current).not.toBe(before), { timeout: 3000 });
+      await idle(client);
+      await settle();
+    };
+
+    it('CHAL1-P2: answered again from another document\'s sync, the case view still owes the recheck: asked at ten minutes', async () => {
+      const { s, view, client, passAt, calls, asked } = await open();
+      s.derived.add(1);
+      await toldBySync(view, client);
+      expect(calls()).toBe(1);
+      await passAt(9);
+      expect(calls()).toBe(1);
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(calls()).toBe(2);
+      expect(asked(2)).toEqual([headOf(1)]);
+    });
+
+    it('answered again from another document\'s sync that stopped part way, the case view still owes the recheck', async () => {
+      const { s, view, client, passAt, calls, asked } = await open();
+      s.derived.add(1);
+      await toldBySync(view, client, 'stopped');
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(calls()).toBe(2);
+      expect(asked(2)).toEqual([headOf(1)]);
+    });
+
+    it('answered again from another document\'s sync, the wait so far carries over: not asked before it ends', async () => {
+      const { view, client, passAt, calls } = await open();
+      await passAt(10);
+      expect(calls()).toBe(2);
+      // the next is due at +30 (the wait doubled to 20 min)
+      await toldBySync(view, client);
+      await passAt(29);
+      expect(calls()).toBe(2);
+      await passAt(30);
+      expect(calls()).toBe(3);
+    });
+
+    it('CHAL2-P7: the wait itself carries over another document\'s sync, not only when it ends: 10, 30, then 70 (not 50)', async () => {
+      const { view, client, passAt, calls } = await open();
+      await passAt(10);
+      expect(calls()).toBe(2);
+      // due +30 with a wait of 20; another document's sync re-answers this case view
+      await toldBySync(view, client);
+      await passAt(30);
+      expect(calls()).toBe(3);
+      for (const min of [50, 69]) {
+        await passAt(min);
+        expect(calls()).toBe(3);
+      }
+      await passAt(70);
+      expect(calls()).toBe(4);
+    });
+
+    it('CHAL2-P5: a figure another document delists joins the owed set with the wait carried: both asked when it ends, not before', async () => {
+      const { view, client, passAt, calls, asked } = await open();
+      await passAt(10);
+      expect(calls()).toBe(2);
+      // due +30 (wait 20); another document's sync then finds figure 0's list empty
+      await rememberImages(headOf(0), [], storage);
+      await toldBySync(view, client);
+      expect(view.result.current.has(headOf(0))).toBe(false);
+      await passAt(29);
+      expect(calls()).toBe(2);
+      await passAt(30);
+      await waitFor(() => expect(view.result.current.get(headOf(0))?.url).toBe(url('a')), { timeout: 3000 });
+      expect(calls()).toBe(3);
+      expect([...asked(3)].sort()).toEqual([headOf(0), headOf(1)].sort());
+    });
+
+    it('a sync of its own starts the wait again from ten minutes (only another document\'s carries it over)', async () => {
+      const { view, client, passAt, calls, asked } = await open();
+      await passAt(10);
+      expect(calls()).toBe(2);
+      // the next was due at +30 (the wait doubled to 20 min); a sync of this case view at +15 asks every list again
+      await passAt(15);
+      const before = view.result.current;
+      await act(() => {
+        void client.invalidateQueries({ queryKey: ['local', 'kept-images'] });
+      });
+      await waitFor(() => expect(view.result.current).not.toBe(before), { timeout: 3000 });
+      await idle(client);
+      await settle();
+      expect(calls()).toBe(3);
+      expect(asked(3)).toEqual([headOf(0), headOf(1)]);
+      await passAt(24);
+      expect(calls()).toBe(3);
+      await passAt(26);
+      expect(calls()).toBe(4);
+      expect(asked(4)).toEqual([headOf(1)]);
+    });
+
+    it('a figure another document\'s sync left with no list (its list come back empty) is owed a recheck here too', async () => {
+      const { view, client, passAt, calls, asked } = await open(1);
+      // the sync here listed every figure: nothing owed
+      await passAt(11);
+      expect(calls()).toBe(1);
+      await rememberImages(headOf(0), [], storage);
+      await toldBySync(view, client);
+      expect(view.result.current.has(headOf(0))).toBe(false);
+      await passAt(20);
+      expect(calls()).toBe(1);
+      await passAt(22);
+      await waitFor(() => expect(view.result.current.get(headOf(0))?.url).toBe(url('a')), { timeout: 3000 });
+      expect(calls()).toBe(2);
+      expect(asked(2)).toEqual([headOf(0)]);
+    });
+
+    /** The case view open on two figures, figure 0's image answered `status` at the sync (404: its display copy not made yet); the clock held there. */
+    const openAbsent = async (status = 404) => {
+      const state = { absent: true };
+      storage = fakeCaches(async (req) => (state.absent && req.url === url('a') ? new Response('', { status }) : new Response('img')));
+      vi.stubGlobal('caches', storage);
+      vi.stubGlobal('fetch', storage.fetch);
+      const r = await localRig();
+      const s = spine(r);
+      await seedFigures(r, [{ title: 'F0' }, { title: 'F1' }]);
+      const client = appClient();
+      const view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(client) });
+      await waitFor(() => expect(storage.added.filter((q) => q.url === url('a'))).toHaveLength(1));
+      await idle(client);
+      await settle();
+      const t0 = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+      restoreClock = () => clock.mockRestore();
+      const passAt = async (min: number) => {
+        clock.mockReturnValue(t0 + min * MIN);
+        r.clock.advance(MIN);
+        await r.engine.trigger('poll');
+        await quiet();
+      };
+      return { state, s, view, passAt };
+    };
+
+    it('CHAL1-P3: the 404 recheck falling due with the listless one is still made by that same pass', async () => {
+      const { state, s, view, passAt } = await openAbsent();
+      state.absent = false;
+      s.derived.add(1);
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(0))?.url).toBe(url('a')), { timeout: 3000 });
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(storage.added.filter((q) => q.url === url('a'))).toHaveLength(2);
+    });
+
+    it('the 404 recheck due with a listless recheck that lists nothing is still made by that same pass', async () => {
+      const { state, view, passAt } = await openAbsent();
+      state.absent = false;
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(0))?.url).toBe(url('a')), { timeout: 3000 });
+      expect(view.result.current.has(headOf(1))).toBe(false);
+    });
+
+    it('a recheck the case view going away aborts fills nothing after it, the 404 due or not', async () => {
+      const { state, s, view, passAt } = await openAbsent();
+      state.absent = false;
+      s.derived.add(1);
+      s.hold = new Promise<void>(() => {});
+      await passAt(11);
+      expect(storage.added.filter((q) => q.url === url('a'))).toHaveLength(1);
+      view.unmount();
+      await settle();
+      await quiet();
+      expect(storage.added.filter((q) => q.url === url('a'))).toHaveLength(1);
+    });
+
+    it('CHAL1-P7: a recheck that lists something keeps the 404 owed: asked again once due, after the recheck', async () => {
+      const { state, s, view, passAt } = await openAbsent();
+      s.derived.add(1);
+      // the listless recheck lands figure 1 while figure 0's copy is still not made
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      await settle();
+      expect(view.result.current.has(headOf(0))).toBe(false);
+      state.absent = false;
+      await passAt(22);
+      await waitFor(() => expect(view.result.current.get(headOf(0))?.url).toBe(url('a')), { timeout: 3000 });
+    });
+
+    it('CHAL1-P5: a sync that left an image unfetched stays incomplete through a recheck that lists another figure', async () => {
+      // the refused image keeps failing; only the recheck lands something
+      const { s, view, passAt } = await openAbsent(503);
+      expect(imagesComplete(view.result.current)).toBe(false);
+      s.derived.add(1);
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(view.result.current.has(headOf(0))).toBe(false);
+      expect(imagesComplete(view.result.current)).toBe(false);
+    });
+
+    it('CHAL1-P8: once listed, a figure leaves the owed set: later passes draw no new answer', async () => {
+      const { s, view, passAt, calls } = await open();
+      s.derived.add(1);
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      await settle();
+      const landed = view.result.current;
+      for (const min of [31, 71, 131]) await passAt(min);
+      expect(calls()).toBe(2);
+      expect(view.result.current).toBe(landed);
+    });
+
+    // DESK1 (#150) with LISTLESS-RECHECK: a figure the recheck lists whose cut-out mask is not made yet (404). Its list is not
+    // asked again (the recheck owes only figures with no list), its mask is fetched again once, by the fill, after
+    // ABSENT_RECHECK_MS, and the case view's mask watch hears it stored once; the wait of a figure still without a list runs on.
+    it('a figure the recheck lists with its mask not made yet: the mask comes with one later fill, no list asked again, the other wait unchanged', async () => {
+      const mask = { absent: true };
+      storage = fakeCaches(async (req) => (mask.absent && req.url === url('e') ? new Response('', { status: 404 }) : new Response('img')));
+      vi.stubGlobal('caches', storage);
+      vi.stubGlobal('fetch', storage.fetch);
+      const heard: string[] = [];
+      const unhear = onImageKept((address) => heard.push(address));
+      try {
+        const { r, s, view, passAt, calls, asked } = await open(3);
+        const masked = { headId: headOf(1), images: [{ derivativeId: 'b'.repeat(64), role: 'gallery', primary: true, url: url('b'), width: 550, height: 800, mask: { maskId: 'e'.repeat(64), contentType: 'image/png', url: url('e') } }] };
+        r.clients.getProductImages.mockImplementation(async (req: { headIds: string[] }) => {
+          if (s.failing) throw new ConnectError('blip', Code.Unavailable);
+          const products = [listed(0, 'a'), ...(s.derived.has(1) ? [masked] : [])];
+          return create(GetProductImagesResponseSchema, { products: products.filter((p) => req.headIds.includes(p.headId)) });
+        });
+        const fetched = (c: string) => storage.added.filter((q) => q.url === url(c)).length;
+        s.derived.add(1);
+        await passAt(10);
+        await waitFor(() => expect(view.result.current.get(headOf(1))).toMatchObject({ url: url('b'), maskUrl: url('e') }), { timeout: 3000 });
+        await settle();
+        expect(asked(2)).toEqual([headOf(1), headOf(2)]);
+        expect(fetched('e')).toBe(1);
+        expect(heard).toContain(url('b'));
+        expect(heard).not.toContain(url('e'));
+        // the mask not due again yet (ABSENT_RECHECK_MS after the recheck), nor figure 2's list (+30)
+        mask.absent = false;
+        for (const min of [11, 15, 19]) await passAt(min);
+        expect(fetched('e')).toBe(1);
+        expect(calls()).toBe(2);
+        await passAt(10 + ABSENT_RECHECK_MS / MIN + 1);
+        await waitFor(() => expect(fetched('e')).toBe(2), { timeout: 3000 });
+        await settle();
+        expect(calls()).toBe(2);
+        expect(heard.filter((a) => a === url('e'))).toHaveLength(1);
+        // figure 2's wait as it was: due +30, then +70; figure 1 never asked again, its mask never fetched again
+        await passAt(29);
+        expect(calls()).toBe(2);
+        await passAt(30);
+        expect(calls()).toBe(3);
+        expect(asked(3)).toEqual([headOf(2)]);
+        await passAt(69);
+        expect(calls()).toBe(3);
+        await passAt(70);
+        expect(calls()).toBe(4);
+        expect(asked(4)).toEqual([headOf(2)]);
+        expect(fetched('e')).toBe(2);
+        expect(heard.filter((a) => a === url('e'))).toHaveLength(1);
+      } finally {
+        unhear();
+      }
+    });
+
+    it('the mask fill and the listless recheck due at the same pass: each asked once, the mask fetched once', async () => {
+      const mask = { absent: true };
+      storage = fakeCaches(async (req) => (mask.absent && req.url === url('e') ? new Response('', { status: 404 }) : new Response('img')));
+      vi.stubGlobal('caches', storage);
+      vi.stubGlobal('fetch', storage.fetch);
+      const { r, s, view, passAt, calls, asked } = await open(3);
+      const masked = { headId: headOf(1), images: [{ derivativeId: 'b'.repeat(64), role: 'gallery', primary: true, url: url('b'), width: 550, height: 800, mask: { maskId: 'e'.repeat(64), contentType: 'image/png', url: url('e') } }] };
+      r.clients.getProductImages.mockImplementation(async (req: { headIds: string[] }) => {
+        const products = [listed(0, 'a'), ...(s.derived.has(1) ? [masked] : []), ...(s.derived.has(2) ? [listed(2, 'c')] : [])];
+        return create(GetProductImagesResponseSchema, { products: products.filter((p) => req.headIds.includes(p.headId)) });
+      });
+      const fetched = (c: string) => storage.added.filter((q) => q.url === url(c)).length;
+      s.derived.add(1);
+      await passAt(10);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.maskUrl).toBe(url('e')), { timeout: 3000 });
+      await settle();
+      expect(fetched('e')).toBe(1);
+      // the mask's 404 is due again at +20, figure 2's list at +30: one pass past both
+      mask.absent = false;
+      s.derived.add(2);
+      await passAt(31);
+      await waitFor(() => expect(view.result.current.get(headOf(2))?.url).toBe(url('c')), { timeout: 3000 });
+      await waitFor(() => expect(fetched('e')).toBe(2), { timeout: 3000 });
+      await settle();
+      await quiet();
+      expect(calls()).toBe(3);
+      expect(asked(3)).toEqual([headOf(2)]);
+      expect(fetched('e')).toBe(2);
+      for (const min of [32, 60, 120]) await passAt(min);
+      expect(calls()).toBe(3);
+      expect(fetched('e')).toBe(2);
+    });
+  });
+
   // SC-IMGKEY (Ross 11-13, "everything seems to be reloading just about every time"): the server reached or lost was a new
   // answer, under a new key with nothing in it, so the case stood as plates at each launch and each flap of the link until its
   // sync showed what the device had kept all along; and each flap stopped the sync under way and asked the lists again.
@@ -1271,7 +1820,9 @@ describe('useCollectionImages', () => {
           await nextPass(r);
         });
         await quiet();
-        expect(r.clients.getProductImages).toHaveBeenCalledTimes(3);
+        // no full sync: the one call more asks only about the figure added with no image (LISTLESS-RECHECK)
+        expect(r.clients.getProductImages).toHaveBeenCalledTimes(4);
+        expect(r.clients.getProductImages).toHaveBeenLastCalledWith({ headIds: [headOf(2)], pageSize: 200 }, expect.anything());
       } finally {
         vi.restoreAllMocks();
       }

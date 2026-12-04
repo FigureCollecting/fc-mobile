@@ -19,6 +19,7 @@ import {
   eyeSpace,
   look,
   move,
+  offFront,
   poseOf,
   resetApplies,
   resetTarget,
@@ -371,6 +372,17 @@ describe('Reset view (spec 4, rulings X1)', () => {
   });
   it('resets to the framing, turned straight', () => {
     expect(resetTarget({ ...framing, yaw: 0.3 })).toEqual(framing);
+  });
+  // NAV-1127 N1 hint: off-front is resetApplies' 10 deg of yaw or pitch, the place never counted
+  it('off-front: past 10 deg of yaw or of pitch (pitch 0 is front: the Free framings are level); a walk, a raise or a dolly never', () => {
+    const front: Pose = { ...framing, pitch: 0 };
+    expect(offFront(front)).toBe(false);
+    expect(offFront({ ...front, x: -5000, y: 3000, z: 100 })).toBe(false);
+    expect(offFront({ ...front, yaw: 10 * DEG })).toBe(false);
+    expect(offFront({ ...front, yaw: -10.1 * DEG })).toBe(true);
+    expect(offFront({ ...front, pitch: 10 * DEG })).toBe(false);
+    expect(offFront({ ...front, pitch: -10.1 * DEG })).toBe(true);
+    expect(offFront({ ...front, pitch: 10.1 * DEG })).toBe(true);
   });
 });
 

@@ -13,29 +13,35 @@ async function cdp(page: Page): Promise<CDPSession> {
   return session;
 }
 
+/**
+ * An input's own time: `at` (epoch ms), when given, becomes its event's timeStamp. CDP sends the next input only once
+ * the page has handled this one, so on a loaded page the gaps between inputs would otherwise stretch by its delays.
+ */
+const when = (at?: number) => (at === undefined ? {} : { timestamp: at / 1000 });
+
 export interface TouchDrag {
   /** Move the finger to (x, y) in `steps` moves, `stepMs` apart. */
   to(x: number, y: number, steps?: number, stepMs?: number): Promise<void>;
-  /** Lift the finger. */
-  end(): Promise<void>;
+  /** Lift the finger (`at`: its input time, as for touchDown). */
+  end(at?: number): Promise<void>;
 }
 
-/** Put one finger down at (x, y); move and lift it through the returned handle. */
-export async function touchDown(page: Page, x: number, y: number): Promise<TouchDrag> {
+/** Put one finger down at (x, y) (`at`: its input time, see `when`); move and lift it through the returned handle. */
+export async function touchDown(page: Page, x: number, y: number, at?: number): Promise<TouchDrag> {
   const session = await cdp(page);
-  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
-  let at = { x, y };
+  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], ...when(at) });
+  let pos = { x, y };
   return {
     async to(x1, y1, steps = 8, stepMs = 16) {
-      const from = at;
+      const from = pos;
       for (let i = 1; i <= steps; i++) {
-        at = { x: from.x + ((x1 - from.x) * i) / steps, y: from.y + ((y1 - from.y) * i) / steps };
-        await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [at] });
+        pos = { x: from.x + ((x1 - from.x) * i) / steps, y: from.y + ((y1 - from.y) * i) / steps };
+        await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [pos] });
         await page.waitForTimeout(stepMs);
       }
     },
-    async end() {
-      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    async end(at) {
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], ...when(at) });
     },
   };
 }
@@ -47,10 +53,29 @@ export async function touchSwipe(page: Page, x: number, y: number, dx: number, d
   await finger.end();
 }
 
-/** One finger tap at (x, y). */
-export async function touchTap(page: Page, x: number, y: number): Promise<void> {
-  const finger = await touchDown(page, x, y);
-  await finger.end();
+/** One finger tap at (x, y); with `at` (epoch ms), down at `at` and lifted TAP_MS later by the inputs' own times. */
+export async function touchTap(page: Page, x: number, y: number, at?: number): Promise<void> {
+  const finger = await touchDown(page, x, y, at);
+  await finger.end(at === undefined ? undefined : at + TAP_MS);
+}
+
+/** A timed tap's press (ms, by its input times). */
+export const TAP_MS = 60;
+
+/**
+ * Two quick clicks of the left mouse button at (x, y), `gapMs` apart by the inputs' own times (as `when`): the press
+ * and release of each TAP_MS apart. Playwright's page.mouse cannot time its inputs, so this sends them through CDP.
+ */
+export async function mouseDoubleClick(page: Page, x: number, y: number, gapMs = 80): Promise<void> {
+  const session = await cdp(page);
+  const t = Date.now();
+  await page.mouse.move(x, y);
+  for (const [i, at] of [t, t + TAP_MS + gapMs].entries()) {
+    if (i > 0) await page.waitForTimeout(gapMs);
+    const base = { x, y, button: 'left' as const, clickCount: i + 1 };
+    await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', buttons: 1, ...base, ...when(at) });
+    await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', buttons: 0, ...base, ...when(at + TAP_MS) });
+  }
 }
 
 export interface TouchPoint {
@@ -75,21 +100,25 @@ export async function touchPinch(page: Page, a0: TouchPoint, b0: TouchPoint, a1:
   await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }
 
-/** Two quick taps of one finger at (x, y), `gapMs` apart. */
+/** Two quick taps of one finger at (x, y), `gapMs` apart by the inputs' own times (each TAP_MS long). */
 export async function touchDoubleTap(page: Page, x: number, y: number, gapMs = 80): Promise<void> {
-  await touchTap(page, x, y);
+  const t = Date.now();
+  await touchTap(page, x, y, t);
   await page.waitForTimeout(gapMs);
-  await touchTap(page, x, y);
+  await touchTap(page, x, y, t + TAP_MS + gapMs);
 }
 
 /** Several fingers, each down, moved and lifted on its own while the others stay down (CDP keeps every finger's place). */
 export interface TouchFingers {
-  /** Put finger `id` down at (x, y). */
-  down(id: number, x: number, y: number): Promise<void>;
+  /**
+   * Put finger `id` down at (x, y). `at` (epoch ms), when given, is the input's own time (its event's timeStamp): CDP
+   * sends the next input only once the page has handled this one, so a loaded page would otherwise stretch the timing.
+   */
+  down(id: number, x: number, y: number, at?: number): Promise<void>;
   /** Move finger `id` to (x, y) in `steps` moves, `stepMs` apart; the others stay put. */
   to(id: number, x: number, y: number, steps?: number, stepMs?: number): Promise<void>;
-  /** Lift finger `id`; the others stay down. */
-  up(id: number): Promise<void>;
+  /** Lift finger `id`; the others stay down. `at`: as for down. */
+  up(id: number, at?: number): Promise<void>;
 }
 
 export async function touchFingers(page: Page): Promise<TouchFingers> {
@@ -97,9 +126,9 @@ export async function touchFingers(page: Page): Promise<TouchFingers> {
   const down = new Map<number, TouchPoint>();
   const points = () => [...down].map(([id, p]) => ({ ...p, id }));
   return {
-    async down(id, x, y) {
+    async down(id, x, y, at) {
       down.set(id, { x, y });
-      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points() });
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(), ...when(at) });
     },
     async to(id, x1, y1, steps = 8, stepMs = 16) {
       const from = down.get(id)!;
@@ -109,11 +138,11 @@ export async function touchFingers(page: Page): Promise<TouchFingers> {
         await page.waitForTimeout(stepMs);
       }
     },
-    async up(id) {
+    async up(id, at) {
       // Chromium lifts the fingers a touchEnd lists (a touchMove that leaves one out lifts nothing: measured 11-15)
-      const at = down.get(id)!;
+      const p = down.get(id)!;
       down.delete(id);
-      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ ...at, id }] });
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ ...p, id }], ...when(at) });
     },
   };
 }

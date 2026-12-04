@@ -37,7 +37,7 @@ export const RECULL_SHARE = 0.25;
 /** Nothing nearer the camera than this (mm along its axis) is drawn. */
 export const NEAR_MM = 10;
 /** The coarsest px per mm a face is drawn at. */
-const TEXEL_SCALE_MIN = 1 / 64;
+export const TEXEL_SCALE_MIN = 1 / 64;
 /**
  * Ross 2026-10-12 (12:2xC): the most figures drawn at a time, with five cabinets drawn. G1 (close-out 2): with more
  * cabinets drawn (CF1 a) the cap scales with them (figureCap), so no cabinet the frame shows stands empty; this is
@@ -226,10 +226,12 @@ export function trimFace(view: CullView, a: Vec3, u: Vec3, v: Vec3, rect: Rect):
   return { s0, s1, t0, t1 };
 }
 
-/** Whether the view's frame shows the cabinet's front: feet to top, splayed feet included, on the fronts' plane. */
-export function frontShown(view: CullView, slot: WallSlot): boolean {
+/**
+ * Whether the view's frame shows the cabinet's front: feet to top, splayed feet included, on the fronts' plane. `frame`:
+ * the part of the frame asked about (NAV-EMPTY's wallShown asks about its middle); the whole of it unless given.
+ */
+export function frontShown(view: CullView, slot: WallSlot, frame: Rect = { x0: 0, x1: view.camera.frame.width, y0: 0, y1: view.camera.frame.height }): boolean {
   const feet = sideOverhangMm(slot.profile);
-  const frame = { x0: 0, x1: view.camera.frame.width, y0: 0, y1: view.camera.frame.height };
   return trimFace(view, [slot.leftMm - feet, 0, 0], [slot.rightMm - slot.leftMm + 2 * feet, 0, 0], [0, slot.profile.outer.heightMm, 0], frame) !== null;
 }
 

@@ -56,7 +56,6 @@ import {
   figureScales,
   figureTexelScale,
   figuresToDraw,
-  freeTexelScale,
   nearestCabinets,
   opaqueBoards,
   stickyWhole,
@@ -78,9 +77,11 @@ import { useLayoutBasis } from './layoutBasis';
 import { goToFigure, type GoToScene } from './caseGoTo';
 import { setPhotoFits } from './photoFit';
 import { UNZOOMED, ZOOM_DOUBLE_TAP, glideZoom, isZoomed, panZoom, pinchZoom, settleZoom, toPicture, wheelZoom, zoomAt, zoomTransform, type Point, type Zoom } from './caseZoom';
-import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, poseOf, withPose, type Pose } from './casePose';
+import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, offFront, poseOf, withPose, type Pose } from './casePose';
 import { cameraData, coneOf, useFreeCamera, type FreeScene } from './useFreeCamera';
+import { sceneFit, type BudgetFigure, type BudgetScene } from './caseBudget';
 import { offerJog } from '../../stores/jog';
+import { setResettable } from '../../stores/navHint';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
 
 /** A sideways move this long (CSS px) turns a press into a swipe; shorter stays a tap. */
@@ -156,6 +157,8 @@ interface Draw {
   readonly view: CullView;
   readonly rect: Rect;
   readonly s: number;
+  /** NAV-DOLLY: the px per mm the open mesh shelves are drawn at: `s`, or whole octaves under it (caseBudget's meshScale). */
+  readonly meshS: number;
 }
 
 const DrawContext = createContext<Draw | null>(null);
@@ -167,7 +170,7 @@ const times = (u: V3, k: number): V3 => [u[0] * k, u[1] * k, u[2] * k];
  * A face, cut to the part that draws in the frame and its margin (nothing when none does); a cut face's
  * background is laid on the whole face, its element a window onto it, so a gradient stays where it was.
  */
-function Quad({ a, u, v, cls, style, grid }: { a: V3; u: V3; v: V3; cls: string; style?: JSX.CSSProperties; grid?: TexelGrid }) {
+function Quad({ a, u, v, cls, style, grid, mesh }: { a: V3; u: V3; v: V3; cls: string; style?: JSX.CSSProperties; grid?: TexelGrid; mesh?: boolean }) {
   // every face is drawn inside the scene, which provides what it draws
   const draw = useContext(DrawContext)!;
   const { s } = draw;
@@ -178,7 +181,11 @@ function Quad({ a, u, v, cls, style, grid }: { a: V3; u: V3; v: V3; cls: string;
   const ds = cut.s1 - cut.s0;
   const dt = cut.t1 - cut.t0;
   if (ds < 1 || dt < 1) face = [along(a, u, v, cut.s0, cut.t0), times(u, ds), times(v, dt)];
-  const q = quadStyle(...face, grid, s);
+  // NAV-DOLLY: a mesh shelf is drawn at the mesh's px per mm (its pattern's too: --s), its matrix stretching it to the scene's
+  const k = draw.meshS;
+  const own = mesh ? { u: Math.hypot(...face[1]) * k, v: Math.hypot(...face[2]) * k } : grid;
+  if (mesh) style = { ...style, '--s': String(k) };
+  const q = quadStyle(...face, own, s);
   if (!q) return null;
   if (ds < 1 || dt < 1) {
     const [pu, pv] = [parseFloat(q.width) / ds, parseFloat(q.height) / dt];
@@ -360,7 +367,7 @@ function Surfaces({ slot }: { slot: WallSlot }) {
         if (s.outsideDoor) {
           return (
             <Part key={i} cls="cab-shelf cab-shelf--open">
-              <Quad cls="m-mesh" a={[ix0, s.topMm, -D + post]} u={[ix1 - ix0, 0, 0]} v={[0, 0, D - 2 * post]} />
+              <Quad mesh cls="m-mesh" a={[ix0, s.topMm, -D + post]} u={[ix1 - ix0, 0, 0]} v={[0, 0, D - 2 * post]} />
               <Quad grid={FLAT_GRID} cls="m-steel f-front" a={[x0, s.topMm, 0]} u={[x1 - x0, 0, 0]} v={[0, -s.thicknessMm, 0]} />
             </Part>
           );
@@ -370,7 +377,7 @@ function Surfaces({ slot }: { slot: WallSlot }) {
             {s.material === 'glass' ? (
               <RimmedFace cls="m-glass-plate" rimCls="m-glass-rim" mm={GLASS_RIM_MM} a={[ix0, s.topMm, -D + post]} u={[ix1 - ix0, 0, 0]} v={[0, 0, D - 2 * post]} />
             ) : (
-              <Quad cls="m-mesh" a={[ix0, s.topMm, -D + post]} u={[ix1 - ix0, 0, 0]} v={[0, 0, D - 2 * post]} />
+              <Quad mesh cls="m-mesh" a={[ix0, s.topMm, -D + post]} u={[ix1 - ix0, 0, 0]} v={[0, 0, D - 2 * post]} />
             )}
             <Quad grid={FLAT_GRID} cls="m-steel f-front" a={[x0, s.topMm, 0]} u={[x1 - x0, 0, 0]} v={[0, -s.thicknessMm, 0]} />
           </Part>
@@ -801,7 +808,8 @@ function useFrame(ref: { current: HTMLElement | null }, fallback: { width: numbe
 
 /**
  * PINCH-1: the Reset view chip, while the picture is zoomed, and only then (NAV-SCOPE, Ross 11-17: "reset view would only
- * be used for pinch zoom": it clears the magnification and never moves the camera). It holds whether it shows and hands
+ * be used for pinch zoom"). NAV-1127 N3 (Ross 11-27, R4 a): its tap is the reset, the hat's centre double-tap's: 1x and
+ * front-facing, the eye where it stands. It holds whether it shows and hands
  * the scene its setter (`shown`), so it comes and goes as its own render, never the scene's.
  */
 function ResetChip({ shown, onReset }: { shown: { current: ((zoomed: boolean) => void) | null }; onReset: () => void }) {
@@ -1136,14 +1144,14 @@ export function CabinetScene({
       ),
     [wall],
   );
-  // NAV-1A (a), Ross 10-28: turned, the scene keeps the px per mm in force where the turn left yaw 0 (a cabinet beside
-  // the eye, a move or a pitch while turned never sharpens it); what the turned view itself would ask (its nearest point
-  // in view, over the wall and a cabinet's reach past its ends) is published beside it
-  const s = freeTexelScale(camera, span, fc.unturned(base.camera));
-  // SHARP-2: close up the figures are drawn finer than the scene, up to FIGURE_TEXEL_MAX (their budget still binds)
-  const figureS = figureTexelScale(camera, span, fc.unturned(base.camera));
+  // LOD-STEP: the px per mm the eye asks for its figures here (SHARP-2: up to FIGURE_TEXEL_MAX; NAV-1A (a): turned, the one
+  // in force where the turn left yaw 0), before the budget fits it (NAV-DOLLY's sceneFit, below); a held approach steps up
+  // once it is STEP_RATIO past the last render's
+  const need = figureTexelScale(camera, span, fc.unturned(base.camera));
+  // what the turned view itself would ask (its nearest point in view, over the wall and a cabinet's reach past its
+  // ends), published beside the px per mm the scene is drawn at
   const asked = camera.yaw ? texelScale(camera, span, [wall.leftMm - 1000, wall.rightMm + 1000]) : null;
-  const draw: Draw = { view: cull, rect: cullRect(camera.frame), s };
+  const rect = cullRect(camera.frame);
 
   // --- pinch zoom (PINCH-1): a magnification over the camera's picture toward the point pinched, drawn as one
   // transform on the zoom layer; set on the layer as the fingers move (no render of the scene), never the camera
@@ -1229,6 +1237,20 @@ export function CabinetScene({
     showZoom(settled, settled.k === now.k && settled.x === now.x && settled.y === now.y ? 'still' : 'settle');
     return settled;
   }, [showZoom]);
+  // NAV-1127 N3 (Ross 11-27): the one reset, the hat's centre double-tap and the Reset view chip alike: back to 1x at once
+  // and front-facing where the eye stands (refused while a finger on the scene has the view); the focus from there
+  const resetView = useCallback(() => {
+    if (zoom.current !== UNZOOMED) showZoom(UNZOOMED, 'still');
+    const left = fc.resetView();
+    if (left !== null) setFocus(centreCabinet(withPose(freeScene.current!.base, left), freeScene.current!.wall));
+  }, [showZoom]);
+  // NAV-1127 N1 hint: after every render (a drive's or a finger's lift, a zoom set, a reset each render), whether the view
+  // can be reset: zoomed, or the pose held off front; nothing once the scene goes
+  useEffect(() => {
+    const held = fc.held();
+    setResettable(isZoomed(zoom.current) || (held !== null && offFront(held)));
+  });
+  useEffect(() => () => setResettable(false), []);
   // a new wall, filter, arrangement (PACK1) or frame starts the picture at 1x, at once
   useLayoutEffect(() => {
     if (zoom.current !== UNZOOMED) showZoom(UNZOOMED, 'still');
@@ -1438,6 +1460,7 @@ export function CabinetScene({
         set: fc.tiltSet,
         fold: () => settle(fc.tiltFold()),
       },
+      reset: resetView,
     });
   }, []);
 
@@ -1503,7 +1526,7 @@ export function CabinetScene({
   });
   // G1: as many figures as the drawn cabinets hold (each its kind's most), so no cabinet the frame shows stands empty
   const figCap = figureCap(heldCounts, heldKinds, drawnCabs);
-  const { shown: showIdx, hidden } = figuresToDraw(cull, draw.rect, inDrawnBoxes, new Set(drawnCabs), (cab) => opaqueBoards(wall.cabinets[cab]), figCap);
+  const { shown: showIdx, hidden } = figuresToDraw(cull, rect, inDrawnBoxes, new Set(drawnCabs), (cab) => opaqueBoards(wall.cabinets[cab]), figCap);
   const onShow = showIdx.map((i) => inDrawn[i]);
   // FETCH-FIRST: what it draws, then the rest as it stands them, told once per change of either
   const standing = useMemo(() => packed.cabinets.flatMap((c) => c.surfaces.flatMap((x) => x.items.map((p) => p.item.figure))), [packed]);
@@ -1524,15 +1547,60 @@ export function CabinetScene({
   // drawn at its figure's px per mm, out of the same budget
   const plates = onShow.map(({ draw: fig }) => {
     const p = labels ? plateOf(fig) : null;
-    return p && trimFace(cull, p.a, p.u, p.v, draw.rect) ? p : null;
+    return p && trimFace(cull, p.a, p.u, p.v, rect) ? p : null;
   });
+  // the room: its back wall from the floor to the ceiling the View card sets (CASE-FB1 item 3), its floor and ceiling
+  const room = roomBox(wall, ceilingMm);
+  const roomW = room.x1 - room.x0;
+  const roomD = room.zFront - room.zBack;
+  // NAV-1A (b): what a pose's cost is projected from: the figures as this render draws them, listed once and only when asked
+  let listed: BudgetFigure[] | undefined;
+  const budget: BudgetScene = {
+    span,
+    wall,
+    fronts,
+    cap: base.drawCap,
+    counts: heldCounts,
+    kinds: heldKinds,
+    boards: (cab) => opaqueBoards(wall.cabinets[cab]),
+    figures: () =>
+      (listed ??= draws.map(({ cab, draw: fig }) => {
+        const { art, aspect, margins } = drawing(fig.placed.item);
+        const g = figureGeometry(fig, art, aspect, margins);
+        return { ...figureLayerBox(fig, g, cab), tapMm: g.tapW, plate: labels ? plateOf(fig) : null };
+      })),
+    room: [
+      [[room.x0, room.y1, room.zBack], [roomW, 0, 0], [0, -room.y1, 0]],
+      [[room.x0, 0, room.zBack], [roomW, 0, 0], [0, 0, roomD]],
+      [[room.x0, room.y1, room.zBack], [roomW, 0, 0], [0, 0, roomD]],
+      [[room.x0, room.y1, room.zBack], [0, 0, roomD], [0, -room.y1, 0]],
+      [[room.x1, room.y1, room.zBack], [0, 0, roomD], [0, -room.y1, 0]],
+    ],
+    roomFacePx: ROOM_GRID.u * ROOM_GRID.v,
+    viewportPx: window.innerWidth * window.innerHeight,
+  };
+  // NAV-DOLLY (Ross 11-22): the px per mm the scene is drawn at is the one its projection fits the ceiling at (sceneFit:
+  // the mesh shelves coarser first, then the scene), from what the eye asks. NAV-1A (a), Ross 10-28: turned, that is the
+  // px per mm in force where the turn left yaw 0 (a cabinet beside the eye, a move or a pitch while turned never
+  // sharpens it)
+  const fit = sceneFit(camera, budget, budget.figures(), fc.unturned(base.camera)).cost;
+  // LOD-STEP (Ross 11-24): a held approach's step-up draws the figures at the fitted px per mm and keeps the room's and
+  // the mesh's (the last full render's: their faces re-rastered at the rest render, not at every step), the mesh's never
+  // sharper than the fit's (APEX F1: a walk in can raise the figures' px per mm while the fit coarsens the mesh)
+  const stepping = moving && fc.stepping();
+  const s = stepping ? freeScene.current!.s : fit.s;
+  const meshS = stepping ? Math.min(freeScene.current!.meshS ?? fit.meshS, fit.meshS) : fit.meshS;
+  const draw: Draw = { view: cull, rect, s, meshS };
   // PINCH-1: Chrome rasters a layer under the perspective at the device pixel ratio per layer px, whatever the zoom
   // magnifies it by; so once a zoom settles the figures nearest the middle of the zoomed view are drawn at the zoom
-  // times the figures' px per mm (SHARP-2: figureS), out of the same budget (the rest coarser outward from it)
+  // times the figures' px per mm, out of the same budget (the rest coarser outward from it). LOD-HOLD: nearest the centre
+  // of the frame drawn now, not of the sticky cull's (a held control's rest render draws them as its lift would).
+  // LOD-STEP, SHARP-2: at the fit's px per mm for the figures: the scene's, but finer close up and in a step-up's render
+  // (the room's kept)
   const scales = figureScales(
-    cull,
+    { camera, panPx: 0 },
     showIdx.map((i, n) => ({ ...inDrawnBoxes[i], plateMm2: plates[n] ? plates[n].u[0] * LABEL_HEIGHT_MM : 0 })),
-    figureS * sharp.k,
+    fit.figureS * sharp.k,
     FIGURE_BUDGET_VIEWPORTS * camera.frame.width * camera.frame.height,
     zoomedAt,
   );
@@ -1566,10 +1634,6 @@ export function CabinetScene({
   }, [flagged]);
   useEffect(() => () => countOut.current?.(0), []);
 
-  // the room: its back wall from the floor to the ceiling the View card sets (CASE-FB1 item 3), its floor and ceiling
-  const room = roomBox(wall, ceilingMm);
-  const roomW = room.x1 - room.x0;
-  const roomD = room.zFront - room.zBack;
   // NAV-DEPTH-OCCL: the room's corners, which the root's transform puts the CSS z = 0 plane past (cssSceneTransform)
   const roomCorners = useMemo(() => boxCorners(room.x0, room.x1, 0, room.y1, room.zBack, room.zFront), [room.x0, room.x1, room.y1, room.zBack, room.zFront]);
   // the camera's frame is centred in the scene: on a wide panel, these px of the scene on each side are outside it
@@ -1579,6 +1643,8 @@ export function CabinetScene({
   freeScene.current = {
     base: base.camera,
     s,
+    figureS: need,
+    meshS,
     wall,
     fronts,
     drawn: drawnCabs,
@@ -1589,31 +1655,7 @@ export function CabinetScene({
     lookHoldMs: lookHoldMs(),
     jogMax: jogMax(),
     reducedMotion: prefersReducedMotion(),
-    // NAV-1A (b): what a look projects the scene's cost from: the figures as this render draws them, listed only when asked
-    budget: {
-      span,
-      wall,
-      fronts,
-      cap: base.drawCap,
-      counts: heldCounts,
-      kinds: heldKinds,
-      boards: (cab) => opaqueBoards(wall.cabinets[cab]),
-      figures: () =>
-        draws.map(({ cab, draw: fig }) => {
-          const { art, aspect, margins } = drawing(fig.placed.item);
-          const g = figureGeometry(fig, art, aspect, margins);
-          return { ...figureLayerBox(fig, g, cab), tapMm: g.tapW, plate: labels ? plateOf(fig) : null };
-        }),
-      room: [
-        [[room.x0, room.y1, room.zBack], [roomW, 0, 0], [0, -room.y1, 0]],
-        [[room.x0, 0, room.zBack], [roomW, 0, 0], [0, 0, roomD]],
-        [[room.x0, room.y1, room.zBack], [roomW, 0, 0], [0, 0, roomD]],
-        [[room.x0, room.y1, room.zBack], [0, 0, roomD], [0, -room.y1, 0]],
-        [[room.x1, room.y1, room.zBack], [0, 0, roomD], [0, -room.y1, 0]],
-      ],
-      roomFacePx: ROOM_GRID.u * ROOM_GRID.v,
-      viewportPx: window.innerWidth * window.innerHeight,
-    },
+    budget,
   };
   const cone = coneOf(camera, wall, fronts);
   useLayoutEffect(() => {
@@ -1640,7 +1682,8 @@ export function CabinetScene({
       data-cone={JSON.stringify({ soft: num((cone.soft * 180) / Math.PI), hard: num((cone.hard * 180) / Math.PI) })}
       data-room={JSON.stringify({ ceilingMm: num(room.y1), zBack: num(room.zBack) })}
       data-px-per-mm={String(s)}
-      data-figure-px-per-mm={String(figureS)}
+      data-figure-px-per-mm={String(fit.figureS)}
+      data-mesh-px-per-mm={String(meshS)}
       data-turned-px-per-mm={asked === null ? undefined : String(asked)}
       data-cull-x={String(cull.camera.x)}
       data-cull-pan={String(cull.panPx)}
@@ -1715,8 +1758,8 @@ export function CabinetScene({
         <div ref={ringRef} class="cabinet-scene__look-ring" aria-hidden="true" />
       </div>
 
-      {/* NAV-SCOPE (Ross 11-17): the chip clears the magnification only; the camera stays where it stands */}
-      <ResetChip shown={showChip} onReset={() => showZoom(UNZOOMED, 'still')} />
+      {/* NAV-1127 N3, R4 a: the chip shows only while zoomed; its tap is the reset (1x and front-facing, the eye where it stands) */}
+      <ResetChip shown={showChip} onReset={resetView} />
 
       {flagged > 0 && chipShown && (
         <MisfitChip

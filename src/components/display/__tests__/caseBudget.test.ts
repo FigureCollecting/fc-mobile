@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import fc from 'fast-check';
 import { IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from '../cabinetPresets';
 import type { Camera, Vec3 } from '../caseCamera';
 import { frameCap, frameCase, frontsOf, roomBox } from '../caseFraming';
@@ -7,14 +8,23 @@ import { wallLayout } from '../packCabinets';
 import {
   CABINET_FACES_PX,
   CONTROLS_VIEWPORTS,
+  MESH_BUDGET_VIEWPORTS,
   SCENE_CEILING_VIEWPORTS,
   SHADOW_PX,
+  fitScale,
   meshFaces,
+  meshScale,
   projector,
   sceneCost,
+  sceneCostAt,
   type BudgetFigure,
   type BudgetScene,
+  type Projector,
 } from '../caseBudget';
+import { EYE_MARGIN_MM, poseOf, withPose } from '../casePose';
+import { STEP_RATIO, type FreeScene } from '../useFreeCamera';
+import type { WallLayout } from '../packCabinets';
+import { COVER, COVER_PX, KLINGSBO_WALL, ROSS_WALL, freeSceneOf } from './freeDrivesScene';
 
 // NAV-1A (b), Ross 10-28: what the Free camera's scene would cost the GPU at a pose, before it is drawn there: each
 // composited layer's own element px (a figure's tap box and plate at its px per mm, its 16 x 16 shadow, a mesh shelf's
@@ -236,5 +246,296 @@ describe('projector: the scene\'s cost at a pose in viewports of the screen, the
     expect(list).not.toHaveBeenCalled();
     for (const yaw of [0, 10, 20, 30, -30]) project(turned(yaw));
     expect(list).toHaveBeenCalledTimes(1);
+  });
+});
+
+// NAV-DOLLY (Ross 11-22: "I hit the rack and stop... cannot move closer"): the scene coarsens to fit the ceiling, so the
+// camera is never stopped for it. The open mesh shelves take the coarsening first (their own budget, whole octaves under
+// the scene's px per mm); only what is still over coarsens the scene itself, a quarter octave at a time.
+/** The walks below project some 400 poses each (Vitest's default is 5 s; under coverage on a loaded runner they took 6 s). */
+const HEAVY_MS = 30_000;
+
+describe('NAV-DOLLY: the scene fits the ceiling at every depth of the walk in', () => {
+  const SIZES = {
+    cover: { frame: COVER, viewportPx: COVER_PX },
+    'cover PWA': { frame: { width: 444, height: 561 }, viewportPx: 444 * 701 },
+  };
+  /** Every 5 mm from the framing to the shelves' margin, the eye `dy` off the framing's height. */
+  function walkIn(scene: FreeScene, dy: number, each: (at: ReturnType<Projector>, camera: Camera) => void) {
+    const project = projector(scene.budget);
+    const p0 = poseOf(scene.base);
+    const margin = Math.max(...scene.boxes.map((b) => b.z1)) + EYE_MARGIN_MM;
+    for (let z = Math.round(p0.z); z >= margin; z -= 5) {
+      const camera = withPose(scene.base, { ...p0, y: p0.y + dy, z });
+      each(project(camera), camera);
+    }
+  }
+
+  for (const [name, size] of Object.entries(SIZES)) {
+    const scene = freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, ...size });
+
+    it.each([0, -100, -200])(`${name}, 622 real figures on 7 KLINGSBOs, the eye %i mm off the framing's height: no depth is over the ceiling`, (dy) => {
+      let peak = 0;
+      const over: number[] = [];
+      walkIn(scene, dy, ({ vp }, camera) => {
+        peak = Math.max(peak, vp);
+        if (vp > SCENE_CEILING_VIEWPORTS) over.push(camera.z);
+      });
+      expect({ peak: Math.round(peak * 1000) / 1000, band: over.length ? [over[0], over[over.length - 1]] : null }).toEqual({ peak: expect.any(Number), band: null });
+      expect(peak).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+    }, HEAVY_MS);
+
+    it(`${name}: the mesh shelves take it (at most their budget, whole octaves under the scene's px per mm); the figures stay as sharp as the eye asks`, () => {
+      let coarsened = 0;
+      for (const dy of [0, -100, -200]) {
+        walkIn(scene, dy, ({ cost }, camera) => {
+          // the scene's px per mm is the level one: nothing but the mesh gave way
+          expect(cost.s).toBe(freeTexelScale(camera, scene.budget.span));
+          expect(cost.mesh).toBeLessThanOrEqual(MESH_BUDGET_VIEWPORTS * scene.budget.viewportPx);
+          const octaves = Math.log2(cost.s / cost.meshS);
+          expect(octaves).toBe(Math.round(octaves));
+          expect(octaves).toBeGreaterThanOrEqual(0);
+          if (octaves > 0) coarsened++;
+        });
+      }
+      expect(coarsened).toBeGreaterThan(0);
+      // far off (the framing) the mesh costs little: drawn at the scene's own px per mm
+      const far = projector(scene.budget)(scene.base).cost;
+      expect(far.meshS).toBe(far.s);
+      expect(far.mesh).toBeGreaterThan(0);
+    }, HEAVY_MS);
+  }
+
+  it('the mesh costs its trimmed area at its own px per mm', () => {
+    const scene = freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, frame: COVER, viewportPx: COVER_PX });
+    const p0 = poseOf(scene.base);
+    const camera = withPose(scene.base, { ...p0, y: p0.y - 200, z: 430 });
+    const { cost } = projector(scene.budget)(camera);
+    expect(cost.meshS).toBeLessThan(cost.s);
+    const view = { camera, panPx: 0 };
+    let mm2 = 0;
+    for (const i of cost.drawn) {
+      for (const [a, u, v] of meshFaces(KLINGSBO_WALL.cabinets[i])) {
+        const cut = trimFace(view, a, u, v, cullRect(camera.frame));
+        if (cut) mm2 += len(u) * (cut.s1 - cut.s0) * len(v) * (cut.t1 - cut.t0);
+      }
+    }
+    expect(cost.mesh).toBeCloseTo(mm2 * cost.meshS ** 2, 6);
+    // and an octave finer would be over its budget
+    expect(mm2 * (2 * cost.meshS) ** 2).toBeGreaterThan(MESH_BUDGET_VIEWPORTS * COVER_PX);
+  });
+
+  it('where the rest of the scene leaves the mesh less than its budget, the mesh gives way further before the figures do', () => {
+    // a screen smaller than the cover: the figures, shadows, room and controls leave under 0.6 viewports
+    const scene = freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, frame: COVER, viewportPx: 443 * 400 });
+    const p0 = poseOf(scene.base);
+    const camera = withPose(scene.base, { ...p0, y: p0.y - 200, z: 430 });
+    const { vp, cost } = projector(scene.budget)(camera);
+    const rest = (cost.figures + cost.shadows + cost.room + cost.faces) / scene.budget.viewportPx + CONTROLS_VIEWPORTS;
+    expect(SCENE_CEILING_VIEWPORTS - rest).toBeLessThan(MESH_BUDGET_VIEWPORTS);
+    expect(SCENE_CEILING_VIEWPORTS - rest).toBeGreaterThan(0);
+    expect(vp).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+    expect(cost.s).toBe(freeTexelScale(camera, scene.budget.span));
+    expect(cost.mesh).toBeGreaterThan(0);
+  });
+
+  it('still over with the mesh at its coarsest: the scene itself a quarter octave coarser at a time, to the first that fits', () => {
+    // the frame is the whole of a small screen: the figures' budget, their shadows and the room pass the ceiling alone
+    const scene = freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, frame: COVER, viewportPx: 443 * 300 });
+    const p0 = poseOf(scene.base);
+    const camera = withPose(scene.base, { ...p0, z: 600 });
+    const level = freeTexelScale(camera, scene.budget.span);
+    const { vp, cost } = projector(scene.budget)(camera);
+    expect(vp).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+    const notches = 4 * Math.log2(level / cost.s);
+    expect(notches).toBeCloseTo(Math.round(notches), 9);
+    expect(Math.round(notches)).toBeGreaterThanOrEqual(1);
+    // the first that fits: a notch finer is over
+    expect(sceneCostAt(camera, scene.budget, scene.budget.figures(), cost.s * 2 ** 0.25).vp).toBeGreaterThan(SCENE_CEILING_VIEWPORTS);
+    expect(sceneCostAt(camera, scene.budget, scene.budget.figures(), cost.s).vp).toBe(vp);
+  });
+
+  it('a screen nothing fits (its controls and room alone are over): the scene as sharp as the eye asks, the mesh at its own budget, its cost told as it is (the dolly holds the eye)', () => {
+    const scene = freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, frame: COVER, viewportPx: 20_000 });
+    const { vp, cost } = projector(scene.budget)(scene.base);
+    expect(cost.s).toBe(freeTexelScale(scene.base, scene.budget.span));
+    expect(cost.mesh).toBeLessThanOrEqual(MESH_BUDGET_VIEWPORTS * scene.budget.viewportPx);
+    // the first whole octave within the mesh's budget, not the coarsest: an octave finer is over it
+    expect(cost.meshS).toBeGreaterThan(1 / 64);
+    expect(cost.mesh * 4).toBeGreaterThan(MESH_BUDGET_VIEWPORTS * scene.budget.viewportPx);
+    expect(vp).toBeGreaterThan(SCENE_CEILING_VIEWPORTS);
+    expect(sceneCostAt(scene.base, scene.budget, scene.budget.figures(), cost.s).vp).toBe(vp);
+  });
+
+  it('a split screen of many small figures nothing fits: not drawn soft to stay over the ceiling anyway', () => {
+    // the challenger's P3, on the mixed wall: 1190 small figures, the cover split (a 443 x 140 frame in 443 x 280)
+    const scene = freeSceneOf({ wall: ROSS_WALL, figures: 1190, frame: { width: 443, height: 140 }, viewportPx: 443 * 280 });
+    const level = freeTexelScale(scene.base, scene.budget.span);
+    const { vp, cost } = projector(scene.budget)(scene.base);
+    expect(vp).toBeGreaterThan(SCENE_CEILING_VIEWPORTS);
+    expect(cost.s).toBe(level);
+  });
+
+  it('property: any eye before the shelves (off the framing sideways, up or down, turned or not) on any of the Fold8\'s screens fits the ceiling, the scene never sharper than the eye asks, the mesh never sharper than the scene', () => {
+    const scenes = [
+      ...Object.values(SIZES),
+      { frame: { width: 616, height: 217 }, viewportPx: 616 * 357 },
+      { frame: { width: 870, height: 335 }, viewportPx: 870 * 475 },
+    ].map((size) => freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, ...size }));
+    const projectors = scenes.map((scene) => projector(scene.budget));
+    fc.assert(
+      fc.property(
+        fc.record({
+          at: fc.nat({ max: scenes.length - 1 }),
+          dx: fc.integer({ min: -400, max: 400 }),
+          dy: fc.integer({ min: -500, max: 200 }),
+          depth: fc.double({ min: 0, max: 1, noNaN: true }),
+          yaw: fc.oneof(fc.constant(0), fc.double({ min: -0.6, max: 0.6, noNaN: true })),
+        }),
+        ({ at, dx, dy, depth, yaw }) => {
+          const scene = scenes[at];
+          const p0 = poseOf(scene.base);
+          const margin = Math.max(...scene.boxes.map((b) => b.z1)) + EYE_MARGIN_MM;
+          const unturned = withPose(scene.base, { ...p0, x: p0.x + dx, y: p0.y + dy, z: margin + depth * (p0.z - margin) });
+          const camera = { ...unturned, yaw };
+          const { vp, cost } = projectors[at](camera, unturned);
+          expect(vp).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+          expect(cost.s).toBeLessThanOrEqual(freeTexelScale(camera, scene.budget.span, unturned));
+          expect(cost.meshS).toBeLessThanOrEqual(cost.s);
+          expect(cost.mesh).toBeLessThanOrEqual(MESH_BUDGET_VIEWPORTS * scene.budget.viewportPx);
+        },
+      ),
+      { numRuns: 300, seed: 1122 },
+    );
+  }, HEAVY_MS);
+
+  it('a window with no size yet (0 px, or no number) coarsens nothing: the scene and its mesh at the px per mm the eye asks', () => {
+    for (const viewportPx of [0, Number.NaN, -1]) {
+      const scene = freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, frame: COVER, viewportPx });
+      const p0 = poseOf(scene.base);
+      const camera = withPose(scene.base, { ...p0, y: p0.y - 200, z: 430 });
+      const { vp, cost } = projector(scene.budget)(camera);
+      expect(cost.s).toBe(freeTexelScale(camera, scene.budget.span));
+      expect(cost.meshS).toBe(cost.s);
+      // and its cost is no number that fits (the dolly's and the look's own guard, as before)
+      expect(vp <= SCENE_CEILING_VIEWPORTS && vp > 0).toBe(false);
+    }
+  });
+
+  it('turned, never sharper than the px per mm held from where the turn left yaw 0', () => {
+    const scene = freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, frame: COVER, viewportPx: COVER_PX });
+    const p0 = poseOf(scene.base);
+    const turnedIn = withPose(scene.base, { ...p0, z: 500, yaw: 20 * DEG });
+    const { vp, cost } = projector(scene.budget)(turnedIn, scene.base);
+    expect(cost.s).toBeLessThanOrEqual(texelScale(scene.base, scene.budget.span));
+    expect(vp).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+  });
+});
+
+describe('NAV-DOLLY: fitScale and meshScale', () => {
+  it('fitScale: the px per mm itself where it fits; else the first quarter octave under it that does; none, the px per mm itself', () => {
+    expect(fitScale(0.5, () => true)).toBe(0.5);
+    const asked: number[] = [];
+    const s = fitScale(1, (k) => {
+      asked.push(k);
+      return k <= 0.6;
+    });
+    expect(s).toBe(2 ** (-3 / 4));
+    expect(asked).toEqual([1, 2 ** (-1 / 4), 2 ** (-2 / 4), 2 ** (-3 / 4)]);
+    // on the quarter-octave grid whatever it was given (a held px per mm between notches)
+    expect(fitScale(0.9, (k) => k < 0.9)).toBe(2 ** (-1 / 4));
+    // none fits down to the coarsest a face is drawn at: drawn at what was asked (softer would buy nothing)
+    const tried: number[] = [];
+    expect(
+      fitScale(1, (k) => {
+        tried.push(k);
+        return false;
+      }),
+    ).toBe(1);
+    expect(tried.at(-1)).toBe(1 / 64);
+    expect(tried.at(-2)! / 2 ** 0.25).toBeCloseTo(1 / 64, 12);
+    // the coarsest itself where only it fits
+    expect(fitScale(1, (k) => k <= 1 / 64)).toBe(1 / 64);
+    expect(fitScale(0.9, () => false)).toBe(0.9);
+    expect(fitScale(1 / 64, () => false)).toBe(1 / 64);
+  });
+
+  it('meshScale: the scene\'s px per mm where it fits; else whole octaves under it to the first that does; none, the coarsest', () => {
+    expect(meshScale(0.7, () => true)).toBe(0.7);
+    expect(meshScale(0.7, (k) => k < 0.2)).toBe(0.7 / 4);
+    expect(meshScale(1, () => false)).toBe(1 / 64);
+    // never under the coarsest a face is drawn at
+    expect(meshScale(0.05, () => false)).toBe(0.025);
+    expect(0.0125).toBeLessThan(1 / 64);
+  });
+});
+
+// APEX F1 (the batch recheck's sweep): a held walk in's step-up draws the figures at the fit's px per mm, the room's faces
+// at the last full render's (fixed px: no cost) and the mesh shelves at CabinetScene's choice, the kept px per mm unless
+// the fit wants them coarser. On a short frame with 1000+ small figures the fit raises the figures while it coarsens the
+// mesh; keeping the sharper mesh there drew up to 3.067 viewports.
+describe('APEX F1: a held walk in\'s step-ups stay under the ceiling the fit keeps', () => {
+  function rng(seed: number) {
+    let s = seed >>> 0;
+    return () => (s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  }
+  /** The recheck's small figures (40 to 60 mm wide, three rows a shelf, every front row plated), seeded. */
+  function smallFigures(wall: WallLayout, limit: number): BudgetFigure[] {
+    const r = rng(7);
+    const figures: BudgetFigure[] = [];
+    wall.cabinets.forEach((slot, cab) =>
+      slot.profile.surfaces.forEach((surface, i, all) => {
+        const clear = i + 1 < all.length ? all[i + 1].topMm - surface.topMm - 30 : 300;
+        for (let row = 0; row < 3; row++) {
+          for (let x = slot.leftMm + slot.profile.panels.sideMm + 5 + (row % 2) * 25; figures.length < limit; ) {
+            const w = 40 + r() * 20;
+            if (x + w > slot.rightMm - slot.profile.panels.sideMm) break;
+            const h = Math.min(clear, 90 + r() * 50);
+            const plate = row === 0 ? { a: [x, surface.topMm, 10] as Vec3, u: [w, 0, 0] as Vec3, v: [0, -17.2, 0] as Vec3 } : null;
+            figures.push({ cab, x0: x, x1: x + w, y0: surface.topMm, y1: surface.topMm + h, z: -60 - row * 110, tapMm: w, plate });
+            x += w + 10;
+          }
+        }
+      }),
+    );
+    return figures;
+  }
+  /** CabinetScene's mesh px per mm at a step-up (CabinetScene.tsx, LOD-STEP x NAV-DOLLY). */
+  const stepMeshS = (kept: number, fit: number) => Math.min(kept, fit);
+
+  it.each([
+    ['K7, 1000 figures, 443 x 300 (the worst: 3.067 kept)', KLINGSBO_WALL, 1000, 443, 300, 443 * 420, -400, 300],
+    ['K7, 1300 figures, 443 x 140', KLINGSBO_WALL, 1300, 443, 140, 443 * 280, 0, 0],
+    ['ROSS, 1300 figures, 443 x 220', ROSS_WALL, 1300, 443, 220, 443 * 360, 0, 0],
+    ['ROSS, 1000 figures, 443 x 220, eye 400 low', ROSS_WALL, 1000, 443, 220, 443 * 360, -400, 300],
+  ] as const)('%s', (_, wall, count, width, height, viewportPx, dy, dx) => {
+    const figures = smallFigures(wall, count);
+    const base = freeSceneOf({ wall, frame: { width, height }, viewportPx });
+    const budget = { ...base.budget, counts: wall.cabinets.map((_c, cab) => figures.filter((f) => f.cab === cab).length), figures: () => figures };
+    const project = projector(budget);
+    const p0 = poseOf(base.base);
+    const from = { ...p0, x: p0.x + dx, y: p0.y + dy };
+    const margin = Math.max(...base.boxes.map((b) => b.z1)) + EYE_MARGIN_MM;
+    const kept = project(withPose(base.base, from)).cost.meshS;
+    let figureS = freeTexelScale(withPose(base.base, from), budget.span);
+    let steps = 0;
+    let keptOver = 0;
+    for (let z = Math.round(from.z) - 5; z >= margin; z -= 5) {
+      const camera = withPose(base.base, { ...from, z });
+      const need = freeTexelScale(camera, budget.span);
+      if (need < STEP_RATIO * figureS) continue;
+      figureS = need;
+      steps++;
+      const { vp, cost } = project(camera);
+      // the fit's own walk is under the ceiling at every step-up
+      expect(vp, `fit at z ${z}`).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+      const meshMm2 = cost.mesh / (cost.meshS * cost.meshS);
+      const drawnAt = (meshS: number) => vp + (meshMm2 * meshS * meshS - cost.mesh) / budget.viewportPx;
+      expect(drawnAt(stepMeshS(kept, cost.meshS)), `step-up at z ${z}`).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+      if (drawnAt(kept) > SCENE_CEILING_VIEWPORTS) keptOver++;
+    }
+    expect(steps).toBeGreaterThan(1);
+    // the walk is one where keeping the sharper mesh would have drawn over it
+    expect(keptOver).toBeGreaterThan(0);
   });
 });

@@ -20,8 +20,8 @@ export const STORES_TIMEOUT_MS = 15_000;
 export const BARCODES_MAX = 4;
 
 export type CompareSeed = { case: 'headId'; value: string } | { case: 'gtin14'; value: string };
-/** One Compare: its result_json and the coverage the coordinator lifted out of it. */
-export type CompareAsk = (seed: CompareSeed) => Promise<{ json: string; redacted: readonly string[] }>;
+/** One Compare: its result_json. */
+export type CompareAsk = (seed: CompareSeed) => Promise<{ json: string }>;
 
 export type StorePricesFailure = 'unreachable' | 'timeout' | 'unreadable' | 'failed';
 
@@ -39,8 +39,6 @@ export interface StorePrices {
   own: HeadView[];
   /** The other heads the figure's barcodes name, one per edition_of group: shown apart, with no pick across them. */
   sameBarcode: HeadView[];
-  /** Something was withheld from this caller (coverage.redacted). */
-  redacted: boolean;
   skipped: number;
   barcodes: { checked: number; total: number; failed: boolean };
 }
@@ -64,7 +62,6 @@ export async function gatherStorePrices(ask: CompareAsk, headId: string, gtins: 
   } catch (e) {
     throw new StorePricesError(failureOf(e));
   }
-  let redacted = own!.value.redacted.length > 0 || view.redacted.length > 0;
   let skipped = view.skipped;
   const answers: HeadView[][] = [];
   let checked = 0;
@@ -83,17 +80,16 @@ export async function gatherStorePrices(ask: CompareAsk, headId: string, gtins: 
     }
     checked++;
     skipped += other.skipped;
-    redacted ||= answer.value.redacted.length > 0 || other.redacted.length > 0;
     answers.push(other.heads);
   }
   // one pass over every answer: the figure's own set first, every other id in exactly one same-barcode group
-  return { ...groupStores(headId, view.heads, answers), redacted, skipped, barcodes: { checked, total: unique.length, failed } };
+  return { ...groupStores(headId, view.heads, answers), skipped, barcodes: { checked, total: unique.length, failed } };
 }
 
 /** The dev fixtures' answers (?fxstores=<case>): by head, whatever the head; by barcode, the case's own. */
 const fixtureAsk =
   (f: StoreFixture): CompareAsk =>
-  async (seed) => ({ json: seed.case === 'headId' ? f.byHead : (f.byGtin[seed.value] ?? '{"heads":[]}'), redacted: [] });
+  async (seed) => ({ json: seed.case === 'headId' ? f.byHead : (f.byGtin[seed.value] ?? '{"heads":[]}') });
 
 export function useStorePrices(headId: string | undefined, gtins: readonly string[]) {
   const session = localSession.value;
@@ -108,7 +104,7 @@ export function useStorePrices(headId: string | undefined, gtins: readonly strin
       const compare = session!.clients.compare;
       const ask: CompareAsk = async (seed) => {
         const res = await compare.compare({ seed, nowIso: new Date().toISOString() }, { signal, timeoutMs: STORES_TIMEOUT_MS });
-        return { json: res.resultJson, redacted: res.coverage?.redacted ?? [] };
+        return { json: res.resultJson };
       };
       return gatherStorePrices(ask, headId!, gtins);
     },

@@ -98,32 +98,32 @@ function Prices({ data }: { data: StorePrices }) {
   return (
     <>
       <div class="stores-sheet__group" role="group" aria-label="This figure">
-        {ownStores.length === 0 && editions.length === 0 ? <p class="stores-sheet__note">No store listings for this figure yet.</p> : <Stores stores={ownStores} redacted={data.redacted} />}
+        {ownStores.length === 0 && editions.length === 0 ? <p class="stores-sheet__note">No store listings for this figure yet.</p> : <Stores stores={ownStores} />}
       </div>
       {editions.map((e) => (
-        <Edition key={e.id} edition={e} redacted={data.redacted} />
+        <Edition key={e.id} edition={e} />
       ))}
       {data.skipped > 0 && <p class="stores-sheet__note">Some store entries could not be read.</p>}
       {data.barcodes.failed && <p class="stores-sheet__note">Couldn't check this figure's barcode for listings not yet linked.</p>}
       {notAsked > 0 && <p class="stores-sheet__note">{`+${notAsked} more barcode${notAsked === 1 ? '' : 's'} not checked for listings not yet linked.`}</p>}
-      {data.sameBarcode.length > 0 && <SameBarcode heads={data.sameBarcode} redacted={data.redacted} />}
+      {data.sameBarcode.length > 0 && <SameBarcode heads={data.sameBarcode} />}
     </>
   );
 }
 
-function Edition({ edition, redacted }: { edition: GroupView; redacted: boolean }) {
+function Edition({ edition }: { edition: GroupView }) {
   const base = edition.label ?? (edition.kind === 'parent' ? 'Main listing' : edition.kind === 'other' ? 'Another listing' : 'Another edition');
   const label = edition.of !== undefined ? `${base}, edition of ${edition.of}` : base;
   return (
     <div class="stores-sheet__group stores-sheet__edition" role="group" aria-label={edition.kind === 'parent' || edition.kind === 'other' ? label : `Edition: ${label}`}>
       <h3 class="stores-sheet__group-title">{label}</h3>
-      {edition.stores.length === 0 ? <p class="stores-sheet__note">No store listings for this edition yet.</p> : <Stores stores={edition.stores} redacted={redacted} />}
+      {edition.stores.length === 0 ? <p class="stores-sheet__note">No store listings for this edition yet.</p> : <Stores stores={edition.stores} />}
     </div>
   );
 }
 
 /** STORES1 b: shown, labelled, collapsed; each head its own blocks, nothing compared across them or with this figure. */
-function SameBarcode({ heads, redacted }: { heads: HeadView[]; redacted: boolean }) {
+function SameBarcode({ heads }: { heads: HeadView[] }) {
   return (
     <div class="stores-sheet__group stores-sheet__same" role="group" aria-label="Same barcode, not yet linked">
       <details>
@@ -131,9 +131,9 @@ function SameBarcode({ heads, redacted }: { heads: HeadView[]; redacted: boolean
         <p class="stores-sheet__note">Listed under this figure's barcode but not joined to this figure yet: each may be another release or another item, and its prices are not compared with this figure's.</p>
         {heads.map((h, i) => (
           <div key={h.id} class="stores-sheet__other" role="group" aria-label={`Not yet linked listing ${i + 1}`}>
-            {h.stores.length === 0 && h.editions.length === 0 ? <p class="stores-sheet__note">No store listings.</p> : <Stores stores={h.stores} redacted={redacted} />}
+            {h.stores.length === 0 && h.editions.length === 0 ? <p class="stores-sheet__note">No store listings.</p> : <Stores stores={h.stores} />}
             {h.editions.map((e) => (
-              <Edition key={e.id} edition={e} redacted={redacted} />
+              <Edition key={e.id} edition={e} />
             ))}
           </div>
         ))}
@@ -143,18 +143,18 @@ function SameBarcode({ heads, redacted }: { heads: HeadView[]; redacted: boolean
 }
 
 /** The stores in the order served, MFC's list price after them (it is not a store). */
-function Stores({ stores, redacted }: { stores: StoreView[]; redacted: boolean }) {
+function Stores({ stores }: { stores: StoreView[] }) {
   const ordered = [...stores.filter((s) => s.source !== 'mfc'), ...stores.filter((s) => s.source === 'mfc')];
   return (
     <>
       {ordered.map((s, i) => (
-        <StoreBlock key={`${s.source}-${i}`} store={s} redacted={redacted} />
+        <StoreBlock key={`${s.source}-${i}`} store={s} />
       ))}
     </>
   );
 }
 
-function StoreBlock({ store, redacted }: { store: StoreView; redacted: boolean }) {
+function StoreBlock({ store }: { store: StoreView }) {
   const mfc = store.source === 'mfc';
   const name = storeName(store.source);
   return (
@@ -166,7 +166,7 @@ function StoreBlock({ store, redacted }: { store: StoreView; redacted: boolean }
       ) : (
         <ul class="stores-sheet__offers">
           {store.offers.map((o, i) => (
-            <OfferRow key={i} offer={o} redacted={redacted} mfc={mfc} />
+            <OfferRow key={i} offer={o} mfc={mfc} />
           ))}
         </ul>
       )}
@@ -204,7 +204,7 @@ function MainPrice({ offer, stale }: { offer: OfferView; stale: boolean }) {
 
 const referenceWord = (kind: string | undefined) => (kind === 'reference' ? 'Reference price' : 'List price');
 
-function OfferRow({ offer, redacted, mfc }: { offer: OfferView; redacted: boolean; mfc: boolean }) {
+function OfferRow({ offer, mfc }: { offer: OfferView; mfc: boolean }) {
   const stale = offer.verdict?.freshness === 'stale';
   // price_claim.as_of is the time of each observation: the day the price (or, with none, the deposit) was last seen
   const day = formatDay(offer.price?.asOf ?? offer.deposit?.asOf);
@@ -244,8 +244,7 @@ function OfferRow({ offer, redacted, mfc }: { offer: OfferView; redacted: boolea
       )}
       {verdict !== undefined && <p class="stores-sheet__verdict">{verdict}</p>}
       {stale ? <p class="stores-sheet__when stores-sheet__when--stale">{day === undefined ? 'Not seen recently: may have changed' : `Not seen recently: may have changed since ${day}`}</p> : day !== undefined && <p class="stores-sheet__when">{`Seen ${day}`}</p>}
-      {!mfc && redacted && <p class="stores-sheet__when">Stock count: not available to you</p>}
-      {!mfc && !redacted && offer.stock !== undefined && <p class="stores-sheet__when">{`${offer.stock} in stock`}</p>}
+      {!mfc && offer.stock !== undefined && <p class="stores-sheet__when">{`${offer.stock} in stock`}</p>}
     </li>
   );
 }

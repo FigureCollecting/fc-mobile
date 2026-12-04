@@ -39,8 +39,6 @@ export interface StorePrices {
   own: HeadView[];
   /** The other heads the figure's barcodes name, one per edition_of group: shown apart, with no pick across them. */
   sameBarcode: HeadView[];
-  /** Something was withheld from this caller (coverage.redacted). */
-  redacted: boolean;
   skipped: number;
   barcodes: { checked: number; total: number; failed: boolean };
 }
@@ -64,7 +62,6 @@ export async function gatherStorePrices(ask: CompareAsk, headId: string, gtins: 
   } catch (e) {
     throw new StorePricesError(failureOf(e));
   }
-  let redacted = own!.value.redacted.length > 0 || view.redacted.length > 0;
   let skipped = view.skipped;
   const answers: HeadView[][] = [];
   let checked = 0;
@@ -83,11 +80,10 @@ export async function gatherStorePrices(ask: CompareAsk, headId: string, gtins: 
     }
     checked++;
     skipped += other.skipped;
-    redacted ||= answer.value.redacted.length > 0 || other.redacted.length > 0;
     answers.push(other.heads);
   }
   // one pass over every answer: the figure's own set first, every other id in exactly one same-barcode group
-  return { ...groupStores(headId, view.heads, answers), redacted, skipped, barcodes: { checked, total: unique.length, failed } };
+  return { ...groupStores(headId, view.heads, answers), skipped, barcodes: { checked, total: unique.length, failed } };
 }
 
 /** The dev fixtures' answers (?fxstores=<case>): by head, whatever the head; by barcode, the case's own. */

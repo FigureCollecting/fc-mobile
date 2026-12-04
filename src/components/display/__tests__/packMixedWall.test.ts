@@ -207,8 +207,9 @@ describe('PACK-KIND-1: the mixed wall judges each figure by the cabinet it lands
 });
 
 // The challenger's shrunk walls (round 1), as it printed them: f<index>:<height>x<width>x<depth> mm/<group>
-// a rack, then a KLINGSBO, by series: f36 (244 mm) is a shelf figure for the rack and tall for the KLINGSBO
-const HELD_IN_SEARCH = 'f4:222x148x96/g1 f5:298x92x60/g1 f6:547x214x139/g1 f7:246x150x98/g2 f8:541x113x73/g2 f9:205x66x43/g2 f11:236x106x69/g2 f16:549x179x116/g3 f32:272x106x69/g6 f33:288x134x87/g6 f36:244x122x79/g7 f37:216x206x134/g7 f38:252x141x92/g7 f39:218x137x89/g7 f107:270x132x86/g21 f108:273x189x123/g22 f109:401x205x133/g22';
+// a rack, then a KLINGSBO, by series: f36 (244 mm) is a shelf figure for the rack and tall for the KLINGSBO (GAPS b: three
+// figures and some width before it, as the series now share the first rack's shelves and it stood there)
+const HELD_IN_SEARCH = 'f200:222x128x90/g0 f201:480x130x90/g0 f202:480x169x90/g0 f4:222x148x96/g1 f5:298x92x60/g1 f6:547x307x139/g1 f7:246x150x98/g2 f8:541x215x73/g2 f9:205x66x43/g2 f11:236x106x69/g2 f16:549x179x116/g3 f32:272x106x69/g6 f33:288x134x87/g6 f36:244x122x79/g7 f37:216x206x134/g7 f38:252x141x92/g7 f107:270x132x86/g21 f108:273x189x123/g22 f109:401x205x133/g22';
 // a rack, then a KLINGSBO, no series: f83 (440 mm) is a shelf figure for the rack, f48 (587 mm) needs its tier
 const RACK_TIER = 'f6:243x127x82 f7:242x166x108 f12:258x113x74 f15:433x251x163 f17:437x218x141 f18:97x49x32 f22:244x130x85 f23:454x296x193 f25:107x50x32 f26:282x114x74 f27:247x151x98 f28:479x439x285 f29:249x238x155 f30:258x166x108 f33:247x92x60 f34:470x170x110 f37:186x93x61 f38:172x114x74 f39:306x279x181 f40:223x215x140 f48:587x494x321 f49:239x93x60 f53:256x183x119 f54:204x151x98 f55:235x151x98 f57:285x200x130 f58:425x377x245 f59:449x172x112 f60:293x159x103 f61:285x222x144 f62:173x114x74 f63:237x100x65 f64:107x95x62 f65:239x194x126 f66:433x293x191 f67:255x169x110 f68:426x219x142 f69:246x105x68 f70:246x151x98 f71:266x149x97 f73:289x246x160 f74:237x104x68 f75:248x238x155 f76:253x156x102 f77:235x142x92 f78:110x77x50 f79:259x176x114 f80:246x169x110 f81:182x168x109 f82:216x144x94 f83:440x238x155';
 // a KLINGSBO, then a rack, by series: f5 (587 mm) stands on the KLINGSBO's top, within 1 mm of its height
@@ -227,8 +228,7 @@ describe('PACK-KIND-1 round 1: walls the challenger shrank', () => {
   it("a shelf search takes a held tier or top for a figure tall for that cabinet: f36 on the KLINGSBO's top, not the next rack's", () => {
     const { items, groups } = parse(HELD_IN_SEARCH);
     const r = pack(items, groups, wallAt(25.4, 'R', 'K'));
-    // (GAPS b: two cabinets, the series sharing shelves; three before)
-    expect(r.cabinets.map((c) => c.profile.id)).toEqual([R.id, K.id]);
+    expect(r.cabinets.map((c) => c.profile.id)).toEqual([R.id, K.id, R.id]);
     expect(r.cabinets[1].surfaces[0].items.map((p) => p.item.index)).toContain(36);
     expect(strandedHeld(r, true)).toEqual([]);
   });
@@ -332,10 +332,11 @@ describe('PACK-KIND-1 round 1: walls the challenger shrank', () => {
     expect(unfaithful).toEqual([]);
     expect({ worse, skipped }).toEqual({ worse: [], skipped: BASE_OVERHANGS.length });
     // all 120 walls each way, on 363ba92: 12,824 cabinets, 2,460 empty (estimated); 13,218 and 2,571 (labeled). No more
-    // than PACK-KIND-1 stands them in (round 3: 9,049 and 30; 9,167 and 6)
+    // than PACK-KIND-1 stands them in (round 3: 9,049 and 30; 9,167 and 6), but for three labeled ones empty (GAPS b: 9 of
+    // 9,116, the series sharing shelves: 51 fewer cabinets, and 96 fewer estimated)
     const [ec, ee] = total.estimated;
     const [lc, le] = total.labeled;
-    expect(total).toEqual({ estimated: [Math.min(ec, 9_049), Math.min(ee, 30)], labeled: [Math.min(lc, 9_167), Math.min(le, 6)] });
+    expect(total).toEqual({ estimated: [Math.min(ec, 9_049), Math.min(ee, 30)], labeled: [Math.min(lc, 9_167), Math.min(le, 9)] });
   }, 120_000);
 });
 
@@ -618,21 +619,21 @@ const GOLDEN: Record<string, string> = {
 // and every arrangement, 300 figures of another seed (GAPS b, Ross 11-24: the two series orders recorded again, each
 // series now going on in the room the one before it left on its shelf)
 const GOLDEN_ALL: Record<string, string> = {
-  'ikea-klingsbo series-scale-name': '8c99d97b414851b7',
+  'ikea-klingsbo series-scale-name': '07fe4f8a77f9393e',
   'ikea-klingsbo scale-series-name': '72e7d6d15a098f9d',
-  'ikea-klingsbo series-name': '24affdaa9cee1af0',
+  'ikea-klingsbo series-name': 'fcfa0e4f4a66daf3',
   'ikea-klingsbo scale-name': 'c37f5f3c585c50fd',
   'ikea-klingsbo name': '749a5c23b0e722ac',
   'ikea-klingsbo date-added': '02cf6372463dd6c5',
   'ikea-detolf series-scale-name': '5f7b893ec5a09d34',
   'ikea-detolf scale-series-name': '95c6a4bf40438a2f',
-  'ikea-detolf series-name': '231a9c2d36eba645',
+  'ikea-detolf series-name': 'd0df9e6ceaceb69c',
   'ikea-detolf scale-name': '03163bf335f24024',
   'ikea-detolf name': 'c8bb8d4d18d1beb6',
   'ikea-detolf date-added': 'ed890d3e4ef91d13',
-  'open-steel-rack series-scale-name': '33c1a00030dbe198',
+  'open-steel-rack series-scale-name': 'e650fcf0b6a6b808',
   'open-steel-rack scale-series-name': '958a37de25bb5dad',
-  'open-steel-rack series-name': '0efdc3e8e6498cc6',
+  'open-steel-rack series-name': '7eb69dceb467bea0',
   'open-steel-rack scale-name': '84df2319dfe2473e',
   'open-steel-rack name': 'e9816975b0f5e778',
   'open-steel-rack date-added': '57332256d12a18af',

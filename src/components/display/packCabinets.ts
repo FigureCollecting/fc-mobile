@@ -521,7 +521,8 @@ function rowWidth(row: readonly CaseFigure[], extra: CaseFigure): number {
  * of the group fills a gap an earlier one left, and a tall one the earliest tier, else top, from there with room, or one
  * left empty in the cabinet where its group starts (nothing stands there: no group's gap); else it waits for the next
  * cabinet, as below. GAPS b (Ross 11-24): a group starts on the room left on the shelf where the figures before it
- * ended; its figures that fit there fill it and the rest go on to the next shelf, so no gap is kept between groups.
+ * ended and goes on to the next shelf. One that shelf could hold alone stands in its order across the two: from its first
+ * shelf figure that does not fit, all go on, none back; a wider one fills that room as any gap of its own.
  * A figure that stands alone is placed exactly as without groups.
  * Without `groups`, the figures are placed in their order by the rules below alone.
  *
@@ -1001,13 +1002,30 @@ function placeAll(
 
   let cab = 0;
   let k = 0;
+  // GAPS b: the group being placed starts on a shelf it shares and keeps its order there (until it has gone on past it)
+  let inOrder = false;
+  /**
+   * GAPS b: whether group `g`, starting at figure `i`, starts on a shelf with figures before it while its shelf figures are
+   * no wider together than that shelf: one shelf could hold them, so they stand in their order across the two.
+   */
+  const sharesShelf = (i: number, g: string) => {
+    const b = building[cab];
+    if (b === undefined || k >= b.slots.length || b.rows[k].length === 0) return false;
+    let widthMm = 0;
+    for (let j = i; j < items.length && groups![j] === g; j++) if (kinds[b.pi][j] === 'shelf') widthMm += span(items[j]);
+    // (each span counts the gap after its figure: the last one needs none)
+    return within(widthMm, b.slots[k].widthMm + FIGURE_GAP_MM);
+  };
   for (const [i, item] of items.entries()) {
     if (groups !== undefined) {
       const g = groups[i] ?? null;
       grouped = g !== null;
       // PACK1, GAPS b (Ross 11-24): a group starts on the room left on the shelf cursor's place (where the figures before
       // it ended), never on the next place: what fits there fills it, the rest goes on
-      if (g !== null && (i === 0 || g !== groups[i - 1])) mark = { cab, k };
+      if (g !== null && (i === 0 || g !== groups[i - 1])) {
+        mark = { cab, k };
+        inOrder = sharesShelf(i, g);
+      }
     }
     if (kinds.every((ks) => ks[i] === 'none')) {
       violators.push({ item, reason: violation(item, pattern, ceilingMm, rules.shelfRemoval).reason });
@@ -1064,6 +1082,11 @@ function placeAll(
           b.rows[j].push(item);
           sawPlace(b, c, j);
           if (c > cab || (c === cab && j > k)) [cab, k] = [c, j];
+          // GAPS b: the group went on past the shelf it shares, so no later figure of it goes back there
+          if (inOrder && (c !== mark.cab || j !== mark.k)) {
+            mark = { cab: mark.cab, k: mark.k + 1 };
+            inOrder = false;
+          }
           break;
         }
         sawPlace(b, c, j);

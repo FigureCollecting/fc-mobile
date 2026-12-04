@@ -84,7 +84,7 @@ import { castsAt, sceneFit, type BudgetFigure, type BudgetScene } from './caseBu
 import { offerJog } from '../../stores/jog';
 import { setResettable } from '../../stores/navHint';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
-import { castBitmaps, castOn, castPlaneOf, type CastElement, type CastFigure } from './castShadow';
+import { FACE_CLEAR_MM, castBitmaps, castOn, castPlaneOf, type CastElement, type CastFigure } from './castShadow';
 
 /** A sideways move this long (CSS px) turns a press into a swipe; shorter stays a tap. */
 export const SWIPE_START_PX = 8;
@@ -340,8 +340,11 @@ function Panes({ slot }: { slot: WallSlot }) {
     out.push(<Pane key="b" cls="cab-pane cab-pane--back" a={[x0, hi, zb]} u={[x1 - x0, 0, 0]} v={[0, -h, 0]} />);
     // Ross 11-24: the back's edges lie in the frame's posts and under the top and floor, so alone it read as open; a
     // faint face between the side walls shows the glass. It stands behind every figure, so none is ever seen through it
-    const side = p.panels.sideMm;
-    out.push(<Quad key="bf" grid={FLAT_GRID} cls="cab-pane-fill cab-pane-fill--back" a={[x0 + side, hi, zb]} u={[x1 - x0 - 2 * side, 0, 0]} v={[0, -h, 0]} />);
+    // (and touches none of the faces round it: FACE_CLEAR_MM)
+    const side = p.panels.sideMm + FACE_CLEAR_MM;
+    out.push(
+      <Quad key="bf" grid={FLAT_GRID} cls="cab-pane-fill cab-pane-fill--back" a={[x0 + side, hi - FACE_CLEAR_MM, zb]} u={[x1 - x0 - 2 * side, 0, 0]} v={[0, -(h - 2 * FACE_CLEAR_MM), 0]} />,
+    );
   }
   if (p.materials.front === 'glassDoor') {
     out.push(<Pane key="d" cls="cab-pane cab-pane--door" a={[x0, hi, -1]} u={[x1 - x0, 0, 0]} v={[0, -h, 0]} />);

@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { CASE_VIEWPORTS, FOLD8_DPR } from './caseViewports';
+import { goToFirstFigure } from './goTo';
 import { decodePng } from './paintCheck';
 
 /**
@@ -141,6 +142,54 @@ test('a masked figure whose photo is refused casts nothing, its mask read all th
   await openCase(page, COVER, PATH);
   expect(await page.locator('.cab-figure__art--masked').count(), 'the masks still read').toBe(photos.length);
   expect(await count(), 'shadows cast with every photo refused').toBe(0);
+});
+
+/**
+ * CASE-BACK-GLASS (Ross 11-24): the KLINGSBO's and the Detolf's glass back, seen close in and from below too. Chromium's 3D
+ * sorting drops part of a face whose edge lies in another face's plane: flush with the posts and the base board, the tint was
+ * gone from the KLINGSBO (0 % of its pane) and from all but the Detolf's upper part (28 %) in this view.
+ */
+test('the glass backs stay drawn close in, at the lowest shelf', async ({ page }) => {
+  await openCase(page, COVER, '&fx=20');
+  await goToFirstFigure(page);
+  const frame = (await page.locator('.cabinet-scene__frame').boundingBox())!;
+  for (let k = 0; k < 2; k++) {
+    const at = { x: frame.x + frame.width * 0.25, y: frame.y + frame.height * 0.65 };
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    for (let i = 1; i <= 8; i++) await page.mouse.move(at.x, at.y - (frame.height * 0.3 * i) / 8);
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+  }
+  const panes = page.locator('.cab-pane-fill');
+  const shot = async () => decodePng(await page.screenshot());
+  const on = await shot();
+  const k = on.width / COVER.width;
+  const shares: number[] = [];
+  for (let i = 0; i < (await panes.count()); i++) {
+    const r = await panes.nth(i).evaluate((e) => {
+      const b = e.getBoundingClientRect();
+      (e as HTMLElement).style.visibility = 'hidden';
+      return { x0: b.left, x1: b.right, y0: b.top, y1: b.bottom };
+    });
+    await page.waitForTimeout(200);
+    const off = await shot();
+    await panes.nth(i).evaluate((e) => ((e as HTMLElement).style.visibility = ''));
+    await page.waitForTimeout(200);
+    const [x0, x1] = [Math.max(r.x0, frame.x), Math.min(r.x1, frame.x + frame.width)].map((v) => Math.round(v * k));
+    const [y0, y1] = [Math.max(r.y0, frame.y), Math.min(r.y1, frame.y + frame.height)].map((v) => Math.round(v * k));
+    if (x1 - x0 < 40 * k || y1 - y0 < 40 * k) continue;
+    let tinted = 0;
+    for (let y = y0; y < y1; y++)
+      for (let x = x0; x < x1; x++) {
+        const o = (y * on.width + x) * 4;
+        if (Math.abs(on.data[o] - off.data[o]) + Math.abs(on.data[o + 1] - off.data[o + 1]) + Math.abs(on.data[o + 2] - off.data[o + 2]) > 5) tinted++;
+      }
+    shares.push(Number((tinted / ((x1 - x0) * (y1 - y0))).toFixed(2)));
+  }
+  console.log(`case-cast glass backs, the share of each tinted (the rest is behind posts, boards and figures) ${JSON.stringify(shares)}`);
+  expect(shares.length).toBeGreaterThan(1);
+  for (const share of shares) expect(share).toBeGreaterThan(0.45);
 });
 
 for (const size of [COVER, OPEN]) {

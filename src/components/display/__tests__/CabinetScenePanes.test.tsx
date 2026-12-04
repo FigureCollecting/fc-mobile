@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/preact';
 import { CabinetScene } from '../CabinetScene';
+import { FACE_CLEAR_MM } from '../castShadow';
 import { DEFAULT_CASE_PREFS } from '../casePrefs';
 import { IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from '../cabinetPresets';
 import { wallLayout } from '../packCabinets';
@@ -62,8 +63,13 @@ describe('CabinetScene: a glass back reads as glass (Ross 11-24: KLINGSBO and DE
     expect(backs).toHaveLength(1);
     const [back] = backs;
     const slot = wallLayout([profile]).cabinets[0];
-    // between the side walls (the KLINGSBO's corner posts), from the case floor to the top's underside
-    expect(sideOf(back, 'u', s)).toBeCloseTo(slot.rightMm - slot.leftMm - 2 * profile.panels.sideMm, 3);
+    // between the side walls (the KLINGSBO's corner posts), from the case floor to the top's underside, touching none of
+    // them: a face whose edge lies in another's plane is dropped in part by Chromium's 3D sorting (e2e/case-cast)
+    expect(sideOf(back, 'u', s)).toBeCloseTo(slot.rightMm - slot.leftMm - 2 * profile.panels.sideMm - 2 * FACE_CLEAR_MM, 3);
+    const bottomMm = -Number(/^matrix3d\((.*)\)$/.exec(back.style.transform)![1].split(',')[13]) / s - sideOf(back, 'v', s);
+    const floor = profile.surfaces.find((x) => !x.outsideDoor)!;
+    const floorMm = floor.material === 'wood' ? floor.topMm : floor.topMm - floor.thicknessMm;
+    expect(bottomMm).toBeCloseTo(floorMm + FACE_CLEAR_MM, 1);
     expect(sideOf(back, 'v', s)).toBeGreaterThan(profile.outer.heightMm / 2);
     // visible: a tinted face, never a clear one
     const colour = getComputedStyle(back).backgroundColor || getComputedStyle(back).background;

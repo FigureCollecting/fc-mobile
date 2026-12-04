@@ -27,6 +27,11 @@ export const CAST_PX_PER_MM = 0.2;
 export const CAST_MIN_PX_PER_MM = 0.03;
 /** The LOD rung: a figure under this many px tall at the scene's px per mm casts nothing (its shadow would be a smudge). */
 export const CAST_MIN_PX = 12;
+/**
+ * How far a clear face drawn inside a cabinet (its glass back) keeps from the faces round it, mm: Chromium sorts the 3D
+ * scene by splitting each face at the others' planes, and drops part of one whose own edge lies in such a plane.
+ */
+export const FACE_CLEAR_MM = 3;
 /** Each element stands this far off its plane, so it never fights the plane over which draws on top. */
 const BACK_LIFT_MM = 2;
 const FLOOR_LIFT_MM = 0.4;

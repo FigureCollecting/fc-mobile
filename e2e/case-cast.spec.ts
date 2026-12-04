@@ -162,7 +162,7 @@ test('masked photos that fail at first (a weak link) are drawn with their shadow
     (route) => {
       if (down) return route.abort('failed');
       asked.set(route.request().url(), (asked.get(route.request().url()) ?? 0) + 1);
-      return route.continue();
+      return route.fallback();
     },
   );
   await openCase(page, COVER, PATH);

@@ -24,15 +24,19 @@ import {
   CAST_BUDGET_VIEWPORTS,
   CONTROLS_VIEWPORTS,
   SCENE_CEILING_VIEWPORTS,
+  castsAt,
   fitScale,
   fitsCeiling,
   meshFaces,
   projector,
   sceneCost,
   sceneCostAt,
+  sceneFit,
   type BudgetFigure,
   type BudgetScene,
+  type Projected,
 } from '../caseBudget';
+import { castFit, castPx } from '../castShadow';
 import { EYE_MARGIN_MM, poseOf, withPose } from '../casePose';
 import { wallLayout } from '../packCabinets';
 import type { FreeScene } from '../useFreeCamera';
@@ -208,6 +212,15 @@ describe('SHARP-2: the scene around the figures is drawn as it is without it, on
     const at = (s: number) => sceneCostAt(camera, scene.budget, figures, s);
     return at(fitScale(freeTexelScale(camera, scene.budget.span, unturned), (s) => fitsCeiling(at(s).vp)));
   }
+  /** The cast shadows of that scene: their px and px per mm, out of their budget and what it leaves under the ceiling. */
+  function castsWithout(camera: Camera, { budget }: FreeScene, figures: readonly BudgetFigure[], old: Projected) {
+    const drawn = new Set(old.cost.drawn);
+    const inDrawn = figures.filter((f) => drawn.has(f.cab));
+    const { shown } = figuresToDraw({ camera, panPx: 0 }, cullRect(camera.frame), inDrawn, drawn, budget.boards, figureCap(budget.counts, budget.kinds, old.cost.drawn));
+    const elements = castsAt(shown.map((i) => inDrawn[i]), old.cost.s, 1);
+    const castS = castFit(elements, old.cost.s, Math.min(CAST_BUDGET_VIEWPORTS, SCENE_CEILING_VIEWPORTS - old.vp) * budget.viewportPx);
+    return [castS > 0 ? castPx(elements, castS) : 0, castS];
+  }
 
   it.each(cases)('%s on %s: the faces, the mesh, the room and the shadows keep their px; the figures stay within their budget; all of it under the ceiling', (_wall, _panel, opts) => {
     const scene = sceneWith(opts);
@@ -216,6 +229,7 @@ describe('SHARP-2: the scene around the figures is drawn as it is without it, on
     const p0 = poseOf(scene.base);
     const margin = Math.max(...scene.boxes.map((b) => b.z1)) + EYE_MARGIN_MM;
     let finer = 0;
+    let cast = 0;
     for (const yaw of [0, 25 * DEG]) {
       for (const dy of [0, -300]) {
         for (let k = 0; k <= 40; k++) {
@@ -231,18 +245,24 @@ describe('SHARP-2: the scene around the figures is drawn as it is without it, on
           expect(cost.figureS, at).toBeGreaterThanOrEqual(cost.s);
           expect(cost.figureS, at).toBeLessThanOrEqual(figureTexelScale(camera, scene.budget.span, unturned));
           if (cost.figures > old.cost.figures) expect(cost.figures, at).toBeLessThanOrEqual(FIGURE_CLOSE_VIEWPORTS * opts.frame.width * opts.frame.height);
-          expect([cost.casts, cost.castS], at).toEqual([old.cost.casts, old.cost.castS]);
-          expect(cost.casts, at).toBeLessThanOrEqual(CAST_BUDGET_VIEWPORTS * scene.budget.viewportPx);
-          if (fitsCeiling(old.vp)) expect(vp, at).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+          // the render there: the projected scene, and the cast shadows it draws without SHARP-2
+          const render = sceneFit(camera, scene.budget, figures, unturned);
+          const { casts, castS, ...rest } = render.cost;
+          expect(rest, at).toEqual(cost);
+          expect([casts, castS], at).toEqual(castsWithout(camera, scene, figures, old));
+          if (casts > 0) cast++;
+          if (fitsCeiling(old.vp)) expect(render.vp, at).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
           else expect(vp, at).toBe(old.vp);
-          // the viewports the dolly's budget stop reads: every part as drawn, the figures at their finer px
-          const px = cost.figures + cost.shadows + cost.mesh + cost.room + cost.faces + cost.casts;
+          // the viewports the dolly's budget stop reads: every part as drawn, the figures at their finer px, less the cast shadows
+          const px = cost.figures + cost.shadows + cost.mesh + cost.room + cost.faces;
           expect(vp, at).toBeCloseTo(px / scene.budget.viewportPx + CONTROLS_VIEWPORTS, 9);
+          expect(render.vp, at).toBeCloseTo((px + casts) / scene.budget.viewportPx + CONTROLS_VIEWPORTS, 9);
           if (cost.figures !== old.cost.figures) finer++;
         }
       }
     }
     expect(finer).toBeGreaterThan(0);
+    expect(cast).toBeGreaterThan(0);
   }, 60_000);
 });
 

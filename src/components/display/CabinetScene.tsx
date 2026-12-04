@@ -699,6 +699,7 @@ function SceneFigure({
   margins,
   scale,
   plate,
+  late,
   onSelect,
   onBroken,
 }: {
@@ -711,6 +712,8 @@ function SceneFigure({
   scale: number;
   /** Its name plate, when labels are on and the plate draws into the frame and its margin (SHOULD 29); else none. */
   plate: { a: Vec3; u: Vec3; v: Vec3 } | null;
+  /** Its photo loaded only after failing: its picture is made anew once (a CSS background that failed is not fetched again). */
+  late: boolean;
   onSelect: () => void;
   onBroken: (url: string) => void;
 }) {
@@ -768,7 +771,7 @@ function SceneFigure({
             pointerEvents: 'none',
           }}
         >
-          <ArtBody art={art} name={item.figure.name} hidden={!grounded} onBroken={onBroken} />
+          <ArtBody key={late ? 'late' : 'first'} art={art} name={item.figure.name} hidden={!grounded} onBroken={onBroken} />
           {!grounded && <div class="cab-figure__plate cab-figure__plate--reading">{item.figure.name}</div>}
         </span>
       </button>
@@ -1625,6 +1628,7 @@ export function CabinetScene({
       const { art } = drawing(fig.placed.item);
       return castsOn && art.kind === 'masked' && art.url ? [art.url] : [];
     }),
+    imagesComplete,
   );
   // NAV-1A (b): what a pose's cost is projected from: the figures as this render draws them, listed once and only when asked
   let listed: BudgetFigure[] | undefined;
@@ -1838,6 +1842,7 @@ export function CabinetScene({
                       margins={margins}
                       scale={scales[n]}
                       plate={plates[n]}
+                      late={art.kind === 'masked' && photosIn.get(art.url!) === true}
                       onSelect={() => onSelect(figure, index)}
                       onBroken={images.failed}
                     />

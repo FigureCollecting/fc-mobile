@@ -108,7 +108,11 @@ export interface SceneCost {
   readonly mesh: number;
   readonly room: number;
   readonly faces: number;
-  /** NAV-SHADE cast: the shadow elements (castsAt), within their own budget and what the rest leaves under the ceiling. */
+}
+
+/** NAV-SHADE cast: what a render draws at a pose: the scene, and the figures' cast shadows out of what it leaves (sceneFit). */
+export interface DrawnCost extends SceneCost {
+  /** The shadow elements (castsAt), within their own budget and what the rest leaves under the ceiling. */
   readonly casts: number;
   /** The px per mm they are drawn at (castFit); 0: none. */
   readonly castS: number;
@@ -144,17 +148,26 @@ export function meshFaces(slot: WallSlot): [Vec3, Vec3, Vec3][] {
  * The element px of what the scene would draw with the camera at this pose, unzoomed and unswiped: the cull's cabinets
  * (frameCap's nearest), their figures (figuresToDraw, closeScales at the scene's px per mm and finer close up: sceneFit's,
  * from what the eye asks, held from `unturned`, where the turn left yaw 0: freeTexelScale, figureTexelScale), every
- * figure's shadow, its plate where it draws, each side of a figure's or plate's layer rounded up to whole px; the mesh shelves' trimmed area at their own px
- * per mm (meshScale); the room's faces in view; CABINET_FACES_PX a cabinet.
+ * figure's shadow, its plate where it draws, each side of a figure's or plate's layer rounded up to whole px; the mesh
+ * shelves' trimmed area at their own px per mm (meshScale); the room's faces in view; CABINET_FACES_PX a cabinet. The cast
+ * shadows are not in it (Projected).
  */
 export function sceneCost(camera: Camera, scene: BudgetScene, figures: readonly BudgetFigure[], unturned?: Camera): SceneCost {
-  return sceneFit(camera, scene, figures, unturned).cost;
+  return fitted(cullOf(camera, scene, figures), scene, unturned).cost;
 }
 
-/** A pose's projected cost: in viewports of the screen, its controls included, and its parts. */
+/**
+ * A pose's projected cost: in viewports of the screen, its controls included, and its parts; without the cast shadows, which
+ * take only what is left under the ceiling, so they never decide whether a pose fits it.
+ */
 export interface Projected {
   readonly vp: number;
   readonly cost: SceneCost;
+}
+
+/** SHARP-2: a projected cost, and its viewports with no figure sharpened: what the cast shadows are fitted by, so they keep their px. */
+interface Fitted extends Projected {
+  readonly unsharpenedVp: number;
 }
 
 /** What the cull at a pose draws, whatever px per mm it is drawn at. */
@@ -193,9 +206,9 @@ function cullOf(camera: Camera, scene: BudgetScene, figures: readonly BudgetFigu
 
 /**
  * What `c` costs drawn at `s` px per mm: the mesh shelves at meshScale's, within their budget and what the rest leaves
- * under the ceiling; the cast shadows; then (SHARP-2) the figures finer, up to `figureS`, out of what is left.
+ * under the ceiling; then (SHARP-2) the figures finer, up to `figureS`, out of what is left but the cast shadows' budget.
  */
-function costOf(c: Culled, scene: BudgetScene, s: number, figureS: number): Projected {
+function costOf(c: Culled, scene: BudgetScene, s: number, figureS: number): Fitted {
   const { frame } = c.view.camera;
   const figuresAt = (max: number, most: number) => {
     const scales = closeScales(c.view, c.boxes, s, max, FIGURE_BUDGET_VIEWPORTS * frame.width * frame.height, most);
@@ -218,17 +231,12 @@ function costOf(c: Culled, scene: BudgetScene, s: number, figureS: number): Proj
     if (!fitsCeiling(vpOf(meshPx(meshS)))) meshS = meshScale(s, inBudget);
   }
   const mesh = meshPx(meshS);
-  // NAV-SHADE cast: last, out of what is left: the rest of the scene is drawn as it would be without them
-  const elements = castsAt(c.boxes, s, 1);
-  const castsMost = Math.min(CAST_BUDGET_VIEWPORTS, SCENE_CEILING_VIEWPORTS - vpOf(mesh)) * scene.viewportPx;
-  const castS = castFit(elements, s, sized(scene) ? castsMost : Infinity);
-  const casts = castS > 0 ? castPx(elements, castS) : 0;
-  // SHARP-2: the figures finer out of what is left then, the shadows' whole budget kept for them: so only the figures change
+  // SHARP-2: the figures finer out of what is left, the cast shadows' whole budget kept for them: so only the figures change
   const left = sized(scene) ? (SCENE_CEILING_VIEWPORTS - CAST_BUDGET_VIEWPORTS - vpOf(mesh)) * scene.viewportPx : Infinity;
   const figuresMost = Math.min(FIGURE_CLOSE_VIEWPORTS * frame.width * frame.height, figures + left);
   const sharpened = figureS > s ? figuresAt(figureS, figuresMost) : figures;
-  const vp = vpOf(mesh + casts + sharpened - figures);
-  return { vp, cost: { s, figureS, figuresMost, meshS, drawn: c.drawn, figuresDrawn: c.boxes.length, figures: sharpened, shadows, mesh, room: c.room, faces, casts, castS } };
+  const vp = vpOf(mesh + sharpened - figures);
+  return { vp, unsharpenedVp: vpOf(mesh), cost: { s, figureS, figuresMost, meshS, drawn: c.drawn, figuresDrawn: c.boxes.length, figures: sharpened, shadows, mesh, room: c.room, faces } };
 }
 
 /**
@@ -256,7 +264,7 @@ export function fitScale(s: number, fits: (k: number) => boolean): number {
   }
 }
 
-/** The cost of the scene at this pose drawn at `s` px per mm, its figures too, whether or not that fits the ceiling (sceneFit picks the `s`). */
+/** The projected cost of the scene at this pose drawn at `s` px per mm, its figures too, whether or not that fits the ceiling (fitted picks the `s`). */
 export function sceneCostAt(camera: Camera, scene: BudgetScene, figures: readonly BudgetFigure[], s: number): Projected {
   return costOf(cullOf(camera, scene, figures), scene, s, s);
 }
@@ -268,15 +276,27 @@ export function sceneCostAt(camera: Camera, scene: BudgetScene, figures: readonl
  * octave at a time (fitScale) from the px per mm the eye asks (freeTexelScale, held from `unturned`). SHARP-2: what is left
  * then draws the figures nearest the centre finer close up (closeScales). A pose nothing
  * fits is drawn as the eye asks (its mesh at its own budget) and its cost told as it is: dollyStep holds the eye. The render draws
- * at this `s` and `meshS` (CabinetScene), so the cost projected for a pose is the cost of the scene drawn there.
+ * at this `s` and `meshS` (CabinetScene), so the cost projected for a pose (projector) is the cost of the scene drawn there,
+ * less the cast shadows. NAV-SHADE cast: those are laid out here only, once, last, out of what is left: the rest of the
+ * scene is drawn as it would be without them.
  */
-export function sceneFit(camera: Camera, scene: BudgetScene, figures: readonly BudgetFigure[], unturned?: Camera): Projected {
+export function sceneFit(camera: Camera, scene: BudgetScene, figures: readonly BudgetFigure[], unturned?: Camera): { readonly vp: number; readonly cost: DrawnCost } {
   const c = cullOf(camera, scene, figures);
-  const asked = freeTexelScale(camera, scene.span, unturned);
-  const figuresAsked = figureTexelScale(camera, scene.span, unturned);
-  let last: { s: number; at: Projected } | null = null;
+  const { vp, unsharpenedVp, cost } = fitted(c, scene, unturned);
+  const elements = castsAt(c.boxes, cost.s, 1);
+  const left = Math.min(CAST_BUDGET_VIEWPORTS, SCENE_CEILING_VIEWPORTS - unsharpenedVp) * scene.viewportPx;
+  const castS = castFit(elements, cost.s, sized(scene) ? left : Infinity);
+  const casts = castS > 0 ? castPx(elements, castS) : 0;
+  return { vp: casts > 0 ? vp + casts / scene.viewportPx : vp, cost: { ...cost, casts, castS } };
+}
+
+/** What the cull at a pose costs at the px per mm it is drawn at (sceneFit says which), the cast shadows left out. */
+function fitted(c: Culled, scene: BudgetScene, unturned?: Camera): Fitted {
+  const asked = freeTexelScale(c.view.camera, scene.span, unturned);
+  const figuresAsked = figureTexelScale(c.view.camera, scene.span, unturned);
+  let last: { s: number; at: Fitted } | null = null;
   // SHARP-2: a scene coarsened to fit the ceiling has nothing to spare: its figures at its own px per mm
-  const at = (s: number): Projected => {
+  const at = (s: number): Fitted => {
     if (last?.s !== s) last = { s, at: costOf(c, scene, s, s === asked ? figuresAsked : s) };
     return last.at;
   };
@@ -288,11 +308,11 @@ const sized = (scene: BudgetScene) => scene.viewportPx > 0;
 
 export type Projector = (camera: Camera, unturned?: Camera) => Projected;
 
-/** The scene's cost at a pose (its px per mm held from `unturned`: sceneFit); the figures listed once. */
+/** The scene's projected cost at a pose (its px per mm held from `unturned`: sceneFit); the figures listed once. */
 export function projector(scene: BudgetScene): Projector {
   let figures: readonly BudgetFigure[] | null = null;
   return (camera, unturned) => {
     figures ??= scene.figures();
-    return sceneFit(camera, scene, figures, unturned);
+    return fitted(cullOf(camera, scene, figures), scene, unturned);
   };
 }

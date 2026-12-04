@@ -145,6 +145,42 @@ test('a masked figure whose photo is refused casts nothing, its mask read all th
   expect(await count(), 'shadows cast with every photo refused').toBe(0);
 });
 
+test('masked photos that fail at first (a weak link) are drawn with their shadows once the link is back, each asked for once more', async ({ page }) => {
+  test.setTimeout(60_000);
+  const PATH = '&fxbranch=masked&fx=3&fxuniq=1';
+  const floors = async () => (await castElements(page)).filter((e) => e.kind === 'floor').reduce((n, e) => n + e.urls.length, 0);
+  await openCase(page, COVER, PATH);
+  const clip = (await page.locator('.cabinet-scene__frame').boundingBox())!;
+  const all = await floors();
+  expect(all).toBeGreaterThan(3);
+  const good = decodePng(await page.screenshot({ clip }));
+  const photos = new Set(await page.locator('.cab-figure__art--masked').evaluateAll((els) => els.map((e) => new URL((e as HTMLElement).dataset.imageUrl!, location.href).href)));
+  let down = true;
+  const asked = new Map<string, number>();
+  await page.route(
+    (url) => photos.has(url.href),
+    (route) => {
+      if (down) return route.abort('failed');
+      asked.set(route.request().url(), (asked.get(route.request().url()) ?? 0) + 1);
+      return route.fallback();
+    },
+  );
+  await openCase(page, COVER, PATH);
+  expect(await floors(), 'shadows with no photo').toBe(0);
+  down = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(floors, { message: 'the shadows once the photos are in' }).toBe(all);
+  await page.waitForTimeout(500);
+  // and the figures are seen too: the picture is the one a case whose photos loaded at once draws
+  const late = decodePng(await page.screenshot({ clip }));
+  let off = 0;
+  for (let i = 0; i < good.data.length; i += 4) if (Math.abs(good.data[i] - late.data[i]) + Math.abs(good.data[i + 1] - late.data[i + 1]) + Math.abs(good.data[i + 2] - late.data[i + 2]) > 12) off++;
+  console.log(`case-cast late photos: shadows ${all}, off the healthy picture ${((100 * off) / (good.width * good.height)).toFixed(3)} %, requests ${JSON.stringify([...asked.values()])}`);
+  expect(off / (good.width * good.height), 'share of the frame unlike the case whose photos loaded at once').toBeLessThan(0.001);
+  expect(asked.size).toBe(photos.size);
+  for (const [url, n] of asked) expect(n, `requests for ${url}`).toBe(1);
+});
+
 /**
  * CASE-BACK-GLASS (Ross 11-24): the KLINGSBO's and the Detolf's glass back, seen close in and from below too. Chromium's 3D
  * sorting drops part of a face whose edge lies in another face's plane: flush with the posts and the base board, the tint was

@@ -28,6 +28,11 @@ export interface JogTarget {
   readonly look?: LookDrive;
   /** NAV-LOGPOSE: the Log-Pose orb's fine Look of the same camera (useFreeCamera's tiltSet, tiltFold). Absent, no orb. */
   readonly tilt?: TiltDrive;
+  /**
+   * NAV-1127 N3: reset the view (the hat's centre double-tap): unzoomed and front-facing, the camera where it stands
+   * (useFreeCamera's resetView, the scene's zoom). Absent, the hat's double-tap does nothing.
+   */
+  readonly reset?: () => void;
 }
 
 /**

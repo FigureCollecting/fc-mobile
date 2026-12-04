@@ -106,7 +106,7 @@ describe('coordinator environment', () => {
       entitlement: { pem: 'PEM', kid: 'ent-stack' },
       extra: { MEDIA_PUBLIC_BASE_URL: 'http://localhost:8480/media' },
     },
-    { PATH: '/usr/bin', HOME: '/home/x', DATABASE_URL: 'postgres://prod', OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector' },
+    { PATH: '/usr/bin', HOME: '/nonexistent', DATABASE_URL: 'postgres://prod', OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector' },
   );
 
   it('wires every dependency the coordinator reads', () => {
@@ -128,7 +128,7 @@ describe('coordinator environment', () => {
       ENTITLEMENT_SIGNING_KID: 'ent-stack',
       MEDIA_PUBLIC_BASE_URL: 'http://localhost:8480/media',
       PATH: '/usr/bin',
-      HOME: '/home/x',
+      HOME: '/nonexistent',
     });
   });
 

@@ -71,7 +71,8 @@ export function NavEye({ pressed, held, onToggle, onSlide }: NavEyeProps) {
         } catch {
           /* a synthetic pointer cannot be captured */
         }
-        press.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: Date.now(), travel: 0 };
+        // the input's own time, not the handler's: a busy frame runs handlers late and must not stretch a tap
+        press.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: e.timeStamp, travel: 0 };
       }}
       onPointerMove={(e) => {
         const p = mine(e);
@@ -83,7 +84,7 @@ export function NavEye({ pressed, held, onToggle, onSlide }: NavEyeProps) {
         const p = mine(e);
         if (!p) return;
         press.current = null;
-        if (p.travel <= EYE_TAP.slopPx && Date.now() - p.t0 <= EYE_TAP.ms) onToggle();
+        if (p.travel <= EYE_TAP.slopPx && e.timeStamp - p.t0 <= EYE_TAP.ms) onToggle();
       }}
       onPointerCancel={drop}
       onLostPointerCapture={drop}

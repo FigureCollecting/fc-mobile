@@ -16,9 +16,11 @@ import { Style } from '../../styles/Style';
 import { CASE_TABS_HEIGHT_PX } from './CaseTabs';
 import { NavDepth } from './NavDepth';
 import { NavHat } from './NavHat';
+import { NavHint } from './NavHint';
 import { NavOrb } from './NavOrb';
 import { EYE, EYE_GLYPH_BOX, EYE_HIT } from './navEyeShape';
-import { DEPTH_RAIL_PX, HAT_KNOB_PX, HAT_RING_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_TEAL } from './navTuning';
+import { DEPTH_RAIL_PX, HAT_KNOB_PX, HAT_RING_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_TEAL, THUMB_EDGE_PX } from './navTuning';
+import { JOG_FULL_PX } from './casePose';
 
 interface FloatingNavProps {
   /** The column the case is drawn in: the controls keep inside its left and right edges. Absent: the window's. */
@@ -69,6 +71,7 @@ export function FloatingNav({ within, hidden = false }: FloatingNavProps) {
       {target.tilt && <NavOrb tilt={target.tilt} />}
       {target.depth && <NavDepth depth={target.depth} />}
       <NavHat jog={target} />
+      {target.reset && <NavHint />}
       <Style css={styles} />
     </div>,
     document.body,
@@ -91,6 +94,8 @@ const styles = `
     --hat-size: calc(var(--hat-ring, ${HAT_RING_PX.compact}px) * var(--nav-k));
     --hat-reach: calc((var(--hat-size) - ${HAT_KNOB_PX}px * var(--nav-k)) / 2);
     --nav-base: calc(var(--bottom-nav-height) + var(--safe-area-bottom, 0px) + ${CASE_TABS_HEIGHT_PX}px + ${NAV_LIFT_PX}px);
+    /* NAV-1127 N7: the hat's right edge in from the safe area's: its centre a full-speed drag plus a thumb's edge loss in */
+    --hat-right: max(${NAV_EDGE_PX}px, ${JOG_FULL_PX + THUMB_EDGE_PX}px - var(--hat-size) / 2);
   }
   @media (hover: hover) and (pointer: fine) {
     :root { --nav-k: ${NAV_MOUSE_SCALE}; }
@@ -111,7 +116,7 @@ const styles = `
     position: fixed;
     z-index: 98;
     will-change: transform;
-    right: calc(max(var(--safe-area-right, 0px), var(--nav-right, 0px)) + ${NAV_EDGE_PX}px);
+    right: calc(max(var(--safe-area-right, 0px), var(--nav-right, 0px)) + var(--hat-right));
     bottom: var(--nav-base);
     width: var(--hat-size);
     height: var(--hat-size);
@@ -157,6 +162,8 @@ const styles = `
     color: ${NAV_GLYPH};
     pointer-events: none;
   }
+  /* NAV-1127 R7 (b) only: the small reset arrow at the knob's centre, on a disc of the knob's own colour over the mode's glyph */
+  .nav-hat__glyph.nav-hat__reset { inset: 33%; width: 34%; height: 34%; border-radius: 50%; background: var(--nav-knob); }
   /* NAV-EYE: Look's thin teal outline on the whole fused outline, the ring and the eye's bubble, and the seam */
   .nav-hat[data-mode='look'] .nav-hat__outline, .nav-hat[data-mode='look'] .nav-hat__seam { stroke: var(--nav-teal); }
   /* the eye: its box is its bubble (navEyeShape's EYE), outside the ring at EYE_SLOT_DEG; a share of the hat's box, as
@@ -239,6 +246,6 @@ const styles = `
   .nav-depth__end--start { top: calc(${RAIL_PAD_Y}px * var(--nav-k) + 2px); }
   .nav-depth__end--end { bottom: calc(${RAIL_PAD_Y}px * var(--nav-k) + 2px); }
   /* the scene's own low chips (Reset view, the do-not-fit chip) stand inboard of the two controls while they float */
-  .cabinet-scene .cabinet-scene__reset { right: calc(var(--safe-area-right, 0px) + ${NAV_EDGE_PX}px + var(--hat-size) + ${NAV_CHIP_GAP_PX}px); }
+  .cabinet-scene .cabinet-scene__reset { right: calc(var(--safe-area-right, 0px) + var(--hat-right) + var(--hat-size) + ${NAV_CHIP_GAP_PX}px); }
   .cabinet-scene .cabinet-scene__misfit { left: calc(var(--safe-area-left, 0px) + ${NAV_EDGE_PX}px + ${rail.width + RAIL_PAD_X}px * var(--nav-k) + ${NAV_CHIP_GAP_PX}px); }
 `;

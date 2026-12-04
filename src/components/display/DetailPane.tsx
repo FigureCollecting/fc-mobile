@@ -3,6 +3,7 @@ import type { Figure } from '@figurecollecting/fc-shared';
 import { FigureDetailContent, useCopiesAction } from './FigureDetailContent';
 import { FigureRail } from './figureSections';
 import { PhotosSheet } from './PhotosSheet';
+import { StoresSheet } from './StoresSheet';
 import { PhotosChip } from './PhotosChip';
 import type { LocalFigure } from '../../local/figures';
 import { Style } from '../../styles/Style';
@@ -47,6 +48,8 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
   const openCopies = useCopiesAction(figure);
   // GALLERY-1: the figure's photos, over the pane
   const [photosOpen, setPhotosOpen] = useState(false);
+  // PRC-1: the figure's store prices, over the pane
+  const [storesOpen, setStoresOpen] = useState(false);
   return (
     <aside class="detail-pane" ref={pane}>
       <button class="detail-pane__close" type="button" onClick={onClose} aria-label="Close detail">
@@ -64,6 +67,7 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
           onDetails={() => pane.current?.querySelector('.figure-viewer-sheet__more')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
           onPhotos={(figure as Partial<LocalFigure>).local === undefined ? null : () => setPhotosOpen(true)}
           onCopies={openCopies}
+          onStores={(figure as Partial<LocalFigure>).local === undefined ? null : () => setStoresOpen(true)}
         />
       </div>
 
@@ -81,6 +85,7 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
       </div>
 
       <PhotosSheet key={figure._id} figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} />
+      <StoresSheet key={`stores-${figure._id}`} figure={figure} open={storesOpen} onClose={() => setStoresOpen(false)} />
 
       <Style css={`
         .detail-pane {

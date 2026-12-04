@@ -20,7 +20,7 @@ const scene = { base, wall: WALL, fronts: frontsOf(WALL, HEADROOM) } as unknown 
 const realism = coneOf(base, WALL, scene.fronts);
 const opening = poseOf(base);
 
-const COST: SceneCost = { s: 0.25, drawn: [19, 20, 21], figuresDrawn: 30, figures: 1000, shadows: 256, mesh: 500, room: 0, faces: 6144, casts: 0 };
+const COST: SceneCost = { s: 0.25, meshS: 0.25, drawn: [19, 20, 21], figuresDrawn: 30, figures: 1000, shadows: 256, mesh: 500, room: 0, faces: 6144, casts: 0 };
 /** A projector costing `vp(yaw)` viewports, recording the cameras it was asked at and the camera each was held from. */
 function stub(vp: (yaw: number) => number) {
   const asked: { camera: Camera; held: Camera | undefined }[] = [];
@@ -46,7 +46,8 @@ describe('fitsCeiling (NAV-1A b): the production ceiling', () => {
 describe('lookCone: the realism cone kept to the ceiling, every yaw projected at the px per mm it would be drawn at', () => {
   it('a projection exactly at the ceiling at every yaw it asks: the realism cone, (b) never engaged', () => {
     const { project, asked } = stub(() => 3);
-    const cone = lookCone(scene, opening, null, quiet, project);
+    // (the yaw's cone; NAV-EMPTY's pitch cap rides with it, and is no part of the budget)
+    const { pitch: _pitch, ...cone } = lookCone(scene, opening, null, quiet, project);
     expect(cone).toEqual(realism);
     expect(asked.length).toBeGreaterThan(2);
   });

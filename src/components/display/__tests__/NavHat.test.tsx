@@ -385,3 +385,60 @@ describe('the hat\'s detents (NAV-2B)', () => {
     expect(ticks).toEqual([]);
   });
 });
+
+// HAT-TAPTIME: a double tap is timed by the inputs' own times (the events' timeStamp), not by when the handlers ran: a
+// busy main thread (the 3D scene under a running drive) runs them late, and a real double tap must still count.
+describe('the hat: a double tap is timed by its inputs, not by its handlers', () => {
+  const C = { x: 200, y: 500 };
+  const at = (type: string, ts: number, id: number) => {
+    const e = new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: id, clientX: C.x, clientY: C.y, button: 0 });
+    Object.defineProperty(e, 'timeStamp', { value: ts });
+    return e;
+  };
+  let clock = 0;
+  /** A handler run `late` ms after the last (Date.now), for an input made at `ts` (its timeStamp). */
+  const input = (type: string, ts: number, late: number, id = 1) => {
+    clock += late;
+    vi.setSystemTime(clock);
+    fireEvent(hat(), at(type, ts, id));
+  };
+  const mount = () => {
+    const t = jogOf({ reset: vi.fn() });
+    render(<NavHat jog={t} />);
+    (hat().querySelector('.nav-hat__knob') as HTMLElement).getBoundingClientRect = () =>
+      ({ left: C.x - HAT_KNOB_PX / 2, top: C.y - HAT_KNOB_PX / 2, width: HAT_KNOB_PX, height: HAT_KNOB_PX }) as DOMRect;
+    return t;
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clock = 1_000_000;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('two 100 ms taps 80 ms apart reset once, though each handler ran 600 ms after the last', () => {
+    const t = mount();
+    input('pointerdown', 1000, 0);
+    input('pointerup', 1100, 600);
+    input('pointerdown', 1180, 600, 2);
+    input('pointerup', 1280, 600, 2);
+    expect(t.reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('a press whose inputs span 500 ms is no tap, though its handlers ran 50 ms apart', () => {
+    const t = mount();
+    input('pointerdown', 1000, 0);
+    input('pointerup', 1500, 50);
+    input('pointerdown', 1550, 50, 2);
+    input('pointerup', 1600, 50, 2);
+    expect(t.reset).not.toHaveBeenCalled();
+  });
+
+  it('taps 350 ms apart by their inputs do not reset, though their handlers ran 50 ms apart', () => {
+    const t = mount();
+    input('pointerdown', 1000, 0);
+    input('pointerup', 1100, 50);
+    input('pointerdown', 1450, 50, 2);
+    input('pointerup', 1500, 50, 2);
+    expect(t.reset).not.toHaveBeenCalled();
+  });
+});

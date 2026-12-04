@@ -5,11 +5,11 @@
  *   is awaited. Recenter: a 500 ms hold, R, or the context menu (a mouse's right click), while ON.
  * - Shown only where a sensor gave a real sample (probeTilt, once a session); hidden where none did; shown disabled, with
  *   the reason, once the permission was refused or the sensor went silent: never a misleading ON.
- * - Drawn as Ross's reference (ross-1122/logpose-orb.png): a dark translucent dial with a thin teal outer ring, four
- *   small cardinal ticks, and a two-tone needle wholly inside it (a muted red half and a pale grey half, resting on the
- *   diagonal) on a teal pivot; no gold. OFF the ring is quiet; ON it is brighter and heavier with a soft glow, and the
- *   needle follows the offset (the CSSOM, never a style attribute). Its round target is larger than what is drawn; it is
- *   placed by FloatingNav's variables.
+ * - NAV-1127 N6 (Ross 11-27, "C is good"; his son: "Why is there a compass needle?"): drawn as Ross's "Phone tilt"
+ *   (ross-icon-sheet-1127.png): a dark translucent dial with a thin teal outer ring, and in it a phone silhouette, tipped,
+ *   with gentle motion arcs either side; no gold, no needle. OFF it is quiet; ON the ring is brighter and heavier with a
+ *   soft glow and the phone and arcs turn teal; denied, a slash. Nothing in it follows the offset. Its round target is
+ *   larger than what is drawn; it is placed by FloatingNav's variables.
  */
 import { useEffect, useRef } from 'preact/hooks';
 import { Style } from '../../styles/Style';
@@ -17,11 +17,16 @@ import { hapticLight } from '../../utils/haptics';
 import type { TiltDrive } from '../../stores/jog';
 import { useTiltStore } from '../../stores/tilt';
 import { askTilt, probeTilt } from '../../sensors/relativeOrientation';
-import { useTiltLook, type TiltShown } from '../../sensors/useTiltLook';
-import { DEPTH_RAIL_PX, NAV_EDGE_PX, NAV_OPACITY, ORB_GLOBE, ORB_NEEDLE, ORB_PALE, ORB_PX, ORB_RED, ORB_TEAL } from './navTuning';
+import { useTiltLook } from '../../sensors/useTiltLook';
+import { DEPTH_RAIL_PX, NAV_EDGE_PX, NAV_OPACITY, ORB_GLOBE, ORB_PALE, ORB_PX, ORB_TEAL } from './navTuning';
 
 /** A hold this long on the orb recenters it (plan section 3). */
 export const ORB_RECENTER_MS = 500;
+
+/** N6: the orb draws nothing that follows the offset (the needle is gone). */
+const SHOWS_NOTHING = () => {};
+/** N6: how far the phone is tipped (degrees clockwise), as on Ross's sheet. */
+const PHONE_TIP_DEG = 15;
 
 const LABEL = { off: 'Tilt to look: off', on: 'Tilt to look: on', denied: "Tilt to look isn't available on this device" } as const;
 const REASON = 'Motion access was refused or the motion sensor stopped. On iPhone it is asked again once this site\'s data is cleared.';
@@ -40,11 +45,7 @@ export function NavOrb({ tilt }: { tilt: TiltDrive }) {
   }, []);
 
   const kind = support === 'sensor' || support === 'event' ? support : null;
-  const show = (o: TiltShown) => {
-    node.current?.style.setProperty('--orb-turn', String(o.yaw * ORB_NEEDLE.turnPerDeg));
-    node.current?.style.setProperty('--orb-lift', String(-o.pitch * ORB_NEEDLE.liftPxPerDeg));
-  };
-  const { recenter } = useTiltLook(tilt, on, kind, show, () => useTiltStore.setState({ support: 'denied', on: false }));
+  const { recenter } = useTiltLook(tilt, on, kind, SHOWS_NOTHING, () => useTiltStore.setState({ support: 'denied', on: false }));
 
   // a hold under way when the orb goes: its timer goes with it
   useEffect(() => () => clearTimeout(hold.current?.timer), []);
@@ -126,16 +127,12 @@ export function NavOrb({ tilt }: { tilt: TiltDrive }) {
         <circle class="nav-orb__globe" cx="17" cy="17" r="15.4" />
         <circle class="nav-orb__bezel" cx="17" cy="17" r="12.6" />
         <circle class="nav-orb__ring" cx="17" cy="17" r="15.4" />
-        <g class="nav-orb__ticks">
-          <line x1="17" y1="5.6" x2="17" y2="8.4" />
-          <line x1="17" y1="25.6" x2="17" y2="28.4" />
-          <line x1="5.6" y1="17" x2="8.4" y2="17" />
-          <line x1="25.6" y1="17" x2="28.4" y2="17" />
-        </g>
-        <g class="nav-orb__needle">
-          <polygon class="nav-orb__north" points="17,6.6 18.9,17 15.1,17" />
-          <polygon class="nav-orb__south" points="17,27.4 18.9,17 15.1,17" />
-          <circle class="nav-orb__hub" cx="17" cy="17" r="2.1" />
+        <rect class="nav-orb__phone" x="13.2" y="10.2" width="7.6" height="13.6" rx="1.8" transform={`rotate(${PHONE_TIP_DEG} 17 17)`} />
+        <g class="nav-orb__arcs">
+          <path d="M10.6 13.6a5 5 0 0 0 0 6.8" />
+          <path d="M8 11.4a8.5 8.5 0 0 0 0 11.2" />
+          <path d="M23.4 13.6a5 5 0 0 1 0 6.8" />
+          <path d="M26 11.4a8.5 8.5 0 0 1 0 11.2" />
         </g>
         <line class="nav-orb__off" x1="8" y1="26" x2="26" y2="8" />
       </svg>
@@ -182,23 +179,13 @@ const styles = `
   .nav-orb__globe { fill: hsl(${ORB_GLOBE} / ${NAV_OPACITY.knob}); }
   .nav-orb__bezel { fill: none; stroke: hsl(${ORB_GLOBE} / ${NAV_OPACITY.active}); stroke-width: 1.4; }
   .nav-orb__ring { fill: none; stroke: hsl(${ORB_TEAL} / ${NAV_OPACITY.line}); stroke-width: 1; }
-  .nav-orb__ticks { stroke: hsl(${ORB_PALE} / ${NAV_OPACITY.knob}); stroke-width: 1.2; stroke-linecap: round; }
-  .nav-orb__needle {
-    transform-box: view-box;
-    transform-origin: 17px 17px;
-    transform: translateY(calc(var(--orb-lift, 0) * 1px)) rotate(calc(${ORB_NEEDLE.restDeg}deg + var(--orb-turn, 0) * 1deg));
-  }
-  .nav-orb__north { fill: hsl(${ORB_RED} / ${NAV_OPACITY.knob}); }
-  .nav-orb__south { fill: hsl(${ORB_PALE} / ${NAV_OPACITY.knob}); }
-  .nav-orb__hub { fill: hsl(${ORB_TEAL} / ${NAV_OPACITY.knob}); stroke: hsl(${ORB_PALE} / ${NAV_OPACITY.knob}); stroke-width: 0.7; }
+  .nav-orb__phone, .nav-orb__arcs { fill: none; stroke: hsl(${ORB_PALE} / ${NAV_OPACITY.knob}); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   .nav-orb__off { display: none; stroke: hsl(${ORB_PALE} / ${NAV_OPACITY.knob}); stroke-width: 1.5; stroke-linecap: round; }
-  /* ON: the ring brighter and thicker, with its soft glow (a non-colour cue too: the ring's weight), the needle fuller */
+  /* ON: the ring brighter and thicker, with its soft glow (a non-colour cue too: the ring's weight), the phone teal */
   .nav-orb[aria-checked='true'] .nav-orb__glow { display: inline; }
   .nav-orb[aria-checked='true'] .nav-orb__ring { stroke: hsl(${ORB_TEAL} / ${NAV_OPACITY.active}); stroke-width: 1.3; }
-  .nav-orb[aria-checked='true'] .nav-orb__north { fill: hsl(${ORB_RED} / ${NAV_OPACITY.active}); }
-  .nav-orb[aria-checked='true'] .nav-orb__south { fill: hsl(${ORB_PALE} / ${NAV_OPACITY.active}); }
-  .nav-orb[aria-checked='true'] .nav-orb__hub { fill: hsl(${ORB_TEAL} / ${NAV_OPACITY.active}); }
+  .nav-orb[aria-checked='true'] .nav-orb__phone, .nav-orb[aria-checked='true'] .nav-orb__arcs { stroke: hsl(${ORB_TEAL} / ${NAV_OPACITY.active}); }
   .nav-orb[aria-disabled='true'] .nav-orb__off { display: inline; }
-  .nav-orb[aria-disabled='true'] .nav-orb__needle { opacity: 0.5; }
+  .nav-orb[aria-disabled='true'] .nav-orb__phone, .nav-orb[aria-disabled='true'] .nav-orb__arcs { opacity: 0.5; }
   .nav-orb:focus-visible { outline: 2px solid hsl(${ORB_TEAL}); outline-offset: -4px; }
 `;

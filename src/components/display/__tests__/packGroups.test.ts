@@ -251,7 +251,7 @@ describe('PACK1: gaps are filled only within a group', () => {
   });
 
   it('a group that went on past the shelf it shares is out of its order there: its next figure may fill the room it left', () => {
-    // A takes 300 of the top's 430. B (370 in all) fits one shelf, but its first figure (150) not the 130 left, so B goes on to the
+    // A takes 300 of the top's 430. B (370 in all) fits one shelf, but its first figure (150) not the room left, so B goes on to the
     // next shelf; its 390 mm tall one fits no shelf but the last, and its last one (100) fills the shelf of the first
     const wide = [item(0, 200, 300), item(1, 200, 150), item(2, 390, 100), item(3, 200, 100)];
     const packed = packCabinets(wide, [IKEA_DETOLF], undefined, PACK_RULES, ['A', 'B', 'B', 'B']);

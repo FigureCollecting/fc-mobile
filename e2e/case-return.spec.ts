@@ -34,15 +34,26 @@ async function jogToEnd(page: Page, dir: 1 | -1) {
   const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   const thumb = await touchDown(page, at.x, at.y);
   await thumb.to(at.x + dir * JOG_FULL_PX, at.y, 6, 16);
-  // stopped: the same x four reads running (a loaded host can hold no frame for one)
-  const xs: number[] = [];
+  // stopped: the same x ten drawn frames and 500 ms on (a loaded host can draw none for seconds, and answer reads meanwhile)
+  let last = NaN;
   await expect
     .poll(
       async () => {
-        xs.push(await cameraX(page));
-        return xs.length >= 4 && new Set(xs.slice(-4)).size === 1;
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              const t0 = performance.now();
+              let n = 0;
+              const onFrame = () => (++n >= 10 && performance.now() - t0 >= 500 ? resolve() : void requestAnimationFrame(onFrame));
+              requestAnimationFrame(onFrame);
+            }),
+        );
+        const x = await cameraX(page);
+        const stopped = x === last;
+        last = x;
+        return stopped;
       },
-      { intervals: [500], timeout: 60_000 },
+      { intervals: [0], timeout: 60_000 },
     )
     .toBe(true);
   await thumb.end();

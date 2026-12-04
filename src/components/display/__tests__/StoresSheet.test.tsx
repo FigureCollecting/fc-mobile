@@ -214,13 +214,12 @@ describe('StoresSheet', () => {
     expect(within(own).getByRole('region', { name: 'HobbySearch' })).toBeInTheDocument();
   });
 
-  it('withheld stock says "not available to you"; a served count is shown', async () => {
+  it('a withheld stock count draws no stock line; a served count is shown', async () => {
     await openWith(STORE_FIXTURES.redacted);
-    expect(rows('AmiAmi')[0]).toHaveTextContent('Stock count: not available to you');
+    expect(rows('AmiAmi')[0]).not.toHaveTextContent(/stock/i);
     cleanup();
     await openWith(STORE_FIXTURES.entitled);
     expect(rows('AmiAmi')[0]).toHaveTextContent('3 in stock');
-    expect(rows('AmiAmi')[0]).not.toHaveTextContent('not available to you');
   });
 
   it('no heads: says there are no store listings yet', async () => {

@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { appQueryClient } from '../../queryClient';
 import { App, AppQueryProvider } from '../../app';
 
-const answer = (json: string, redacted: string[] = []) => ({ json, redacted });
+const answer = (json: string) => ({ json });
 const askFrom = (byHead: string, byGtin: Record<string, string> = {}): CompareAsk & ReturnType<typeof vi.fn> =>
   vi.fn(async (seed: { case: 'headId' | 'gtin14'; value: string }) => {
     if (seed.case === 'headId') return answer(byHead);
@@ -42,7 +42,7 @@ describe('gatherStorePrices', () => {
     expect(ask).toHaveBeenCalledWith({ case: 'headId', value: FX_HEAD });
     expect(got.own.map((h) => h.id)).toEqual([FX_HEAD]);
     expect(got.own[0]!.stores).toHaveLength(4);
-    expect(got).toMatchObject({ sameBarcode: [], barcodes: { checked: 0, total: 0, failed: false }, redacted: false, skipped: 0 });
+    expect(got).toMatchObject({ sameBarcode: [], barcodes: { checked: 0, total: 0, failed: false }, skipped: 0 });
   });
 
   it('a barcode\'s other heads go to the same-barcode group; this figure\'s own head is not repeated there', async () => {
@@ -82,13 +82,6 @@ describe('gatherStorePrices', () => {
     expect(ask.mock.calls.filter(([s]) => s.case === 'gtin14').map(([s]) => s.value)).toEqual(gtins.slice(0, 1).concat(gtins.slice(1, 2), gtins.slice(3, 5)));
     expect(got.sameBarcode.map((h) => h.id)).toEqual([FX_OTHER_HEAD, ...[gtins[0], gtins[1], gtins[3], gtins[4]].map((g) => `other-${g}`)]);
     expect(got.barcodes).toEqual({ checked: 4, total: 5, failed: false });
-  });
-
-  it('redacted when either the lifted coverage or the blob says so', async () => {
-    const plain = JSON.stringify(result([head(FX_HEAD, [])]));
-    expect((await gatherStorePrices(vi.fn(async () => answer(plain, ['inventory_levels'])), FX_HEAD, [])).redacted).toBe(true);
-    expect((await gatherStorePrices(askFrom(STORE_FIXTURES.redacted.byHead), FX_HEAD, [])).redacted).toBe(true);
-    expect((await gatherStorePrices(askFrom(plain), FX_HEAD, [])).redacted).toBe(false);
   });
 
   it('a barcode ask that fails leaves this figure\'s stores and says the barcode check did not finish', async () => {
@@ -142,14 +135,6 @@ describe('useStorePrices', () => {
     expect(h.current.data!.own[0]!.stores).toHaveLength(4);
     expect(STORES_TIMEOUT_MS).toBe(15_000);
     expect(r.clients.compare).toHaveBeenCalledWith({ seed: { case: 'headId', value: FX_HEAD }, nowIso: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/) }, { signal: expect.any(AbortSignal), timeoutMs: STORES_TIMEOUT_MS });
-  });
-
-  it('reads the lifted coverage when the response carries it', async () => {
-    const r = await localRig();
-    r.clients.compare.mockImplementation(async () => create(CompareResponseSchema, { resultJson: JSON.stringify(result([head(FX_HEAD, [])])), coverage: { redacted: ['inventory_levels'], semanticsRev: 'x' } }));
-    const { result: h } = renderHook(() => useStorePrices(FX_HEAD, []), { wrapper: queryWrapper() });
-    await waitFor(() => expect(h.current.data).toBeDefined());
-    expect(h.current.data!.redacted).toBe(true);
   });
 
   it('offline: asks nothing and says so', async () => {

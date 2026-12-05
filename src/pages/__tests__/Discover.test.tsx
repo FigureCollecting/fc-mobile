@@ -131,6 +131,40 @@ describe('Discover: search on the device', () => {
     expect(currentPath()).toBe(`/figure/${headOf(1)}`);
     expect(JSON.parse(localStorage.getItem('fc-recent-searches') ?? '[]')).toContain('spike');
   });
+
+  it('SHOWC-U6a: opened before the session has started, shows no recent search until the start has cleared another account’s', async () => {
+    localStorage.setItem('fc-recent-searches', '["a private search"]');
+    const r = await localRig({ status: 'loading' });
+    renderWithProviders(<Discover />);
+    await userEvent.setup().click(screen.getByPlaceholderText(/search your figures/i));
+    expect(screen.queryByText('a private search')).toBeNull();
+    // The session's start clears before it settles (src/auth/session.ts).
+    localStorage.removeItem('fc-recent-searches');
+    act(() => {
+      r.status.value = 'signed-out';
+    });
+    expect(screen.queryByText('a private search')).toBeNull();
+  });
+
+  it('SHOWC-U6a: shows the account’s own recent searches once its session has started', async () => {
+    localStorage.setItem('fc-recent-searches', '["my own search"]');
+    const r = await localRig({ status: 'loading' });
+    renderWithProviders(<Discover />);
+    await userEvent.setup().click(screen.getByPlaceholderText(/search your figures/i));
+    expect(screen.queryByText('my own search')).toBeNull();
+    act(() => {
+      r.status.value = 'signed-in';
+    });
+    expect(await screen.findByText('my own search')).toBeInTheDocument();
+  });
+
+  it('SHOWC-U6a: shows recent searches in fixture mode, which starts no session', async () => {
+    localStorage.setItem('fc-fixture-mode', 'on');
+    localStorage.setItem('fc-recent-searches', '["a demo search"]');
+    renderWithProviders(<Discover />);
+    await userEvent.setup().click(screen.getByPlaceholderText(/search your figures/i));
+    expect(await screen.findByText('a demo search')).toBeInTheDocument();
+  });
 });
 
 const CARD_AS_OF = '2026-10-02T00:00:00.000000Z';

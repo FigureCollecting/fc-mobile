@@ -8,9 +8,9 @@ import { jan13, type LocalFigure } from '../local/figures';
 import { useSnapshot, type Snapshot } from '../local/useLocal';
 import { LocalSearcher, browserWorker } from '../local/search/searcher';
 import type { SearchDoc } from '../local/search/ngram';
+import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
 
 export const SEARCH_MEASURE = 'fc-local-search';
-const RECENT_SEARCHES_KEY = 'fc-recent-searches';
 const MAX_RECENT = 10;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 

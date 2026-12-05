@@ -249,7 +249,12 @@ const answerable = (list: readonly CachedImage[], choice: string | undefined): C
   return first === undefined ? [] : primary === undefined || primary === first ? [first] : [first, primary];
 };
 
-const browserCaches = (): CacheStorage | undefined => (typeof caches === 'undefined' ? undefined : caches);
+let held = false;
+/** SHOWC-U6a: while held, this page reads and writes no kept image, as if the browser had no CacheStorage (accountImages.ts). */
+export const holdKeptImages = (on: boolean): void => {
+  held = on;
+};
+const browserCaches = (): CacheStorage | undefined => (held || typeof caches === 'undefined' ? undefined : caches);
 // The origin answers Vary: Origin; an <img crossorigin> stores its request with an Origin, so a bare
 // address finds (or deletes) it only ignoring Vary. The bytes are content-addressed: one per address.
 const IGNORE_VARY: CacheQueryOptions = { ignoreVary: true };

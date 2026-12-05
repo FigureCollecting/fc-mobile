@@ -28,6 +28,7 @@ export interface TokenRecord {
 const pendingKey = (state: string): string => `pending:${state}`;
 const tokensKey = (sub: string): string => `tokens:${sub}`;
 const CURRENT = 'current';
+const IMAGES = 'images';
 
 export class AuthStore {
   private readonly db: LocalDb;
@@ -70,6 +71,18 @@ export class AuthStore {
   async setCurrentSub(sub: string | undefined): Promise<void> {
     if (sub === undefined) await this.db.delete('auth', CURRENT);
     else await this.db.put('auth', { sub }, CURRENT);
+  }
+
+  /**
+   * SHOWC-U6a: the account the device's image caches were filled for (src/media/accountImages.ts): null when cleared
+   * with nobody signed in since, undefined when never recorded (an earlier build's caches).
+   */
+  async getImagesOwner(): Promise<string | null | undefined> {
+    return ((await this.db.get('auth', IMAGES)) as { sub: string | null } | undefined)?.sub;
+  }
+
+  async setImagesOwner(sub: string | null): Promise<void> {
+    await this.db.put('auth', { sub }, IMAGES);
   }
 
   async getDeviceKey(sub: string): Promise<DeviceKeyRecord | undefined> {

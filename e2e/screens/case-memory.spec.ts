@@ -570,6 +570,17 @@ test('walking the wall end to end and back keeps only what the case draws, the c
     await walk(page, 1);
   }
   const start = await at();
+  // CASE-BLANK-RETURN: every picture is kept and read, so no figure coming into view, or back, shows its plate for a frame
+  await page.evaluate(() => {
+    const plates = { frames: 0, plateFrames: 0 };
+    (window as unknown as { __plates: typeof plates }).__plates = plates;
+    const onFrame = () => {
+      plates.frames++;
+      plates.plateFrames += document.querySelectorAll('.cab-figure__plate--reading').length;
+      requestAnimationFrame(onFrame);
+    };
+    requestAnimationFrame(onFrame);
+  });
   const steps: Step[] = [await measure(page, 0, 'at the start')];
   const failures: string[] = overruns(steps[0]!);
   let rates: Rates | undefined;
@@ -636,6 +647,10 @@ test('walking the wall end to end and back keeps only what the case draws, the c
   failures.push(...(await undrawn(page)).map((c) => `back at the start: ${c} not drawn`));
   failures.push(...(await endCabinet(page)).map((c) => `back at the start: ${c}`));
 
+  const plates = await page.evaluate(() => (window as unknown as { __plates: { frames: number; plateFrames: number } }).__plates);
+  if (plates.frames < steps.length) failures.push(`the plates were watched for ${plates.frames} frames only`);
+  if (plates.plateFrames > 0) failures.push(`${plates.plateFrames} figure-frames drawn as a plate over the walk, every picture kept`);
+
   const peak = (k: 'nodes' | 'detached' | 'sceneViewports') => Math.max(...steps.map((s) => s[k]));
   const perNode = steps.map((s) => s.nodes / s.dom.pageNodes);
   testInfo.annotations.push({
@@ -648,6 +663,7 @@ test('walking the wall end to end and back keeps only what the case draws, the c
       peakNodes: peak('nodes'),
       peakDetached: peak('detached'),
       peakSceneViewports: peak('sceneViewports'),
+      plates,
     }),
   });
   expect(failures).toEqual([]);

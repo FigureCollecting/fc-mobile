@@ -21,11 +21,20 @@ import {
 import type { LocalDb } from '../../storage/localDb';
 import { RECENT_SEARCHES_KEY } from '../../local/recentSearches';
 import { ACCOUNT_WRITES_KEY } from '../../local/accountWrites';
+import { localSession, type LocalSession } from '../../local/session';
+import { localRig, queryWrapper } from '../../local/__tests__/localHarness';
+import { useSearch } from '../../hooks/useSearch';
+import { act, renderHook } from '@testing-library/preact';
+import type { AuthSession } from '../session';
 import { AuthStore } from '../store';
 import { SUB_A, SUB_B } from './fakes';
 import { World, compareInit, compareUrl } from './world';
 
 const TEN_MIN = 600_000;
+/** The tab as the page publishes it to its writers (src/local/publish.ts): its account and whether it may still write. */
+const publishAs = (s: AuthSession) => {
+  localSession.value = { sub: () => s.sub(), current: () => s.current() } as unknown as LocalSession;
+};
 const HEAD = 'head-a';
 const A_IMAGE = 'https://images.figurecollecting.com/d/aaaa1111';
 const A_MASK = 'https://images.figurecollecting.com/d/aaaa2222';
@@ -480,6 +489,53 @@ describe('SHOWC-U6a: account images on a shared device', () => {
       expect(told).toHaveLength(1);
       // the page whose clear failed still writes for its account
       expect(refused.current()).toBe(true);
+    });
+
+    it('X3: a stale tab of A refuses its kept writes, also once a token request turned its session signed out', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const stale = world.tab({ caches: storage, localStorage });
+      const tab = world.tab({ caches: storage, localStorage });
+      await world.signIn(tab, SUB_A);
+      expect(await stale.start()).toBe('signed-in');
+      publishAs(stale);
+      try {
+        await tab.signOut();
+        const write = () => rememberImages(HEAD, [{ url: A_IMAGE, width: 1, height: 1, role: 'gallery', primary: true }], storage);
+        await expect(write()).rejects.toMatchObject({ name: 'StaleAccountWriteError' });
+        // requireSub finds no current account: the stale tab's sub turns undefined, its status signed-out
+        await expect(stale.accessToken()).rejects.toMatchObject({ name: 'AuthRequiredError' });
+        expect(stale.sub()).toBeUndefined();
+        await expect(write()).rejects.toMatchObject({ name: 'StaleAccountWriteError' });
+        for (let i = 0; i < 3; i++) expect(await world.tab({ caches: storage, localStorage }).start()).toBe('signed-out');
+        expect(leftovers(storage)).toEqual(NOTHING);
+      } finally {
+        localSession.value = undefined;
+        localStorage.clear();
+      }
+    });
+
+    it('a page that was signed out when it noted the epoch still writes its own after another page moved it on', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const page = world.tab({ caches: storage, localStorage });
+      expect(await page.start()).toBe('signed-out');
+      // the screens' session over a local store (useSearch reads it), with this tab's account and current() as publish.ts gives them
+      const { session } = await localRig({ status: 'signed-out' });
+      localSession.value = { ...session, sub: () => page.sub(), current: () => page.current() };
+      try {
+        // another page's signed-out start clears what a page of A marked: the epoch moves on, and nothing is announced
+        localStorage.setItem(ACCOUNT_WRITES_KEY, SUB_A);
+        expect(await world.tab({ caches: storage, localStorage }).start()).toBe('signed-out');
+        const { result } = renderHook(() => useSearch(), { wrapper: queryWrapper() });
+        act(() => result.current.saveRecentSearch('typed signed out'));
+        expect(localStorage.getItem(RECENT_SEARCHES_KEY)).toBe('["typed signed out"]');
+        await rememberImages(HEAD, [{ url: A_IMAGE, width: 1, height: 1, role: 'gallery', primary: true }], storage);
+        expect(localStorage.getItem(ACCOUNT_WRITES_KEY)).toBeNull();
+      } finally {
+        localSession.value = undefined;
+        localStorage.clear();
+      }
     });
 
     it('F1: the mark of an account’s own writes never clears that account’s caches at its own starts', async () => {

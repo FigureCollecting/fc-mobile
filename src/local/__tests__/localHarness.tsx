@@ -29,6 +29,7 @@ export async function localRig(opts: { status?: AuthStatus; publish?: boolean; d
   const r = await rig(opts.deps === undefined ? {} : { deps: opts.deps });
   const status = signal<AuthStatus>(opts.status ?? 'signed-in');
   const epoch = readAccountEpoch(localStorage);
+  const notedSignedIn = status.peek() !== 'signed-out';
   const clients = {
     compare: vi.fn(async () => create(CompareResponseSchema, { resultJson: JSON.stringify({ heads: [] }) })),
     getProducts: vi.fn((req: Parameters<typeof r.server.catalog.getProducts>[0], o?: Parameters<typeof r.server.catalog.getProducts>[1]) =>
@@ -47,8 +48,8 @@ export async function localRig(opts: { status?: AuthStatus; publish?: boolean; d
     engine: r.engine,
     status,
     sub: () => (status.peek() === 'signed-out' ? undefined : 'user-a'),
-    // as AuthSession.current: the device's epoch is still the one this page noted (src/local/accountWrites.ts)
-    current: () => readAccountEpoch(localStorage) === epoch,
+    // as AuthSession.current: noted signed out, or the device's epoch is still the one this page noted (src/local/accountWrites.ts)
+    current: () => !notedSignedIn || readAccountEpoch(localStorage) === epoch,
     signIn: vi.fn(async () => undefined),
     signOut: vi.fn(async () => undefined),
     clients: online,

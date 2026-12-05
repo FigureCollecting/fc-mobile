@@ -77,6 +77,8 @@ export class AuthSession implements DpopCredentials {
   private started: Promise<AuthStatus> | undefined;
   private readonly enrolling = new Map<string, Promise<DeviceKeyRecord>>();
   private epoch: string | null;
+  /** Whether this page was signed in when it noted the epoch. */
+  private notedSignedIn = false;
 
   constructor(deps: AuthSessionDeps) {
     this.deps = deps;
@@ -311,13 +313,18 @@ export class AuthSession implements DpopCredentials {
     } finally {
       // this page writes for the device's account from here: its own clear moved the epoch, if any did
       this.epoch = readAccountEpoch(this.deps.localStorage);
+      this.notedSignedIn = sub !== null;
     }
     if (prev !== sub) await store.setImagesOwner(sub);
   }
 
-  /** SHOWC-U6a F1: whether no other page cleared the account's images since this one last started or cleared (src/local/accountWrites.ts). */
+  /**
+   * SHOWC-U6a F1: whether this page may still write (src/local/accountWrites.ts). Not once another page cleared an account's
+   * images since this one noted the epoch signed in, whatever its session says now (a token request turns a stale page's
+   * sub undefined). A page that noted it signed out writes nothing of an account, and keeps writing its own.
+   */
   current(): boolean {
-    return readAccountEpoch(this.deps.localStorage) === this.epoch;
+    return !this.notedSignedIn || readAccountEpoch(this.deps.localStorage) === this.epoch;
   }
 
   private async enrol(store: AuthStore, key: DeviceKeyRecord): Promise<DeviceKeyRecord> {

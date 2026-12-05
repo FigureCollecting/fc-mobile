@@ -31,14 +31,17 @@ export function markAccountWrites(sub: string | undefined): void {
 }
 
 /**
- * Right before a write: whether this page may make it. A signed-out page (or one with no session) writes unmarked; a page
- * signed in writes marked while its session is the device's current one, and not at all once another page moved on.
+ * Right before a write: whether this page may make it. A page that noted the epoch signed in writes nothing once another
+ * page moved it on, even after its session turned signed out; else a signed-out page (or one with no session) writes
+ * unmarked, and a signed-in one marked.
  */
 export function beforeAccountWrite(): boolean {
   const session = localSession.peek();
-  const sub = session?.sub();
-  if (session === undefined || sub === undefined) return true;
+  if (session === undefined) return true;
+  // refused first, whatever the session says now: a token request turns a stale page's sub undefined
   if (!session.current()) return false;
+  const sub = session.sub();
+  if (sub === undefined) return true;
   markAccountWrites(sub);
   return true;
 }

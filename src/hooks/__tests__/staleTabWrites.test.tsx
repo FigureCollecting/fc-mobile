@@ -104,6 +104,36 @@ describe('a tab still showing A after another tab signed A out', () => {
     expect(total()).toBe(0);
   });
 
+  it('X1: its sync under way at the sign-out, its session signed out meanwhile (a token request), keeps nothing', async () => {
+    const r = await localRig();
+    const lists = deferred<ReturnType<typeof answerA>>();
+    r.clients.getProductImages.mockReturnValue(lists.promise);
+    await seedFigures(r, [{ title: 'Owned' }]);
+    renderHook(() => useCollectionImages(), { wrapper: queryWrapper() });
+    await waitFor(() => expect(r.clients.getProductImages).toHaveBeenCalled());
+    await otherTabSignsOut();
+    // AuthSession.requireSub finds no current account: its sub turns undefined, its status signed-out
+    r.status.value = 'signed-out';
+    lists.resolve(answerA());
+    await settle();
+    expect(total()).toBe(0);
+    for (let i = 0; i < 3; i++) await signedOutStart();
+    expect(total()).toBe(0);
+  });
+
+  it('R1s: its listless recheck under way, its session signed out meanwhile, keeps nothing', async () => {
+    const r = await localRig();
+    const lists = deferred<Map<string, ProductImage[]>>();
+    const run = keepListless(['h0'], () => lists.promise, { storage });
+    await new Promise((res) => setTimeout(res, 20));
+    await otherTabSignsOut();
+    r.status.value = 'signed-out';
+    lists.resolve(new Map([['h0', [{ derivativeId: 'b'.repeat(64), primary: true, url: url('b'), width: 1, height: 1 } as unknown as ProductImage]]]));
+    await expect(run).rejects.toMatchObject({ name: 'StaleAccountWriteError' });
+    for (let i = 0; i < 3; i++) await signedOutStart();
+    expect(total()).toBe(0);
+  });
+
   it('O1: offline, it writes nothing and marks nothing: the signed-out holder keeps its browsed picture and search', async () => {
     await otherTabSignsOut();
     await signedOutHolderUses();

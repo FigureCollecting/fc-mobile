@@ -3,13 +3,15 @@
 // images: no kept list, no kept or browsed bytes, no withheld record, no address in the worker's
 // expiry book. The same account signing in again keeps them, and nothing per account or per device
 // outside the image caches (the outbox, the shell's precache) is touched.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
 import {
   BROWSED_MEDIA_CACHE,
   IMAGE_LISTS_CACHE,
   OWNED_MEDIA_CACHE,
   WITHHELD_CACHE,
+  holdKeptImages,
   keptImage,
   recallImages,
   rememberImages,
@@ -17,6 +19,7 @@ import {
   withheldKey,
 } from '../../media/keptImages';
 import type { LocalDb } from '../../storage/localDb';
+import { AuthStore } from '../store';
 import { SUB_A, SUB_B } from './fakes';
 import { World, compareInit, compareUrl } from './world';
 
@@ -304,6 +307,136 @@ describe('SHOWC-U6a: account images on a shared device', () => {
     storage.delete = deleteCache;
     await world.signIn(world.tab({ caches: storage }), SUB_B);
     expect(leftovers(storage)).toEqual(NOTHING);
+  });
+
+  describe('a start whose clear fails, or that finds nobody signed in', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      holdKeptImages(false);
+    });
+
+    /** Account A signed in under an earlier build on a device account B used: B's pictures and searches stand, with no owner recorded. */
+    async function aAfterB(): Promise<{ world: World; storage: FakeCaches; local: Storage }> {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const local = memoryStorage();
+      await world.signIn(world.tab(), SUB_A);
+      await (await world.inspect()).delete('auth', 'images');
+      await seedAccountImages(storage);
+      await seedExpiryBook(world.factory, [A_BROWSED]);
+      seedDeviceStorage(local);
+      // The screens read the page's own CacheStorage.
+      vi.stubGlobal('caches', storage);
+      return { world, storage, local };
+    }
+
+    it('starts the account signed in, with no screen answered by what the last account left, and the next start clears', async () => {
+      const { world, storage, local } = await aAfterB();
+      const deleteCache = storage.delete.bind(storage);
+      storage.delete = () => Promise.reject(new DOMException('quota', 'UnknownError'));
+      const tab = world.tab({ caches: storage, localStorage: local });
+      expect(await tab.boot()).toBe('signed-in');
+      expect(tab.sub()).toBe(SUB_A);
+      // The pictures could not be deleted, so nothing reads them: the plate, as for a figure with no kept picture.
+      expect(leftovers(storage)[OWNED_MEDIA_CACHE]).toHaveLength(2);
+      expect(await keptImage(HEAD)).toBeUndefined();
+      expect(await recallImages(HEAD)).toBeUndefined();
+      expect(storedItems(local)).toEqual(DEVICE_LOOK);
+
+      storage.delete = deleteCache;
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-in');
+      await nothingOfA(world, storage);
+      // Cleared: what the account keeps from here on is read again, and kept at the next start.
+      await seedAccountImages(storage);
+      expect((await keptImage(HEAD))?.url).toBe(A_IMAGE);
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-in');
+      expect((await keptImage(HEAD))?.url).toBe(A_IMAGE);
+    });
+
+    it('a sign-in refused for its clear changes nothing of that, and one that clears ends it in the same page', async () => {
+      const { world, storage } = await aAfterB();
+      const deleteCache = storage.delete.bind(storage);
+      storage.delete = () => Promise.reject(new DOMException('quota', 'UnknownError'));
+      const tab = world.tab({ caches: storage });
+      await tab.boot();
+      await expect(world.signIn(tab, SUB_B)).rejects.toMatchObject({ code: 'storage' });
+      expect(await keptImage(HEAD)).toBeUndefined();
+      storage.delete = deleteCache;
+      await world.signIn(tab, SUB_A);
+      await nothingOfA(world, storage);
+      await seedAccountImages(storage);
+      expect((await keptImage(HEAD))?.url).toBe(A_IMAGE);
+      // A's own pictures, its clear for B refused: still A's, and still read.
+      storage.delete = () => Promise.reject(new DOMException('quota', 'UnknownError'));
+      await expect(world.signIn(tab, SUB_B)).rejects.toMatchObject({ code: 'storage' });
+      expect((await keptImage(HEAD))?.url).toBe(A_IMAGE);
+    });
+
+    it('keeps reading kept pictures when only the worker’s expiry book cannot be cleared', async () => {
+      const { world, storage } = await aAfterB();
+      const db = await world.inspect();
+      const open = vi.spyOn(world.factory, 'open').mockImplementation((name, version) => {
+        if (name === EXPIRY_DB) throw new DOMException('damaged', 'UnknownError');
+        return IDBFactory.prototype.open.call(world.factory, name, version);
+      });
+      try {
+        expect(await world.tab({ caches: storage }).boot()).toBe('signed-in');
+      } finally {
+        open.mockRestore();
+      }
+      expect(leftovers(storage)).toEqual(NOTHING);
+      expect(await db.get('auth', 'images')).toBeUndefined();
+      await seedAccountImages(storage);
+      expect((await keptImage(HEAD))?.url).toBe(A_IMAGE);
+    });
+
+    it('a browser that refuses CacheStorage altogether still starts the account', async () => {
+      const { world, storage } = await aAfterB();
+      const refused = () => Promise.reject(new DOMException('The operation is insecure.', 'SecurityError'));
+      storage.delete = refused;
+      storage.has = refused;
+      expect(await world.tab({ caches: storage }).boot()).toBe('signed-in');
+      expect(await keptImage(HEAD)).toBeUndefined();
+    });
+
+    it('keeps the account in when the cleared caches’ owner cannot be recorded', async () => {
+      const { world, storage } = await aAfterB();
+      const record = vi.spyOn(AuthStore.prototype, 'setImagesOwner').mockRejectedValue(new DOMException('full', 'QuotaExceededError'));
+      try {
+        expect(await world.tab({ caches: storage }).boot()).toBe('signed-in');
+      } finally {
+        record.mockRestore();
+      }
+      await nothingOfA(world, storage);
+    });
+
+    it('a device already signed out when this build arrives is cleared at its first start', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const local = memoryStorage();
+      await seedAccountImages(storage);
+      await seedExpiryBook(world.factory, [A_BROWSED]);
+      seedDeviceStorage(local);
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-out');
+      expect(storedItems(local)).toEqual(DEVICE_LOOK);
+      await nothingOfA(world, storage);
+    });
+
+    it('a sign-out killed in its clear is finished by the next start, which a failing clear leaves signed out', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const tab = world.tab({ caches: storage });
+      await world.signIn(tab, SUB_A);
+      await seedAccountImages(storage);
+      const deleteCache = storage.delete.bind(storage);
+      storage.delete = () => Promise.reject(new DOMException('quota', 'UnknownError'));
+      await tab.signOut();
+      expect(await world.tab({ caches: storage }).boot()).toBe('signed-out');
+      expect(leftovers(storage)[OWNED_MEDIA_CACHE]).toHaveLength(2);
+      storage.delete = deleteCache;
+      expect(await world.tab({ caches: storage }).boot()).toBe('signed-out');
+      expect(leftovers(storage)).toEqual(NOTHING);
+    });
   });
 
   it('never makes the worker’s expiry book where it did not exist', async () => {

@@ -22,7 +22,7 @@ import {
   type TokenResponse,
 } from './oidc';
 import { createPkcePair, randomToken } from './pkce';
-import { applyAccountCachePolicy } from '../media/accountImages';
+import { applyAccountCachePolicy, holdLeftImages } from '../media/accountImages';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
 
@@ -99,9 +99,14 @@ export class AuthSession implements DpopCredentials {
       const store = await this.store();
       const sub = await store.getCurrentSub();
       const tokens = sub === undefined ? undefined : await store.getTokens(sub);
-      if (sub === undefined || tokens === undefined) return this.gate.settle(ticket, 'signed-out');
-      // Images an earlier build kept carry no owner: forgotten before the page shows anything as signed in.
-      await this.imagesFor(store, sub);
+      if (sub === undefined || tokens === undefined) {
+        // What an earlier build's sign-out left, or one whose clear failed or was cut off, goes before the page shows anything.
+        await this.imagesFor(store, undefined).catch(() => undefined);
+        return this.gate.settle(ticket, 'signed-out');
+      }
+      // Images an earlier build kept carry no owner: forgotten before the page shows anything as signed in. A clear that
+      // fails never locks the account out: the page does without the kept images, and the next start tries again.
+      await this.imagesFor(store, sub).catch(() => holdLeftImages(this.deps.caches));
       this.currentSub = sub;
       const usable = tokens.reauth !== true && (tokens.refreshToken !== undefined || !this.expiring(tokens));
       return this.gate.settle(ticket, usable ? 'signed-in' : 'reauth-required');

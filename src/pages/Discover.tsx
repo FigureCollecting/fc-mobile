@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useMemo } from 'preact/hooks';
+import { useState, useCallback, useLayoutEffect, useRef, useMemo } from 'preact/hooks';
 import { useLocation } from 'wouter';
 import type { CollectionStatus } from '@figurecollecting/fc-shared';
 import type { CardText, ProductCard } from '@figurecollecting/fc-api-contract';
@@ -14,6 +14,8 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useSearchThumbs } from '../hooks/useSearchThumbs';
 import { SearchThumb, searchThumbCss } from '../components/ui/SearchThumb';
 import { requireSession } from '../local/session';
+import { useAuthPhase } from '../local/useLocal';
+import { isFixtureMode } from '../dev-fixtures/fixtures';
 import type { LocalFigure } from '../local/figures';
 import { cardName } from '../local/cardName';
 import { TAB_LABEL } from '../components/collection/holdings';
@@ -74,7 +76,13 @@ function AddSheet({ open, name, onAdd, onClose }: { open: boolean; name: string;
 export function Discover() {
   const { query, updateQuery, figures: hits, isLoading, hasSearched, saveRecentSearch, getRecentSearches, clearRecentSearches } = useSearch();
   const [, setLocation] = useLocation();
-  const [recentSearches, setRecentSearches] = useState<string[]>(getRecentSearches);
+  // SHOWC-U6a: the session's start may clear another account's recent searches, so none is read before it has settled.
+  const phase = useAuthPhase();
+  const started = phase !== 'loading' || isFixtureMode();
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => (started ? getRecentSearches() : []));
+  useLayoutEffect(() => {
+    if (started) setRecentSearches(getRecentSearches());
+  }, [started, getRecentSearches]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [adding, setAdding] = useState<{ headId: string; name: string } | null>(null);
   const [barcode, setBarcode] = useState('');

@@ -5,7 +5,7 @@
 // in (src/auth/session.ts). Nothing else is touched: the shell's precache, the device's look (theme,
 // case look: not private), and every per-account row of the local store (the outbox, facets, tokens,
 // device keys) are keyed or kept elsewhere.
-import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
+import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
 
 /** Every cache that holds an account's images or their records; never the workbox precache. */
@@ -35,6 +35,15 @@ export interface ImageDevice {
 export async function applyAccountCachePolicy(prev: string | undefined, next: string | undefined, device: ImageDevice): Promise<void> {
   if (next !== undefined && prev === next) return;
   await forgetAccountImages(device);
+  holdKeptImages(false);
+}
+
+/**
+ * For a start that goes on with its account though the clear failed: kept lists still on the device may be another
+ * account's, so this page reads none of them until a clear succeeds. Every read of a kept image begins at its list.
+ */
+export async function holdLeftImages(storage: CacheStorage | undefined): Promise<void> {
+  if (storage !== undefined && (await storage.has(IMAGE_LISTS_CACHE).catch(() => true))) holdKeptImages(true);
 }
 
 /** Delete the account's localStorage items, image caches and the browsed cache's expiry rows; rejects if any of it fails. */

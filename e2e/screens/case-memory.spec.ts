@@ -78,7 +78,8 @@ const WARM_UP = 3;
 const SWIPE_SHARE = 0.85;
 /** A cut-out is drawn when hiding its art changes at least this share of its box on screen (e2e/screens/case-images). */
 const MIN_DRAWN_SHARE = 0.05;
-/** CASE-PLATE-FLAKE: the figures whose kept picture may come back past the wait (a storage stall; 6 at the most seen), at least. */
+/** CASE-PLATE-FLAKE: the figures whose kept picture may come back past the wait (a storage stall; 15 at the most in 10 local
+ * serial runs, 12-05; CI under load may see more: PERF-SW-RETURN is the fix), at least. */
 const LATE_MIN = 3;
 /** ... or this share of the figures that came into view over the walk. */
 const LATE_SHARE = 0.01;

@@ -758,6 +758,9 @@ function SceneFigure({
         // FIT1: the photo is over 15 % off the listed width: 'wider:23', 'narrower:18'
         data-photo-fit={item.photoFit ? `${item.photoFit.dir}:${item.photoFit.pct}` : undefined}
         data-grounded={grounded ? '1' : '0'}
+        // CASE-PLATE-FLAKE: where a returning picture stands ('asked', 'plate' past the wait, 'in'): a plate here with no
+        // 'plate' is an alpha not read yet
+        data-picture={picture}
         data-world={box(tapX0, tapX0 + tapW, slot.topMm, slot.topMm + placed.heightMm)}
         data-art-box={box(artCx - boxW / 2, artCx + boxW / 2, yBottom, yBottom + boxH)}
         data-depth={JSON.stringify({ front: num(placed.base.frontMm), back: num(placed.base.backMm), slotFront: num(slot.frontZMm), slotBack: num(slotBack) })}

@@ -422,6 +422,50 @@ describe('SHOWC-U6a: account images on a shared device', () => {
       await nothingOfA(world, storage);
     });
 
+    it('a signed-out phone, once cleared, keeps what it holds over every later start, until an account signs in', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const local = memoryStorage();
+      await seedAccountImages(storage);
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-out');
+      expect(leftovers(storage)).toEqual(NOTHING);
+      // Signed out, the worker keeps what an <img> showed (public addresses), and the Search box keeps what was typed.
+      await (await storage.open(BROWSED_MEDIA_CACHE)).put(A_BROWSED, new Response('browsed'));
+      local.setItem('fc-recent-searches', '["typed signed out"]');
+      const deletes: string[] = [];
+      const deleteCache = storage.delete.bind(storage);
+      storage.delete = (name: string) => {
+        deletes.push(name);
+        return deleteCache(name);
+      };
+      for (let i = 0; i < 3; i++) expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-out');
+      expect(deletes).toEqual([]);
+      expect(leftovers(storage)[BROWSED_MEDIA_CACHE]).toEqual([A_BROWSED]);
+      expect(local.getItem('fc-recent-searches')).toBe('["typed signed out"]');
+      // An account signing in clears (what a tab of the last account wrote after its sign-out goes too), then keeps.
+      await world.signIn(world.tab({ caches: storage, localStorage: local }), SUB_A);
+      expect(leftovers(storage)).toEqual(NOTHING);
+      expect(local.getItem('fc-recent-searches')).toBeNull();
+      const cleared = deletes.length;
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-in');
+      expect(deletes).toHaveLength(cleared);
+    });
+
+    it('a sign-out records the phone as nobody’s once its clear succeeds, so the signed-out starts after it clear nothing', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const tab = world.tab({ caches: storage });
+      await world.signIn(tab, SUB_A);
+      await seedAccountImages(storage);
+      await tab.signOut();
+      expect(await (await world.inspect()).get('auth', 'images')).toEqual({ sub: null });
+      expect(leftovers(storage)).toEqual(NOTHING);
+      await (await storage.open(BROWSED_MEDIA_CACHE)).put(A_BROWSED, new Response('browsed'));
+      expect(await world.tab({ caches: storage }).boot()).toBe('signed-out');
+      expect(await world.tab({ caches: storage }).boot()).toBe('signed-out');
+      expect(leftovers(storage)[BROWSED_MEDIA_CACHE]).toEqual([A_BROWSED]);
+    });
+
     it('a sign-out killed in its clear is finished by the next start, which a failing clear leaves signed out', async () => {
       const world = await World.create();
       const storage = fakeCaches();

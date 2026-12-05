@@ -36,8 +36,10 @@ describe('applyAccountCachePolicy', () => {
     ['the same account again', 'a', 'a', true],
     ['another account', 'a', 'b', false],
     ['an account where none was recorded', undefined, 'a', false],
-    ['a sign-out', 'a', undefined, false],
-    ['a sign-out with none recorded', undefined, undefined, false],
+    ['a sign-out', 'a', null, false],
+    ['a signed-out start with none recorded', undefined, null, false],
+    ['a signed-out start on a phone recorded as nobody’s', null, null, true],
+    ['an account signing in on a phone recorded as nobody’s', null, 'a', false],
   ] as const)('%s: kept %s', async (_name, prev, next, kept) => {
     const storage = await filled();
     await applyAccountCachePolicy(prev, next, { caches: storage });

@@ -25,15 +25,16 @@ export interface ImageDevice {
 
 /**
  * THE account cache policy: every account change on the device (a sign-out, a sign-in, a start finding images an
- * earlier build kept) comes here, `prev` the account the image caches were filled for (undefined: none recorded) and
- * `next` the account the device now belongs to (undefined: signed out). Today it keeps the caches only for the same
- * account signing in again and forgets them (and the recent searches) on every other change: A's kept photos also
- * show A's collection. A later
- * offline strategy that shares unrestricted images between accounts replaces this function only.
+ * earlier build kept) comes here, `prev` the account the image caches were filled for (null: nobody's, cleared with
+ * nobody signed in since; undefined: never recorded, an earlier build's) and `next` the account the device now belongs
+ * to (null: signed out). Today it keeps the caches for the same owner again (the same account, or nobody: a signed-out
+ * phone keeps its pictures over its starts) and forgets them (and the recent searches) on every other change: A's kept
+ * photos also show A's collection, and a sign-in also forgets what a tab of the last account wrote after its sign-out.
+ * A later offline strategy that shares unrestricted images between accounts replaces this function only.
  * Rejects if the forgetting fails: the caller keeps `prev` recorded, so the next change tries again.
  */
-export async function applyAccountCachePolicy(prev: string | undefined, next: string | undefined, device: ImageDevice): Promise<void> {
-  if (next !== undefined && prev === next) return;
+export async function applyAccountCachePolicy(prev: string | null | undefined, next: string | null, device: ImageDevice): Promise<void> {
+  if (prev === next) return;
   await forgetAccountImages(device);
   holdKeptImages(false);
 }

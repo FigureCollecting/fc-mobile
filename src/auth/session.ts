@@ -100,8 +100,9 @@ export class AuthSession implements DpopCredentials {
       const sub = await store.getCurrentSub();
       const tokens = sub === undefined ? undefined : await store.getTokens(sub);
       if (sub === undefined || tokens === undefined) {
-        // What an earlier build's sign-out left, or one whose clear failed or was cut off, goes before the page shows anything.
-        await this.imagesFor(store, undefined).catch(() => undefined);
+        // What an earlier build's sign-out left, or one whose clear failed or was cut off, goes before the page shows
+        // anything; a phone recorded as nobody's keeps what it holds.
+        await this.imagesFor(store, null).catch(() => undefined);
         return this.gate.settle(ticket, 'signed-out');
       }
       // Images an earlier build kept carry no owner: forgotten before the page shows anything as signed in. A clear that
@@ -222,7 +223,7 @@ export class AuthSession implements DpopCredentials {
     this.currentSub = undefined;
     this.gate.settle(ticket, 'signed-out');
     // A clear that fails keeps the owner's record, so the next sign-in of another account clears first.
-    await this.imagesFor(store, undefined).catch(() => undefined);
+    await this.imagesFor(store, null).catch(() => undefined);
     this.deps.navigate(
       endSessionUrl(this.config, {
         postLogoutRedirectUri: postLogoutUriFor(this.deps.origin),
@@ -292,10 +293,10 @@ export class AuthSession implements DpopCredentials {
   // ------------------------------------------------------------ internals
 
   /**
-   * SHOWC-U6a: the device's image caches now belong to `sub` (undefined: signed out). The one call of the account
+   * SHOWC-U6a: the device's image caches now belong to `sub` (null: signed out, nobody's). The one call of the account
    * cache policy (src/media/accountImages.ts applyAccountCachePolicy); the owner is recorded only once it has run.
    */
-  private async imagesFor(store: AuthStore, sub: string | undefined): Promise<void> {
+  private async imagesFor(store: AuthStore, sub: string | null): Promise<void> {
     const prev = await store.getImagesOwner();
     await applyAccountCachePolicy(prev, sub, { caches: this.deps.caches, indexedDB: this.deps.indexedDB, localStorage: this.deps.localStorage });
     if (prev !== sub) await store.setImagesOwner(sub);

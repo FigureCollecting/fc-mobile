@@ -80,6 +80,7 @@ import { UNZOOMED, ZOOM_DOUBLE_TAP, glideZoom, isZoomed, panZoom, pinchZoom, set
 import { JOG_MAX_X, LOOK_HOLD_MS, eyeSpace, offFront, poseOf, withPose, type Pose } from './casePose';
 import { cameraData, coneOf, useFreeCamera, type FreeScene } from './useFreeCamera';
 import { usePhotosLoaded } from './usePhotosLoaded';
+import { useReturningPicture } from './useReturningPicture';
 import { castsAt, sceneFit, type BudgetFigure, type BudgetScene } from './caseBudget';
 import { offerJog } from '../../stores/jog';
 import { setResettable } from '../../stores/navHint';
@@ -541,9 +542,10 @@ interface FigureDraw {
 /**
  * `hidden`: loaded but not drawn (a picture whose alpha is still being read).
  * Pictures load as CORS images (ADDR-1: the service worker keeps only a CORS
- * answer); `onBroken` hears of one that fails to load.
+ * answer); `onBroken` hears of one that fails to load. `asked`: CSS draws no
+ * masked picture yet, and asks for none (useReturningPicture does).
  */
-function ArtBody({ art, name, hidden = false, onBroken }: { art: FigureArt; name: string; hidden?: boolean; onBroken: (url: string) => void }) {
+function ArtBody({ art, name, hidden = false, asked = false, onBroken }: { art: FigureArt; name: string; hidden?: boolean; asked?: boolean; onBroken: (url: string) => void }) {
   const visibility = hidden ? 'hidden' : undefined;
   if (art.kind === 'masked') {
     return (
@@ -552,9 +554,9 @@ function ArtBody({ art, name, hidden = false, onBroken }: { art: FigureArt; name
         data-image-url={art.url}
         data-mask-url={art.maskUrl}
         style={{
-          backgroundImage: `url(${JSON.stringify(art.url)})`,
-          WebkitMaskImage: `url(${JSON.stringify(art.maskUrl)})`,
-          maskImage: `url(${JSON.stringify(art.maskUrl)})`,
+          backgroundImage: asked ? undefined : `url(${JSON.stringify(art.url)})`,
+          WebkitMaskImage: asked ? undefined : `url(${JSON.stringify(art.maskUrl)})`,
+          maskImage: asked ? undefined : `url(${JSON.stringify(art.maskUrl)})`,
           visibility,
         }}
       />
@@ -721,7 +723,9 @@ function SceneFigure({
   const { item } = placed;
   const { s } = useContext(DrawContext)!;
   const band = useContactBand(art.contactBand ? undefined : art.alphaUrl);
-  const { grounded, drawnKind, boxW, boxH, artCx, yBottom, tapW, tapX0, clear } = figureGeometry(draw, art, aspect, margins);
+  const pictureRef = useRef<HTMLSpanElement>(null);
+  const picture = useReturningPicture(art, margins !== null, late, pictureRef);
+  const { grounded, drawnKind, boxW, boxH, artCx, yBottom, tapW, tapX0, clear } = figureGeometry(draw, art, aspect, picture === 'plate' ? null : margins);
   const z = placed.zMm;
   const k = scale;
   const q = quadStyle([tapX0, slot.topMm + placed.heightMm, z], [tapW, 0, 0], [0, -placed.heightMm, 0], { u: tapW * k, v: placed.heightMm * k }, s);
@@ -760,6 +764,7 @@ function SceneFigure({
         onClick={onSelect}
       >
         <span
+          ref={pictureRef}
           class="cab-figure__box"
           style={{
             left: `${fmt((artCx - boxW / 2 - tapX0) * k)}px`,
@@ -771,7 +776,7 @@ function SceneFigure({
             pointerEvents: 'none',
           }}
         >
-          <ArtBody key={late ? 'late' : 'first'} art={art} name={item.figure.name} hidden={!grounded} onBroken={onBroken} />
+          <ArtBody key={late ? 'late' : 'first'} art={art} name={item.figure.name} hidden={!grounded} asked={picture !== 'in'} onBroken={onBroken} />
           {!grounded && <div class="cab-figure__plate cab-figure__plate--reading">{item.figure.name}</div>}
         </span>
       </button>

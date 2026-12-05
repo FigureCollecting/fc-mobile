@@ -19,6 +19,8 @@ import {
   withheldKey,
 } from '../../media/keptImages';
 import type { LocalDb } from '../../storage/localDb';
+import { RECENT_SEARCHES_KEY } from '../../local/recentSearches';
+import { ACCOUNT_WRITES_KEY } from '../../local/accountWrites';
 import { AuthStore } from '../store';
 import { SUB_A, SUB_B } from './fakes';
 import { World, compareInit, compareUrl } from './world';
@@ -422,6 +424,64 @@ describe('SHOWC-U6a: account images on a shared device', () => {
       await nothingOfA(world, storage);
     });
 
+    /** Tab 1 still shows A while tab 2 signs A out: tab 1 then writes as A (what `write` does). */
+    async function lateWritesOfA(write: (storage: FakeCaches, local: Storage) => Promise<void>) {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const local = memoryStorage();
+      await world.signIn(world.tab({ caches: storage, localStorage: local }), SUB_A);
+      const tab2 = world.tab({ caches: storage, localStorage: local });
+      expect(await tab2.boot()).toBe('signed-in');
+      await tab2.signOut();
+      await write(storage, local);
+      return { world, storage, local };
+    }
+    /** The mark every writer of a page showing A sets first (useSearch, useCollectionImages: src/local/accountWrites.ts). */
+    const markedByA = (local: Storage) => local.setItem(ACCOUNT_WRITES_KEY, SUB_A);
+    const searchOfA = (local: Storage, q: string) => {
+      markedByA(local);
+      local.setItem(RECENT_SEARCHES_KEY, JSON.stringify([q]));
+    };
+
+    it('F1: a picture and a search a still-open tab of A keeps after the sign-out go at the next signed-out start', async () => {
+      const { world, storage, local } = await lateWritesOfA(async (storage, local) => {
+        await seedAccountImages(storage);
+        searchOfA(local, 'A typed after tab 2 signed out');
+      });
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-out');
+      expect(leftovers(storage)).toEqual(NOTHING);
+      expect(storedItems(local)).toEqual({});
+      expect(await (await world.inspect()).get('auth', 'images')).toEqual({ sub: null });
+    });
+
+    it('F1: the mark of an account’s own writes never clears that account’s caches at its own starts', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const local = memoryStorage();
+      await world.signIn(world.tab({ caches: storage, localStorage: local }), SUB_A);
+      await seedAccountImages(storage);
+      searchOfA(local, 'mine');
+      for (let i = 0; i < 2; i++) expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-in');
+      expect(leftovers(storage)[OWNED_MEDIA_CACHE]).toHaveLength(2);
+      expect(local.getItem(RECENT_SEARCHES_KEY)).toBe('["mine"]');
+    });
+
+    it('F1: a search alone, saved by the still-open tab of A, goes at the next signed-out start', async () => {
+      const { world, storage, local } = await lateWritesOfA(async (_storage, local) => searchOfA(local, 'A typed after tab 2 signed out'));
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-out');
+      expect(local.getItem(RECENT_SEARCHES_KEY)).toBeNull();
+    });
+
+    it('F1: a picture alone, kept by a sync of the still-open tab of A, goes at the next signed-out start', async () => {
+      const { world, storage, local } = await lateWritesOfA(async (storage, local) => {
+        markedByA(local);
+        await rememberImages(HEAD, [{ url: A_IMAGE, width: 600, height: 800, role: 'derivative', primary: true }], storage);
+      });
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-out');
+      expect(leftovers(storage)).toEqual(NOTHING);
+      expect(local.getItem(ACCOUNT_WRITES_KEY)).toBeNull();
+    });
+
     it('a signed-out phone, once cleared, keeps what it holds over every later start, until an account signs in', async () => {
       const world = await World.create();
       const storage = fakeCaches();
@@ -432,6 +492,9 @@ describe('SHOWC-U6a: account images on a shared device', () => {
       // Signed out, the worker keeps what an <img> showed (public addresses), and the Search box keeps what was typed.
       await (await storage.open(BROWSED_MEDIA_CACHE)).put(A_BROWSED, new Response('browsed'));
       local.setItem('fc-recent-searches', '["typed signed out"]');
+      // The worker opens the kept caches to look an address up (src/sw.ts): opened, they stay empty.
+      await storage.open(OWNED_MEDIA_CACHE);
+      await storage.open(WITHHELD_CACHE);
       const deletes: string[] = [];
       const deleteCache = storage.delete.bind(storage);
       storage.delete = (name: string) => {

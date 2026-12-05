@@ -51,6 +51,7 @@
 import { useQuery, useQueryClient, type QueryClient, type QueryKey, type QueryState } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'preact/hooks';
 import { localSession } from '../local/session';
+import { markAccountWrites } from '../local/accountWrites';
 import { useAuthPhase, useSnapshot, type Snapshot } from '../local/useLocal';
 import { fetchImageLists, fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, syncKeptImages, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
 import { usePhotoChoices, type PhotoChoices } from '../media/photoChoice';
@@ -302,6 +303,8 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
     // replaces it: aborted while it reads the lists, it touches no cache but a new figure's; while it fetches images, the
     // fetches in flight are aborted and no other starts.
     queryFn: async ({ signal, client, queryKey }) => {
+      // F1: what this run keeps is the account's, so the device is marked before it writes (src/local/accountWrites.ts)
+      markAccountWrites(session?.sub());
       inReach.current = reachable;
       paid();
       hearKeptSyncs(client);
@@ -433,6 +436,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
     const done = (async () => {
       const shown = showKept(client, queryKey, stop.signal);
       try {
+        markAccountWrites(session?.sub());
         const filled = await fillKeptImages(kept, { signal: stop.signal, choices, first: () => fetchOrder, onKept: shown.show });
         // another document's sync holds the lock: the next pass or order asks again
         if (filled === undefined || stop.signal.aborted) return;
@@ -471,6 +475,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
     const catalog = session!.clients.catalog;
     const done = (async () => {
       try {
+        markAccountWrites(session?.sub());
         const got = await keepListless(owed.heads, (h) => fetchImageLists(catalog, h, stop.signal), { signal: stop.signal, choices, first: () => fetchOrder });
         // another document's sync holds the lock: the next pass asks again
         if (got === undefined || stop.signal.aborted) return;

@@ -7,6 +7,7 @@
 // device keys) are keyed or kept elsewhere.
 import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
+import { ACCOUNT_WRITES_KEY } from '../local/accountWrites';
 
 /** Every cache that holds an account's images or their records; never the workbox precache. */
 export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE];
@@ -15,7 +16,7 @@ const EXPIRY_DB = 'workbox-expiration';
 const EXPIRY_STORE = 'cache-entries';
 
 /** Every localStorage item that holds one account's data. */
-export const ACCOUNT_LOCAL_KEYS: readonly string[] = [RECENT_SEARCHES_KEY];
+export const ACCOUNT_LOCAL_KEYS: readonly string[] = [RECENT_SEARCHES_KEY, ACCOUNT_WRITES_KEY];
 
 export interface ImageDevice {
   caches?: CacheStorage | undefined;
@@ -34,10 +35,17 @@ export interface ImageDevice {
  * Rejects if the forgetting fails: the caller keeps `prev` recorded, so the next change tries again.
  */
 export async function applyAccountCachePolicy(prev: string | null | undefined, next: string | null, device: ImageDevice): Promise<void> {
-  if (prev === next) return;
+  if (prev === next && (next !== null || !writtenByAnAccount(device))) return;
   await forgetAccountImages(device);
   holdKeptImages(false);
 }
+
+/**
+ * F1: whether a page showing an account wrote on a phone recorded as nobody's: a tab still showing the last account,
+ * after another tab signed it out (src/local/accountWrites.ts). What a signed-out page leaves (browsed pictures,
+ * searches typed signed out) carries no mark, and a signed-out phone keeps it.
+ */
+const writtenByAnAccount = (device: ImageDevice): boolean => device.localStorage?.getItem(ACCOUNT_WRITES_KEY) != null;
 
 /**
  * For a start that goes on with its account though the clear failed: kept lists still on the device may be another

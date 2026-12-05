@@ -9,6 +9,8 @@ import { useSnapshot, type Snapshot } from '../local/useLocal';
 import { LocalSearcher, browserWorker } from '../local/search/searcher';
 import type { SearchDoc } from '../local/search/ngram';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
+import { markAccountWrites } from '../local/accountWrites';
+import { localSession } from '../local/session';
 
 export const SEARCH_MEASURE = 'fc-local-search';
 const MAX_RECENT = 10;
@@ -93,6 +95,7 @@ export function useSearch() {
     if (!trimmed) return;
     try {
       const recent: string[] = JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY) ?? '[]');
+      markAccountWrites(localSession.peek()?.sub());
       localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify([trimmed, ...recent.filter((s) => s !== trimmed)].slice(0, MAX_RECENT)));
     } catch {
       // localStorage unavailable

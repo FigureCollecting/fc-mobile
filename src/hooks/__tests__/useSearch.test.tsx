@@ -167,6 +167,23 @@ describe('useSearch', () => {
     expect(() => result.current.clearRecentSearches()).not.toThrow();
   });
 
+  it('SHOWC-U6a F1: a search saved by a signed-in page marks the device as written by its account; one saved signed out leaves the mark as it was', async () => {
+    const r = await localRig({ status: 'signed-out' });
+    const { result } = renderHook(() => useSearch(), { wrapper: queryWrapper() });
+    act(() => result.current.saveRecentSearch('typed signed out'));
+    expect(localStorage.getItem('fc-account-writes')).toBeNull();
+    act(() => {
+      r.status.value = 'signed-in';
+    });
+    act(() => result.current.saveRecentSearch('typed as user-a'));
+    expect(localStorage.getItem('fc-account-writes')).toBe('user-a');
+    act(() => {
+      r.status.value = 'signed-out';
+    });
+    act(() => result.current.saveRecentSearch('typed signed out again'));
+    expect(localStorage.getItem('fc-account-writes')).toBe('user-a');
+  });
+
   it('keeps recent searches, newest first, ten at most, and clears them', () => {
     const { result } = renderHook(() => useSearch(), { wrapper: queryWrapper() });
     act(() => {

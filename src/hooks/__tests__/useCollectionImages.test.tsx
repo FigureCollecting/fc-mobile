@@ -65,6 +65,26 @@ describe('useCollectionImages', () => {
     expect([...(storage.stores.get(OWNED_MEDIA_CACHE)?.keys() ?? [])]).toEqual([url('a')]);
   });
 
+  it('SHOWC-U6a F1: marks the device as written by its account before the sync touches a cache', async () => {
+    const r = await localRig();
+    r.clients.getProductImages.mockResolvedValue(
+      create(GetProductImagesResponseSchema, {
+        products: [{ headId: headOf(0), images: [{ derivativeId: 'a'.repeat(64), primary: true, url: url('a'), width: 600, height: 800 }] }],
+      }),
+    );
+    await seedFigures(r, [{ title: 'Owned' }]);
+    const markAtOpen: (string | null)[] = [];
+    const open = storage.open.bind(storage);
+    storage.open = (name: string) => {
+      markAtOpen.push(localStorage.getItem('fc-account-writes'));
+      return open(name);
+    };
+    const { result } = renderHook(() => useCollectionImages(), { wrapper: queryWrapper() });
+    await waitFor(() => expect(result.current.get(headOf(0))?.url).toBe(url('a')));
+    expect(markAtOpen.length).toBeGreaterThan(0);
+    expect(new Set(markAtOpen)).toEqual(new Set(['user-a']));
+  });
+
   // FB-QUICK (Ross, 10-16): his Ordered and Wished stood as plates; every copy in the collection is kept.
   const listWithMask = (i: number, image: string, mask: string) => ({
     headId: headOf(i),
@@ -598,6 +618,21 @@ describe('useCollectionImages', () => {
     return { r, client, view };
   };
 
+  it('SHOWC-U6a F1: a fill marks the device as written by its account again before it keeps a picture (another tab\'s sign-out took the mark)', async () => {
+    let serve = new Set<string>();
+    const { view } = await leftAll(1, async (req) => (serve.has(req.url) ? new Response('img') : new Response('', { status: 503 })));
+    localStorage.removeItem('fc-account-writes');
+    serve = new Set([url('0')]);
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + REFILL_AFTER_MS);
+    try {
+      setFetchOrder([headOf(0)]);
+      await waitFor(() => expect(view.result.current.get(headOf(0))?.url).toBe(url('0')), { timeout: 3000 });
+    } finally {
+      later.mockRestore();
+    }
+    expect(localStorage.getItem('fc-account-writes')).toBe('user-a');
+  });
+
   it('a fill the link still refuses part of leaves the answer partial, and that image to a fill REFILL_AFTER_MS on, not one at every order (PHOTOS1)', async () => {
     let serve = new Set<string>();
     const { view } = await leftAll(2, async (req) => (serve.has(req.url) ? new Response('img') : new Response('', { status: 503 })));
@@ -921,6 +956,15 @@ describe('useCollectionImages', () => {
       restoreClock();
       restoreClock = () => {};
       delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+    });
+
+    it('SHOWC-U6a F1: marks the device as written by its account again before it keeps a list (another tab\'s sign-out took the mark)', async () => {
+      const { s, view, passAt } = await open();
+      localStorage.removeItem('fc-account-writes');
+      s.derived.add(1);
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(localStorage.getItem('fc-account-writes')).toBe('user-a');
     });
 
     it('is asked about again, alone, by the first pass ten minutes after the sync, and its photo shown; not before, and not again once listed', async () => {

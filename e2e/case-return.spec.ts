@@ -5,7 +5,6 @@ import { hat } from './navControls';
 import { touchDown } from './touch';
 import { decodePng, type Rgba } from './paintCheck';
 import { JOG_FULL_PX } from '../src/components/display/casePose';
-import { PLATE_AFTER_FRAMES, PLATE_AFTER_MS } from '../src/components/display/useReturningPicture';
 
 /**
  * CASE-BLANK-RETURN: a figure that left the view and comes back is a new element, and its picture is asked for again once the
@@ -212,6 +211,7 @@ async function returnOnTheClock(page: Page) {
   await thumb.end();
   expect(back.length, 'masked figures coming back, their pictures asked for').toBeGreaterThan(0);
   expect(held.length, 'their pictures held').toBeGreaterThan(0);
+  console.log(`CASE-RETURN clock: ${back.length} masked figures back first, requests held ${held.length}`);
   const release = async () => {
     holding = false;
     await Promise.all(held.map((route) => route.fallback()));
@@ -223,12 +223,15 @@ async function returnOnTheClock(page: Page) {
 
 /** One frame of the page's clock at 60 a second; a figure seen first may have been made up to one frame before. */
 const FRAME_MS = 17;
+/** The wait as measured (useReturningPicture's PLATE_AFTER_MS and _FRAMES, as numbers: a change to either is seen here). */
+const WAIT_MS = 150;
+const WAIT_FRAMES = 10;
 
 test('a masked figure coming back stands as its plate only once the wait is over, and only until its picture is in', async ({ page }) => {
   test.setTimeout(180_000);
   const { back, release, figure } = await returnOnTheClock(page);
   // within the wait, a frame's margin short of it: asked for, drawn as nothing yet, no plate
-  await page.clock.runFor(PLATE_AFTER_MS - FRAME_MS - 13);
+  await page.clock.runFor(WAIT_MS - FRAME_MS - 13);
   for (const id of back) {
     await expect(figure(id)).toHaveAttribute('data-picture', 'asked');
     await expect(figure(id).locator('.cab-figure__plate')).toHaveCount(0);
@@ -260,8 +263,8 @@ test('a masked figure whose picture comes back within the wait never shows its p
   for (const id of back) await expect(figure(id)).toHaveAttribute('data-picture', 'in', { timeout: 15_000 });
   // every figure that came back since is in too, before a frame more: what came in later was never held
   await expect(page.locator('.cabinet-scene button.cab-figure[data-picture="asked"]')).toHaveCount(0, { timeout: 15_000 });
-  await page.clock.runFor(2 * PLATE_AFTER_MS + 100);
+  await page.clock.runFor(2 * WAIT_MS + 100);
   const seen = await probe();
-  expect(seen.frames, 'frames watched past the wait').toBeGreaterThan(2 * PLATE_AFTER_FRAMES);
+  expect(seen.frames, 'frames watched past the wait').toBeGreaterThan(2 * WAIT_FRAMES);
   expect(seen.plateFrames, 'figure-frames drawn as a plate').toBe(0);
 });

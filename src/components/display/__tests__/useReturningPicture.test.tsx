@@ -3,34 +3,45 @@ import { runInNewContext } from 'node:vm';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/preact';
 import type { FigureArt } from '../figureArt';
-import { PLATE_AFTER_FRAMES, PLATE_AFTER_MS, useReturningPicture } from '../useReturningPicture';
+import { PLATE_AFTER_FRAMES, PLATE_AFTER_MS, useReturningPicture, type ReturningPicture } from '../useReturningPicture';
 
 // CASE-BLANK-RETURN: a figure whose alpha was read before its element was made gets its plate only where its picture is still
-// not in after a short wait (time and frames both); one in before that shows no plate, not for one render.
+// not in after a short wait (time and frames both); one in before that shows no plate, not for one render. A masked one's
+// picture is asked for by the hook alone, and the request ends as its figure leaves.
 
 const PHOTO = 'https://images.test/a.webp';
 const MASK = 'https://images.test/a-mask.png';
 const MASKED: FigureArt = { kind: 'masked', url: PHOTO, maskUrl: MASK, alphaUrl: MASK };
 const CUTOUT: FigureArt = { kind: 'cutout', url: PHOTO, alphaUrl: PHOTO };
 
-/** An image the browser has (`complete`) or is fetching, decoded or failed when the test says. */
-class FakeImage {
+/** An image the browser has (`complete`) or is fetching, loaded or failed when the test says; `ended`: its src was taken away. */
+class FakeImage extends EventTarget {
   crossOrigin: string | null = null;
+  fetchPriority = 'auto';
   src = '';
+  ended = false;
   complete = images.held;
   naturalWidth = images.held ? 550 : 0;
-  land!: () => void;
-  fail!: () => void;
-  decode = () =>
-    new Promise<void>((resolve, reject) => {
-      this.land = resolve;
-      this.fail = () => {
-        this.complete = true;
-        reject(new Error('undecoded'));
-      };
-    });
   constructor() {
+    super();
     images.asked.push(this);
+  }
+  removeAttribute(name: string) {
+    if (name === 'src') this.ended = true;
+  }
+  /** decode() refused, or never answered: nothing may wait on it. */
+  decode = () => Promise.reject(new Error('undecoded'));
+  /** In, its event not told yet. */
+  arrive() {
+    Object.assign(this, { complete: true, naturalWidth: 550 });
+  }
+  land() {
+    this.arrive();
+    this.dispatchEvent(new Event('load'));
+  }
+  fail() {
+    this.complete = true;
+    this.dispatchEvent(new Event('error'));
   }
 }
 const images = { held: false, asked: [] as FakeImage[] };
@@ -47,21 +58,16 @@ const frames = (n: number, ms: number) =>
   });
 /** Past the wait, at 60 frames a second. */
 const pastTheWait = () => frames(Math.max(PLATE_AFTER_FRAMES, Math.ceil(PLATE_AFTER_MS / 16)), 17);
-/** `answer`, and all that waits on its promises. */
-const settled = (answer: () => void) =>
-  act(async () => {
-    answer();
-    await new Promise((r) => setTimeout(r, 0));
-  });
+const told = (answer: () => void) => act(answer);
 
 function waits(art: FigureArt, { read = true, late = false, img = undefined as FakeImage | undefined } = {}) {
   const box = { current: { querySelector: () => img } as unknown as HTMLElement };
-  const renders: boolean[] = [];
+  const renders: ReturningPicture[] = [];
   const hook = renderHook(
     (p: { art: FigureArt; read: boolean; late: boolean }) => {
-      const waiting = useReturningPicture(p.art, p.read, p.late, box);
-      renders.push(waiting);
-      return waiting;
+      const state = useReturningPicture(p.art, p.read, p.late, box);
+      renders.push(state);
+      return state;
     },
     { initialProps: { art, read, late } },
   );
@@ -83,70 +89,81 @@ afterEach(() => {
 });
 
 describe('useReturningPicture', () => {
-  it('a masked figure past the wait has its plate until both its photo and its mask are in, each asked for as CSS asks', async () => {
-    const { result } = waits(MASKED);
-    expect(images.asked.map((i) => [i.src, i.crossOrigin])).toEqual([
-      [PHOTO, null],
-      [MASK, 'anonymous'],
+  it('a masked figure past the wait has its plate until both its photo and its mask are in, each asked for as CSS asks, ahead of what is in no view', () => {
+    const { result, renders } = waits(MASKED);
+    expect(images.asked.map((i) => [i.src, i.crossOrigin, i.fetchPriority])).toEqual([
+      [PHOTO, null, 'high'],
+      [MASK, 'anonymous', 'high'],
     ]);
-    expect(result.current).toBe(false);
+    expect(renders, 'CSS never draws it, so never asks for it, before it is in').not.toContain('in');
+    expect(result.current).toBe('asked');
     pastTheWait();
-    expect(result.current).toBe(true);
-    await settled(() => images.asked[0].land());
-    expect(result.current, 'the mask not in yet').toBe(true);
-    await settled(() => images.asked[1].land());
-    expect(result.current).toBe(false);
+    expect(result.current).toBe('plate');
+    told(() => images.asked[0].land());
+    expect(result.current, 'the mask not in yet').toBe('plate');
+    told(() => images.asked[1].land());
+    expect(result.current).toBe('in');
+    expect(images.asked.map((i) => i.ended)).toEqual([false, false]);
   });
 
-  it('a cut-out waits for its own image, and asks for no other', async () => {
+  it('a cut-out waits for its own image, asks for no other and never takes its src away', () => {
     const img = new FakeImage();
     images.asked.length = 0;
-    const { result } = waits(CUTOUT, { img });
+    const { result, renders, unmount } = waits(CUTOUT, { img });
+    expect(renders).not.toContain('asked');
     pastTheWait();
     expect(images.asked).toEqual([]);
-    expect(result.current).toBe(true);
-    await settled(() => img.land());
-    expect(result.current).toBe(false);
+    expect(result.current).toBe('plate');
+    told(() => img.land());
+    expect(result.current).toBe('in');
+    unmount();
+    const left = new FakeImage();
+    waits(CUTOUT, { img: left }).unmount();
+    expect([img.ended, left.ended]).toEqual([false, false]);
   });
 
-  it('a picture in within the wait shows no plate, then or later', async () => {
-    const { renders } = waits(MASKED);
+  it('a picture in within the wait shows no plate, then or later', () => {
+    const { result, renders } = waits(MASKED);
     frames(PLATE_AFTER_FRAMES - 1, 17);
-    await settled(() => images.asked.forEach((i) => i.land()));
+    told(() => images.asked.forEach((i) => i.land()));
+    expect(result.current).toBe('in');
     pastTheWait();
-    expect(renders).not.toContain(true);
+    expect(renders).not.toContain('plate');
     expect(clock.waiting.size, 'no frame asked for any more').toBe(0);
   });
 
-  it('a picture loaded within the wait shows no plate, however long its decode() takes', async () => {
-    const { renders } = waits(MASKED);
-    images.asked.forEach((i) => Object.assign(i, { complete: true, naturalWidth: 550 }));
+  it('a picture that has arrived as the wait ends, its load not told yet, shows no plate', () => {
+    const { result, renders } = waits(MASKED);
+    images.asked.forEach((i) => i.arrive());
     pastTheWait();
-    pastTheWait();
-    expect(clock.waiting.size).toBe(0);
-    await settled(() => images.asked.forEach((i) => i.land()));
-    expect(renders).not.toContain(true);
+    told(() => images.asked.forEach((i) => i.land()));
+    expect(result.current).toBe('in');
+    expect(renders).not.toContain('plate');
   });
 
   it('neither a few long frames nor many short ones are the wait: it takes the time and the frames', () => {
     const slow = waits(MASKED);
     frames(PLATE_AFTER_FRAMES - 1, 1000);
-    expect(slow.result.current).toBe(false);
+    expect(slow.result.current).toBe('asked');
     frames(1, 1000);
-    expect(slow.result.current).toBe(true);
+    expect(slow.result.current).toBe('plate');
     const fast = waits(MASKED);
     frames(2 * PLATE_AFTER_FRAMES - 3, 8);
-    expect(fast.result.current, '120 frames a second').toBe(false);
+    expect(fast.result.current, '120 frames a second').toBe('asked');
     frames(3, 8);
-    expect(fast.result.current).toBe(true);
+    expect(fast.result.current).toBe('plate');
   });
 
-  it('a picture the browser still has is drawn at once, and nothing is waited for', () => {
+  it('a picture the browser still has is drawn at once, and held until CSS has it, two frames on', () => {
     images.held = true;
     const masked = waits(MASKED);
     const cutout = waits(CUTOUT, { img: new FakeImage() });
+    expect([masked.result.current, cutout.result.current]).toEqual(['in', 'in']);
+    expect([...masked.renders, ...cutout.renders]).not.toContain('plate');
+    frames(1, 17);
+    expect(clock.waiting.size).toBe(2);
+    frames(1, 17);
     expect(clock.waiting.size).toBe(0);
-    expect([...masked.renders, ...cutout.renders]).not.toContain(true);
   });
 
   it('one not read yet, framed or a plate waits for nothing, and asks for nothing', () => {
@@ -157,7 +174,7 @@ describe('useReturningPicture', () => {
     ];
     const all = cases.map(([art, read]) => waits(art, { read }));
     pastTheWait();
-    for (const { result } of all) expect(result.current).toBe(false);
+    for (const { renders } of all) expect(new Set(renders)).toEqual(new Set(['in']));
     expect(images.asked).toEqual([]);
   });
 
@@ -165,29 +182,33 @@ describe('useReturningPicture', () => {
     const { result, rerender } = waits(MASKED, { read: false });
     rerender({ art: MASKED, read: true, late: false });
     pastTheWait();
-    expect(result.current).toBe(false);
+    expect(result.current).toBe('in');
     expect(images.asked).toEqual([]);
   });
 
-  it('one that fails gets its plate, until its photo loads after all', async () => {
+  it('one that fails gets its plate at once, its other request ended, until its photo loads after all', () => {
     const { result, rerender } = waits(MASKED);
-    await settled(() => images.asked.forEach((i) => i.fail()));
+    told(() => images.asked[0].fail());
+    expect(result.current).toBe('plate');
+    expect(images.asked[1].ended).toBe(true);
+    told(() => images.asked[1].fail());
     pastTheWait();
-    expect(result.current).toBe(true);
+    expect(result.current).toBe('plate');
     images.held = true;
     rerender({ art: MASKED, read: true, late: true });
-    expect(result.current).toBe(false);
+    expect(result.current).toBe('in');
   });
 
-  it('a picture that changes is waited for anew, whatever the one before does', async () => {
+  it('a picture that changes is waited for anew, whatever the one before does', () => {
     const { result, rerender } = waits(MASKED);
     const before = [...images.asked];
     rerender({ art: { ...MASKED, url: 'https://images.test/b.webp' }, read: true, late: false });
+    expect(before.map((i) => i.ended)).toEqual([true, true]);
     pastTheWait();
-    await settled(() => before.forEach((i) => i.land()));
-    expect(result.current).toBe(true);
-    await settled(() => images.asked.slice(2).forEach((i) => i.land()));
-    expect(result.current).toBe(false);
+    told(() => before.forEach((i) => i.land()));
+    expect(result.current).toBe('plate');
+    told(() => images.asked.slice(2).forEach((i) => i.land()));
+    expect(result.current).toBe('in');
   });
 
   it.each([
@@ -199,7 +220,8 @@ describe('useReturningPicture', () => {
     const held = images.asked.map((i) => new WeakRef(i));
     frames(1, 17);
     if (past) pastTheWait();
-    await settled(() => images.asked.forEach(answer));
+    told(() => images.asked.forEach(answer));
+    frames(2, 17);
     images.asked = [];
     setFlagsFromString('--expose-gc');
     const gc = runInNewContext('gc') as () => void;
@@ -208,13 +230,18 @@ describe('useReturningPicture', () => {
       gc();
     }
     expect(held.map((w) => w.deref())).toEqual([undefined, undefined]);
-    expect(typeof result.current).toBe('boolean');
+    expect(result.current).not.toBe('asked');
   });
 
-  it('one that leaves the view while it waits asks for no more frames', () => {
+  it.each([
+    ['within the wait', 2],
+    ['its plate up', PLATE_AFTER_FRAMES],
+  ])('one that leaves the view ends the requests not answered yet, and asks for no more frames: %s', (_, n) => {
     const { unmount } = waits(MASKED);
-    frames(2, 17);
+    frames(n, 17);
+    told(() => images.asked[0].land());
     unmount();
+    expect(images.asked.map((i) => i.ended)).toEqual([false, true]);
     expect(clock.waiting.size).toBe(0);
   });
 });

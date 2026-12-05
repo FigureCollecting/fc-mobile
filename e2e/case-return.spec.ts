@@ -123,6 +123,8 @@ for (const [art, branch] of [
 
     const held: Route[] = [];
     let holding = true;
+    const ended = new Set<string>();
+    page.on('requestfailed', (r) => ended.add(r.url()));
     await page.route(/\.(png|jpe?g|webp)(\?|$)/, (route) => {
       if (!holding) return route.fallback();
       held.push(route);
@@ -137,6 +139,17 @@ for (const [art, branch] of [
     const both = [...before.keys()].filter((id) => back.has(id));
     expect(both.length, 'figures in the frame both times').toBeGreaterThan(5);
     expect(empty, 'figures shown before, now an empty place').toEqual([]);
+    // a masked figure passed on the way ended its requests as it left: those still open are of the figures that stand
+    if (art === 'masked') {
+      const standing = new Set(
+        await page.locator('.cab-figure__art--masked').evaluateAll((els) => els.flatMap((e) => [(e as HTMLElement).dataset.imageUrl!, (e as HTMLElement).dataset.maskUrl!].map((u) => new URL(u, location.href).href))),
+      );
+      const asked = held.map((route) => route.request().url());
+      const open = asked.filter((url) => !ended.has(url));
+      console.log(`CASE-RETURN ${art}: requests ended ${asked.length - open.length}, open ${open.length}, pictures standing ${standing.size}`);
+      expect(asked.filter((url) => !standing.has(url)).length, 'pictures asked for, their figures passed').toBeGreaterThan(5);
+      expect(open.filter((url) => !standing.has(url)), 'requests still open for figures that left the view').toEqual([]);
+    }
 
     // the pictures come in: no plate is left, and each figure is drawn (not compared with before: the eye stands a little off)
     holding = false;

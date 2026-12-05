@@ -301,6 +301,19 @@ describe('probeTilt: shown as available only after a first real sample within 1 
     expect(remove.mock.calls.filter(([t]) => String(t) === 'deviceorientation')).toHaveLength(on);
   });
 
+  it('a real deviceorientation sample: "event", its 1 s timer cleared and its listener removed once (nothing left to fire later)', async () => {
+    withoutSensor();
+    vi.useFakeTimers();
+    const remove = vi.spyOn(window, 'removeEventListener');
+    const p = probeTilt();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    window.dispatchEvent(orientationEvent(0, 80, 2));
+    await expect(p).resolves.toBe('event');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(remove.mock.calls.filter(([t]) => String(t) === 'deviceorientation')).toHaveLength(1);
+  });
+
   it('no API at all: "none" at once', async () => {
     withoutSensor();
     vi.stubGlobal('DeviceOrientationEvent', undefined);

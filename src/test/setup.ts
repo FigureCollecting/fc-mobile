@@ -63,6 +63,7 @@ options.requestAnimationFrame = (flush) => {
 
 // Dynamic import AFTER polyfills are in place.
 const { useAuthStore } = await import('../stores/auth');
+const { useTiltStore } = await import('../stores/tilt');
 
 // Reset DOM and in-memory state between tests so no stray elements / store
 // values leak across.
@@ -93,6 +94,10 @@ afterEach(async () => {
 });
 
 beforeEach(() => {
+  // The motion probe answered 'none', as jsdom answers it after a real 1 s wait (no sensor, no permission API). Otherwise
+  // any page that renders the orb starts a window listener and a real 1 s timer that can outlive the jsdom teardown
+  // ('window is not defined' in CI). A test of the probe sets 'unknown' itself (NavOrb.test).
+  useTiltStore.setState({ support: 'none', on: false });
   // Default online state. Individual tests flip via Object.defineProperty.
   Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
 });

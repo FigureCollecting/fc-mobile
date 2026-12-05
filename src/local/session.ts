@@ -18,6 +18,8 @@ export interface LocalSession {
   engine: SyncEngine;
   status: ReadonlySignal<AuthStatus>;
   sub(): string | undefined;
+  /** SHOWC-U6a: whether this page may still write: noted signed out, or no other page cleared an account's images since it noted signed in. */
+  current(): boolean;
   signIn(returnTo?: string): Promise<void>;
   signOut(): Promise<void>;
   clients: OnlineClients;

@@ -7,6 +7,7 @@
 // device keys) are keyed or kept elsewhere.
 import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
+import { ACCOUNT_EPOCH_KEY, ACCOUNT_WRITES_KEY, readAccountEpoch } from '../local/accountWrites';
 
 /** Every cache that holds an account's images or their records; never the workbox precache. */
 export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE];
@@ -15,7 +16,7 @@ const EXPIRY_DB = 'workbox-expiration';
 const EXPIRY_STORE = 'cache-entries';
 
 /** Every localStorage item that holds one account's data. */
-export const ACCOUNT_LOCAL_KEYS: readonly string[] = [RECENT_SEARCHES_KEY];
+export const ACCOUNT_LOCAL_KEYS: readonly string[] = [RECENT_SEARCHES_KEY, ACCOUNT_WRITES_KEY];
 
 export interface ImageDevice {
   caches?: CacheStorage | undefined;
@@ -34,10 +35,17 @@ export interface ImageDevice {
  * Rejects if the forgetting fails: the caller keeps `prev` recorded, so the next change tries again.
  */
 export async function applyAccountCachePolicy(prev: string | null | undefined, next: string | null, device: ImageDevice): Promise<void> {
-  if (prev === next) return;
+  if (prev === next && (next !== null || !writtenByAnAccount(device))) return;
   await forgetAccountImages(device);
   holdKeptImages(false);
 }
+
+/**
+ * F1: whether a page signed in wrote on a phone recorded as nobody's (src/local/accountWrites.ts): a write that landed
+ * there for an account despite the epoch (a page that noted none). What a signed-out page leaves (browsed pictures,
+ * searches typed signed out) carries no mark, and a signed-out phone keeps it.
+ */
+const writtenByAnAccount = (device: ImageDevice): boolean => device.localStorage?.getItem(ACCOUNT_WRITES_KEY) != null;
 
 /**
  * For a start that goes on with its account though the clear failed: kept lists still on the device may be another
@@ -47,12 +55,22 @@ export async function holdLeftImages(storage: CacheStorage | undefined): Promise
   if (storage !== undefined && (await storage.has(IMAGE_LISTS_CACHE).catch(() => true))) holdKeptImages(true);
 }
 
-/** Delete the account's localStorage items, image caches and the browsed cache's expiry rows; rejects if any of it fails. */
+/**
+ * Delete the account's localStorage items, image caches and the browsed cache's expiry rows; rejects if any of it fails.
+ * The epoch moves on first, so a page that noted the old one writes nothing more for its account from here
+ * (src/local/accountWrites.ts); the mark goes last, so a clear that fails half way leaves it for the next start.
+ */
 export async function forgetAccountImages(device: ImageDevice): Promise<void> {
-  for (const key of ACCOUNT_LOCAL_KEYS) device.localStorage?.removeItem(key);
+  try {
+    device.localStorage?.setItem(ACCOUNT_EPOCH_KEY, String((Number.parseInt(readAccountEpoch(device.localStorage) ?? '', 10) || 0) + 1));
+  } catch {
+    // localStorage full: the clear goes on
+  }
+  for (const key of ACCOUNT_LOCAL_KEYS) if (key !== ACCOUNT_WRITES_KEY) device.localStorage?.removeItem(key);
   const storage = device.caches;
   if (storage !== undefined) await Promise.all(ACCOUNT_IMAGE_CACHES.map((name) => storage.delete(name)));
   if (device.indexedDB !== undefined) await forgetExpiryRows(device.indexedDB);
+  device.localStorage?.removeItem(ACCOUNT_WRITES_KEY);
 }
 
 /** The expiry book is opened as it is, never made: an open that would create it is aborted, which leaves no database. */

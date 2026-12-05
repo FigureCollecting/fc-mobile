@@ -14,6 +14,7 @@ export interface PublishableSession {
   readonly status: ReadonlySignal<AuthStatus>;
   readonly fetch: DpopFetch;
   sub(): string | undefined;
+  current(): boolean;
   signIn(returnTo?: string): Promise<void>;
   signOut(): Promise<void>;
 }
@@ -24,6 +25,7 @@ export function publishLocalSession(session: PublishableSession, engine: SyncEng
     engine,
     status: session.status,
     sub: () => session.sub(),
+    current: () => session.current(),
     signIn: (returnTo) => session.signIn(returnTo),
     signOut: () => session.signOut(),
     clients: {

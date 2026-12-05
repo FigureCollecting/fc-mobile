@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { markAccountWrites } from '../../local/accountWrites';
 import { IDBFactory } from 'fake-indexeddb';
 import { fakeCaches } from '../../test/fakeCaches';
 import { ACCOUNT_IMAGE_CACHES, ACCOUNT_LOCAL_KEYS, applyAccountCachePolicy, forgetAccountImages } from '../accountImages';
-import { BROWSED_MEDIA_CACHE } from '../keptImages';
+import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE } from '../keptImages';
 
 const settle = <T>(req: IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {
@@ -27,9 +28,10 @@ async function makeExpiryDb(factory: IDBFactory, rows: { url: string; cacheName:
 }
 
 describe('applyAccountCachePolicy', () => {
+  // The browsed cache: the one a signed-out page fills too (the worker keeps what an <img> showed).
   const filled = async () => {
     const storage = fakeCaches();
-    await (await storage.open(ACCOUNT_IMAGE_CACHES[0]!)).put('https://x.test/a', new Response('a'));
+    await (await storage.open(BROWSED_MEDIA_CACHE)).put('https://x.test/a', new Response('a'));
     return storage;
   };
   it.each([
@@ -43,7 +45,45 @@ describe('applyAccountCachePolicy', () => {
   ] as const)('%s: kept %s', async (_name, prev, next, kept) => {
     const storage = await filled();
     await applyAccountCachePolicy(prev, next, { caches: storage });
-    expect(storage.stores.has(ACCOUNT_IMAGE_CACHES[0]!)).toBe(kept);
+    expect(storage.stores.has(BROWSED_MEDIA_CACHE)).toBe(kept);
+  });
+
+  describe('a signed-out start on a phone recorded as nobody’s (F1: a tab of the last account may have written since)', () => {
+    it('forgets everything, the mark too, when a page showing an account marked the device', async () => {
+      const storage = await filled();
+      await (await storage.open(OWNED_MEDIA_CACHE)).put('https://x.test/kept', new Response('k'));
+      localStorage.setItem('fc-recent-searches', '["a"]');
+      markAccountWrites('a');
+      await applyAccountCachePolicy(null, null, { caches: storage, localStorage });
+      expect([localStorage.getItem('fc-recent-searches'), localStorage.getItem('fc-account-writes')]).toEqual([null, null]);
+      expect([...storage.stores.keys()]).toEqual([]);
+      // Forgotten with it: the next signed-out start keeps what a signed-out page then leaves.
+      const again = await filled();
+      await applyAccountCachePolicy(null, null, { caches: again, localStorage });
+      expect(again.stores.get(BROWSED_MEDIA_CACHE)?.size).toBe(1);
+    });
+
+    it('keeps what a signed-out page left, with no mark: browsed pictures, kept caches, searches', async () => {
+      const storage = await filled();
+      await (await storage.open(IMAGE_LISTS_CACHE)).put('https://x.test/list', new Response('l'));
+      localStorage.setItem('fc-recent-searches', '["a"]');
+      markAccountWrites(undefined);
+      await applyAccountCachePolicy(null, null, { caches: storage, localStorage });
+      await applyAccountCachePolicy(null, null, {});
+      expect([...storage.stores.keys()].sort()).toEqual([BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE]);
+      expect(localStorage.getItem('fc-recent-searches')).toBe('["a"]');
+    });
+
+    it('a mark that cannot be written leaves nothing thrown', () => {
+      const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('full', 'QuotaExceededError');
+      });
+      try {
+        expect(() => markAccountWrites('a')).not.toThrow();
+      } finally {
+        set.mockRestore();
+      }
+    });
   });
 });
 
@@ -62,7 +102,7 @@ describe('forgetAccountImages', () => {
     await forgetAccountImages({ localStorage });
     expect(localStorage.getItem('fc-recent-searches')).toBeNull();
     expect([localStorage.getItem('fc-theme'), localStorage.getItem('fc-case-prefs')]).toEqual(['light', '{}']);
-    expect(ACCOUNT_LOCAL_KEYS).toEqual(['fc-recent-searches']);
+    expect(ACCOUNT_LOCAL_KEYS).toEqual(['fc-recent-searches', 'fc-account-writes']);
   });
 
   it('removes only the browsed cache’s expiry rows', async () => {

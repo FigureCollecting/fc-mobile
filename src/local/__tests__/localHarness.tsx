@@ -10,6 +10,7 @@ import type { AuthStatus } from '../../auth/statusGate';
 import type { SyncEngineDeps } from '../../sync/engine';
 import { makeTestQueryClient } from '../../test/testUtils';
 import { localSession, type LocalSession, type OnlineClients } from '../session';
+import { readAccountEpoch } from '../accountWrites';
 import { rig, type Rig } from '../../sync/__tests__/engineSupport';
 
 export interface LocalRig extends Rig {
@@ -27,6 +28,8 @@ export interface LocalRig extends Rig {
 export async function localRig(opts: { status?: AuthStatus; publish?: boolean; deps?: Partial<SyncEngineDeps> } = {}): Promise<LocalRig> {
   const r = await rig(opts.deps === undefined ? {} : { deps: opts.deps });
   const status = signal<AuthStatus>(opts.status ?? 'signed-in');
+  const epoch = readAccountEpoch(localStorage);
+  const notedSignedIn = status.peek() !== 'signed-out';
   const clients = {
     compare: vi.fn(async () => create(CompareResponseSchema, { resultJson: JSON.stringify({ heads: [] }) })),
     getProducts: vi.fn((req: Parameters<typeof r.server.catalog.getProducts>[0], o?: Parameters<typeof r.server.catalog.getProducts>[1]) =>
@@ -45,6 +48,8 @@ export async function localRig(opts: { status?: AuthStatus; publish?: boolean; d
     engine: r.engine,
     status,
     sub: () => (status.peek() === 'signed-out' ? undefined : 'user-a'),
+    // as AuthSession.current: noted signed out, or the device's epoch is still the one this page noted (src/local/accountWrites.ts)
+    current: () => !notedSignedIn || readAccountEpoch(localStorage) === epoch,
     signIn: vi.fn(async () => undefined),
     signOut: vi.fn(async () => undefined),
     clients: online,

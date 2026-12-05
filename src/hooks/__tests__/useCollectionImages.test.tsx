@@ -15,7 +15,7 @@ import { seedFigures } from '../../local/__tests__/seedFigures';
 import { localSession } from '../../local/session';
 import { headOf } from '../../sync/__tests__/engineSupport';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
-import { ABSENT_RECHECK_MS, OWNED_MEDIA_CACHE, onImageKept, recallImages, rememberImages, syncKeptImages } from '../../media/keptImages';
+import { ABSENT_RECHECK_MS, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, onImageKept, recallImages, rememberImages, syncKeptImages } from '../../media/keptImages';
 import { installFakeLocks } from '../../test/fakeLocks';
 
 const D = 'https://images.figurecollecting.com/d';
@@ -63,6 +63,55 @@ describe('useCollectionImages', () => {
     expect(r.clients.getProductImages).toHaveBeenCalledWith({ headIds: [headOf(0), headOf(1)], pageSize: 200 }, { signal: expect.any(AbortSignal), timeoutMs: 20_000 });
     expect(result.current.has(headOf(1))).toBe(false);
     expect([...(storage.stores.get(OWNED_MEDIA_CACHE)?.keys() ?? [])]).toEqual([url('a')]);
+  });
+
+  it('SHOWC-U6a F1: marks the device as written by its account right before each write of the sync lands, and not before', async () => {
+    const r = await localRig();
+    r.clients.getProductImages.mockResolvedValue(
+      create(GetProductImagesResponseSchema, {
+        products: [{ headId: headOf(0), images: [{ derivativeId: 'a'.repeat(64), primary: true, url: url('a'), width: 600, height: 800 }] }],
+      }),
+    );
+    await seedFigures(r, [{ title: 'Owned' }]);
+    const markAtWrite: (string | null)[] = [];
+    let markBeforeWrites: string | null | undefined;
+    const open = storage.open.bind(storage);
+    storage.open = async (name: string) => {
+      const cache = await open(name);
+      for (const write of ['put', 'add'] as const) {
+        const real = cache[write].bind(cache) as (...a: unknown[]) => Promise<void>;
+        (cache as unknown as Record<string, unknown>)[write] = (...a: unknown[]) => {
+          markAtWrite.push(localStorage.getItem('fc-account-writes'));
+          return real(...a);
+        };
+      }
+      if (markAtWrite.length === 0) markBeforeWrites ??= localStorage.getItem('fc-account-writes');
+      return cache;
+    };
+    const { result } = renderHook(() => useCollectionImages(), { wrapper: queryWrapper() });
+    await waitFor(() => expect(result.current.get(headOf(0))?.url).toBe(url('a')));
+    expect(markBeforeWrites).toBeNull();
+    expect(markAtWrite.length).toBeGreaterThan(0);
+    expect(new Set(markAtWrite)).toEqual(new Set(['user-a']));
+  });
+
+  it('SHOWC-U6a F1: a page whose account another page changed keeps nothing: its sync writes no picture and sets no mark', async () => {
+    const r = await localRig();
+    r.clients.getProductImages.mockResolvedValue(
+      create(GetProductImagesResponseSchema, {
+        products: [{ headId: headOf(0), images: [{ derivativeId: 'a'.repeat(64), primary: true, url: url('a'), width: 600, height: 800 }] }],
+      }),
+    );
+    await seedFigures(r, [{ title: 'Owned' }]);
+    // another page's clear moves the epoch on (src/media/accountImages.ts forgetAccountImages)
+    localStorage.setItem('fc-account-epoch', '7');
+    const { result } = renderHook(() => useCollectionImages(), { wrapper: queryWrapper() });
+    await waitFor(() => expect(r.clients.getProductImages).toHaveBeenCalled());
+    await quiet();
+    expect(result.current.size).toBe(0);
+    expect(storage.stores.get(OWNED_MEDIA_CACHE)?.size ?? 0).toBe(0);
+    expect(storage.stores.get(IMAGE_LISTS_CACHE)?.size ?? 0).toBe(0);
+    expect(localStorage.getItem('fc-account-writes')).toBeNull();
   });
 
   // FB-QUICK (Ross, 10-16): his Ordered and Wished stood as plates; every copy in the collection is kept.
@@ -598,6 +647,21 @@ describe('useCollectionImages', () => {
     return { r, client, view };
   };
 
+  it('SHOWC-U6a F1: a fill marks the device as written by its account again before it keeps a picture (another tab\'s sign-out took the mark)', async () => {
+    let serve = new Set<string>();
+    const { view } = await leftAll(1, async (req) => (serve.has(req.url) ? new Response('img') : new Response('', { status: 503 })));
+    localStorage.removeItem('fc-account-writes');
+    serve = new Set([url('0')]);
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + REFILL_AFTER_MS);
+    try {
+      setFetchOrder([headOf(0)]);
+      await waitFor(() => expect(view.result.current.get(headOf(0))?.url).toBe(url('0')), { timeout: 3000 });
+    } finally {
+      later.mockRestore();
+    }
+    expect(localStorage.getItem('fc-account-writes')).toBe('user-a');
+  });
+
   it('a fill the link still refuses part of leaves the answer partial, and that image to a fill REFILL_AFTER_MS on, not one at every order (PHOTOS1)', async () => {
     let serve = new Set<string>();
     const { view } = await leftAll(2, async (req) => (serve.has(req.url) ? new Response('img') : new Response('', { status: 503 })));
@@ -921,6 +985,15 @@ describe('useCollectionImages', () => {
       restoreClock();
       restoreClock = () => {};
       delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+    });
+
+    it('SHOWC-U6a F1: marks the device as written by its account again before it keeps a list (another tab\'s sign-out took the mark)', async () => {
+      const { s, view, passAt } = await open();
+      localStorage.removeItem('fc-account-writes');
+      s.derived.add(1);
+      await passAt(11);
+      await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
+      expect(localStorage.getItem('fc-account-writes')).toBe('user-a');
     });
 
     it('is asked about again, alone, by the first pass ten minutes after the sync, and its photo shown; not before, and not again once listed', async () => {

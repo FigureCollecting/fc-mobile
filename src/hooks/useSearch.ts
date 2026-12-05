@@ -9,6 +9,7 @@ import { useSnapshot, type Snapshot } from '../local/useLocal';
 import { LocalSearcher, browserWorker } from '../local/search/searcher';
 import type { SearchDoc } from '../local/search/ngram';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
+import { beforeAccountWrite } from '../local/accountWrites';
 
 export const SEARCH_MEASURE = 'fc-local-search';
 const MAX_RECENT = 10;
@@ -93,6 +94,8 @@ export function useSearch() {
     if (!trimmed) return;
     try {
       const recent: string[] = JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY) ?? '[]');
+      // SHOWC-U6a F1: never once another page changed the account; marked as the account's when this page is signed in
+      if (!beforeAccountWrite()) return;
       localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify([trimmed, ...recent.filter((s) => s !== trimmed)].slice(0, MAX_RECENT)));
     } catch {
       // localStorage unavailable

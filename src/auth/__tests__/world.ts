@@ -19,6 +19,8 @@ export interface TabOptions {
   caches?: CacheStorage;
   /** The device's localStorage. */
   localStorage?: Storage;
+  /** Told when this tab changes the account (createBrowserSession tells the other pages). */
+  announce?: () => void;
 }
 
 export class World {
@@ -63,6 +65,7 @@ export class World {
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       ...(options.caches === undefined ? {} : { caches: options.caches, indexedDB: this.factory }),
       ...(options.localStorage === undefined ? {} : { localStorage: options.localStorage }),
+      ...(options.announce === undefined ? {} : { announce: options.announce }),
     });
     return tab;
   }

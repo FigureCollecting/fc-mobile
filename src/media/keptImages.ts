@@ -255,6 +255,54 @@ export const holdKeptImages = (on: boolean): void => {
   held = on;
 };
 const browserCaches = (): CacheStorage | undefined => (held || typeof caches === 'undefined' ? undefined : caches);
+
+/** SHOWC-U6a F1: a write this page may no longer make for its account (another page signed it out or in since). */
+export class StaleAccountWriteError extends Error {
+  constructor() {
+    super('another page changed the account: this page keeps nothing more for its own');
+    this.name = 'StaleAccountWriteError';
+  }
+}
+/**
+ * Asked right before every put and add into a kept cache: src/local/accountWrites.ts sets it (beforeAccountWrite) when it
+ * loads, which every page that signs in does (src/auth/session.ts), before it can keep anything. Set from there rather than
+ * imported, so this module (and the worker that imports its names) does not load the screens' session.
+ */
+let writeCheck: () => boolean = () => true;
+export function checkKeptWrites(check: () => boolean): void {
+  writeCheck = check;
+}
+const WRITES = new Set<PropertyKey>(['put', 'add', 'addAll']);
+/** One guard per storage, so what is remembered per storage (absentAt, refusedAt) stays one memory. */
+const guards = new WeakMap<CacheStorage, CacheStorage>();
+/** The storage with every put and add into one of its caches asked first, right before it lands (writeCheck). */
+function guarded(storage: CacheStorage): CacheStorage {
+  let guard = guards.get(storage);
+  if (guard === undefined) {
+    guard = guardOf(storage);
+    guards.set(storage, guard);
+  }
+  return guard;
+}
+function guardOf(storage: CacheStorage): CacheStorage {
+  const cache = (open: Cache): Cache =>
+    new Proxy(open, {
+      get(target, prop) {
+        const value: unknown = Reflect.get(target, prop, target);
+        if (typeof value !== 'function') return value;
+        if (!WRITES.has(prop)) return value.bind(target);
+        return (...args: unknown[]) => (writeCheck() ? value.apply(target, args) : Promise.reject(new StaleAccountWriteError()));
+      },
+    });
+  return new Proxy(storage, {
+    get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (prop === 'open') return async (name: string) => cache(await target.open(name));
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+const guardedOrNone = (storage: CacheStorage | undefined): CacheStorage | undefined => (storage === undefined ? undefined : guarded(storage));
 // The origin answers Vary: Origin; an <img crossorigin> stores its request with an Origin, so a bare
 // address finds (or deletes) it only ignoring Vary. The bytes are content-addressed: one per address.
 const IGNORE_VARY: CacheQueryOptions = { ignoreVary: true };
@@ -267,7 +315,8 @@ export const withheldKey = (address: string): Request => new Request(new URL(`${
 const addressOfWithheldKey = (url: string): string => decodeURIComponent(new URL(url).pathname.slice(WITHHELD_PATH.length));
 
 /** Keep (or, for an empty list, forget) a figure's image list. */
-export async function rememberImages(headId: string, list: readonly CachedImage[], storage: CacheStorage | undefined = browserCaches()): Promise<void> {
+export async function rememberImages(headId: string, list: readonly CachedImage[], given: CacheStorage | undefined = browserCaches()): Promise<void> {
+  const storage = guardedOrNone(given);
   if (storage === undefined) return;
   const cache = await storage.open(IMAGE_LISTS_CACHE);
   if (list.length === 0) await cache.delete(listKey(headId));
@@ -517,7 +566,7 @@ export async function syncKeptImages(
   fetchLists: ListsReader,
   options: SyncOptions = {},
 ): Promise<KeptImageSync> {
-  const storage = 'storage' in options ? options.storage : browserCaches();
+  const storage = guardedOrNone('storage' in options ? options.storage : browserCaches());
   if (storage === undefined) return { figures: 0, images: 0, added: 0, evicted: 0, failed: 0, absent: 0 };
   const locks = (navigator as { locks?: LockManager }).locks;
   if (locks === undefined) return bringToKept(keptHeads, fetchLists, storage, options);
@@ -644,7 +693,7 @@ export async function keepChosenPhotos(
   choices: PhotoChoices,
   options: { storage?: CacheStorage | undefined; signal?: AbortSignal; onKept?: (head: string) => void | Promise<void> } = {},
 ): Promise<number> {
-  const storage = 'storage' in options ? options.storage : browserCaches();
+  const storage = guardedOrNone('storage' in options ? options.storage : browserCaches());
   const asked = new Set(heads);
   const chosen = [...choices.keys()].filter((h) => asked.has(h)).reverse();
   if (storage === undefined || chosen.length === 0) return 0;
@@ -865,7 +914,7 @@ export async function fillKeptImages(
   heads: readonly string[],
   options: { storage?: CacheStorage | undefined; choices?: PhotoChoices; concurrency?: number; signal?: AbortSignal; first?: () => readonly string[]; onKept?: (kept: ReadonlyMap<string, CachedImage>) => void } = {},
 ): Promise<KeptImageFill | undefined> {
-  const storage = 'storage' in options ? options.storage : browserCaches();
+  const storage = guardedOrNone('storage' in options ? options.storage : browserCaches());
   if (storage === undefined) return { added: 0, absent: 0, failed: 0 };
   const locks = (navigator as { locks?: LockManager }).locks;
   if (locks === undefined) return fill(heads, storage, options);
@@ -936,7 +985,7 @@ export async function keepListless(
   fetchLists: (heads: readonly string[]) => Promise<Map<string, ProductImage[]>>,
   options: { storage?: CacheStorage | undefined; choices?: PhotoChoices; signal?: AbortSignal; first?: () => readonly string[] } = {},
 ): Promise<ListlessKept | undefined> {
-  const storage = 'storage' in options ? options.storage : browserCaches();
+  const storage = guardedOrNone('storage' in options ? options.storage : browserCaches());
   if (storage === undefined) return { listed: new Set(), filled: { added: 0, absent: 0, failed: 0 } };
   const locks = (navigator as { locks?: LockManager }).locks;
   if (locks === undefined) return listAgain(heads, fetchLists, storage, options);

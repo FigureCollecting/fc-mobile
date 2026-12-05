@@ -19,11 +19,22 @@ import {
   withheldKey,
 } from '../../media/keptImages';
 import type { LocalDb } from '../../storage/localDb';
+import { RECENT_SEARCHES_KEY } from '../../local/recentSearches';
+import { ACCOUNT_WRITES_KEY } from '../../local/accountWrites';
+import { localSession, type LocalSession } from '../../local/session';
+import { localRig, queryWrapper } from '../../local/__tests__/localHarness';
+import { useSearch } from '../../hooks/useSearch';
+import { act, renderHook } from '@testing-library/preact';
+import type { AuthSession } from '../session';
 import { AuthStore } from '../store';
 import { SUB_A, SUB_B } from './fakes';
 import { World, compareInit, compareUrl } from './world';
 
 const TEN_MIN = 600_000;
+/** The tab as the page publishes it to its writers (src/local/publish.ts): its account and whether it may still write. */
+const publishAs = (s: AuthSession) => {
+  localSession.value = { sub: () => s.sub(), current: () => s.current() } as unknown as LocalSession;
+};
 const HEAD = 'head-a';
 const A_IMAGE = 'https://images.figurecollecting.com/d/aaaa1111';
 const A_MASK = 'https://images.figurecollecting.com/d/aaaa2222';
@@ -135,8 +146,13 @@ function seedDeviceStorage(local: Storage): void {
   local.setItem('fc-case-prefs', '{"look":"klingsbo"}');
 }
 const DEVICE_LOOK = { 'fc-theme': 'light', 'fc-case-prefs': '{"look":"klingsbo"}' };
+/** What localStorage holds but the device's epoch (src/local/accountWrites.ts), which every clear moves on. */
 const storedItems = (local: Storage): Record<string, string> =>
-  Object.fromEntries(Array.from({ length: local.length }, (_, i) => local.key(i)!).map((k) => [k, local.getItem(k)!]));
+  Object.fromEntries(
+    Array.from({ length: local.length }, (_, i) => local.key(i)!)
+      .filter((k) => k !== 'fc-account-epoch')
+      .map((k) => [k, local.getItem(k)!]),
+  );
 
 describe('SHOWC-U6a: recent searches on a shared device', () => {
   it('a sign-out, then B, leaves none of A’s recent searches and keeps the device’s look', async () => {
@@ -422,6 +438,134 @@ describe('SHOWC-U6a: account images on a shared device', () => {
       await nothingOfA(world, storage);
     });
 
+    /** Tab 1 still shows A while tab 2 signs A out: tab 1 then writes as A (what `write` does). */
+    async function lateWritesOfA(write: (storage: FakeCaches, local: Storage) => Promise<void>) {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const local = memoryStorage();
+      await world.signIn(world.tab({ caches: storage, localStorage: local }), SUB_A);
+      const tab2 = world.tab({ caches: storage, localStorage: local });
+      expect(await tab2.boot()).toBe('signed-in');
+      await tab2.signOut();
+      await write(storage, local);
+      return { world, storage, local };
+    }
+    /** The mark every writer of a page showing A sets first (useSearch, useCollectionImages: src/local/accountWrites.ts). */
+    const markedByA = (local: Storage) => local.setItem(ACCOUNT_WRITES_KEY, SUB_A);
+    const searchOfA = (local: Storage, q: string) => {
+      markedByA(local);
+      local.setItem(RECENT_SEARCHES_KEY, JSON.stringify([q]));
+    };
+
+    it('F1: a picture and a search a still-open tab of A keeps after the sign-out go at the next signed-out start', async () => {
+      const { world, storage, local } = await lateWritesOfA(async (storage, local) => {
+        await seedAccountImages(storage);
+        searchOfA(local, 'A typed after tab 2 signed out');
+      });
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-out');
+      expect(leftovers(storage)).toEqual(NOTHING);
+      expect(storedItems(local)).toEqual({});
+      expect(await (await world.inspect()).get('auth', 'images')).toEqual({ sub: null });
+    });
+
+    it('F1: a sign-in and a sign-out tell the other pages, after the epoch moved on; a sign-in refused for its clear tells none', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const local = memoryStorage();
+      const announce = vi.fn();
+      const stale = world.tab({ caches: storage, localStorage: local });
+      const tab = world.tab({ caches: storage, localStorage: local, announce });
+      await world.signIn(tab, SUB_A);
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(await stale.start()).toBe('signed-in');
+      expect(stale.current()).toBe(true);
+      const told: boolean[] = [];
+      announce.mockImplementation(() => told.push(stale.current()));
+      await tab.signOut();
+      expect(told).toEqual([false]);
+      storage.delete = () => Promise.reject(new DOMException('quota', 'UnknownError'));
+      const refused = world.tab({ caches: storage, localStorage: local, announce });
+      await expect(world.signIn(refused, SUB_B)).rejects.toMatchObject({ code: 'storage' });
+      expect(told).toHaveLength(1);
+      // the page whose clear failed still writes for its account
+      expect(refused.current()).toBe(true);
+    });
+
+    it('X3: a stale tab of A refuses its kept writes, also once a token request turned its session signed out', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const stale = world.tab({ caches: storage, localStorage });
+      const tab = world.tab({ caches: storage, localStorage });
+      await world.signIn(tab, SUB_A);
+      expect(await stale.start()).toBe('signed-in');
+      publishAs(stale);
+      try {
+        await tab.signOut();
+        const write = () => rememberImages(HEAD, [{ url: A_IMAGE, width: 1, height: 1, role: 'gallery', primary: true }], storage);
+        await expect(write()).rejects.toMatchObject({ name: 'StaleAccountWriteError' });
+        // requireSub finds no current account: the stale tab's sub turns undefined, its status signed-out
+        await expect(stale.accessToken()).rejects.toMatchObject({ name: 'AuthRequiredError' });
+        expect(stale.sub()).toBeUndefined();
+        await expect(write()).rejects.toMatchObject({ name: 'StaleAccountWriteError' });
+        for (let i = 0; i < 3; i++) expect(await world.tab({ caches: storage, localStorage }).start()).toBe('signed-out');
+        expect(leftovers(storage)).toEqual(NOTHING);
+      } finally {
+        localSession.value = undefined;
+        localStorage.clear();
+      }
+    });
+
+    it('a page that was signed out when it noted the epoch still writes its own after another page moved it on', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const page = world.tab({ caches: storage, localStorage });
+      expect(await page.start()).toBe('signed-out');
+      // the screens' session over a local store (useSearch reads it), with this tab's account and current() as publish.ts gives them
+      const { session } = await localRig({ status: 'signed-out' });
+      localSession.value = { ...session, sub: () => page.sub(), current: () => page.current() };
+      try {
+        // another page's signed-out start clears what a page of A marked: the epoch moves on, and nothing is announced
+        localStorage.setItem(ACCOUNT_WRITES_KEY, SUB_A);
+        expect(await world.tab({ caches: storage, localStorage }).start()).toBe('signed-out');
+        const { result } = renderHook(() => useSearch(), { wrapper: queryWrapper() });
+        act(() => result.current.saveRecentSearch('typed signed out'));
+        expect(localStorage.getItem(RECENT_SEARCHES_KEY)).toBe('["typed signed out"]');
+        await rememberImages(HEAD, [{ url: A_IMAGE, width: 1, height: 1, role: 'gallery', primary: true }], storage);
+        expect(localStorage.getItem(ACCOUNT_WRITES_KEY)).toBeNull();
+      } finally {
+        localSession.value = undefined;
+        localStorage.clear();
+      }
+    });
+
+    it('F1: the mark of an account’s own writes never clears that account’s caches at its own starts', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const local = memoryStorage();
+      await world.signIn(world.tab({ caches: storage, localStorage: local }), SUB_A);
+      await seedAccountImages(storage);
+      searchOfA(local, 'mine');
+      for (let i = 0; i < 2; i++) expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-in');
+      expect(leftovers(storage)[OWNED_MEDIA_CACHE]).toHaveLength(2);
+      expect(local.getItem(RECENT_SEARCHES_KEY)).toBe('["mine"]');
+    });
+
+    it('F1: a search alone, saved by the still-open tab of A, goes at the next signed-out start', async () => {
+      const { world, storage, local } = await lateWritesOfA(async (_storage, local) => searchOfA(local, 'A typed after tab 2 signed out'));
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-out');
+      expect(local.getItem(RECENT_SEARCHES_KEY)).toBeNull();
+    });
+
+    it('F1: a picture alone, kept by a sync of the still-open tab of A, goes at the next signed-out start', async () => {
+      const { world, storage, local } = await lateWritesOfA(async (storage, local) => {
+        markedByA(local);
+        await rememberImages(HEAD, [{ url: A_IMAGE, width: 600, height: 800, role: 'derivative', primary: true }], storage);
+      });
+      expect(await world.tab({ caches: storage, localStorage: local }).boot()).toBe('signed-out');
+      expect(leftovers(storage)).toEqual(NOTHING);
+      expect(local.getItem(ACCOUNT_WRITES_KEY)).toBeNull();
+    });
+
     it('a signed-out phone, once cleared, keeps what it holds over every later start, until an account signs in', async () => {
       const world = await World.create();
       const storage = fakeCaches();
@@ -432,6 +576,9 @@ describe('SHOWC-U6a: account images on a shared device', () => {
       // Signed out, the worker keeps what an <img> showed (public addresses), and the Search box keeps what was typed.
       await (await storage.open(BROWSED_MEDIA_CACHE)).put(A_BROWSED, new Response('browsed'));
       local.setItem('fc-recent-searches', '["typed signed out"]');
+      // The worker opens the kept caches to look an address up (src/sw.ts): opened, they stay empty.
+      await storage.open(OWNED_MEDIA_CACHE);
+      await storage.open(WITHHELD_CACHE);
       const deletes: string[] = [];
       const deleteCache = storage.delete.bind(storage);
       storage.delete = (name: string) => {

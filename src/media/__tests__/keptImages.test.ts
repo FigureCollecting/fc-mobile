@@ -42,7 +42,14 @@ import {
   withheldKey,
   type CachedImage,
 } from '../keptImages';
+import { localSession, type LocalSession } from '../../local/session';
+// sets the check every write into a kept cache asks, as it does in the app (src/local/accountWrites.ts)
+import '../../local/accountWrites';
 
+/** SHOWC-U6a F1: this page's session signed in as an account another page has since signed out or replaced. */
+const staleSession = () => {
+  localSession.value = { sub: () => 'user-a', current: () => false } as unknown as LocalSession;
+};
 const D = 'https://images.figurecollecting.com/d';
 const hex = (c: string) => c.repeat(64);
 const url = (c: string) => `${D}/${hex(c)}`;
@@ -214,6 +221,30 @@ describe('keepChosenPhotos (PICK-CASE-1)', () => {
     storage.added.length = 0;
     return storage;
   };
+
+  it('SHOWC-U6a F1: a page whose account another page changed keeps no list', async () => {
+    const storage = device();
+    staleSession();
+    try {
+      await expect(rememberImages('h1', [{ url: url('a'), width: 1, height: 1, role: 'gallery', primary: true }], storage)).rejects.toMatchObject({
+        name: 'StaleAccountWriteError',
+      });
+    } finally {
+      localSession.value = undefined;
+    }
+    expect(await recallImages('h1', storage)).toBeUndefined();
+  });
+
+  it('SHOWC-U6a F1: a page whose account another page changed keeps no chosen photo', async () => {
+    const storage = await synced();
+    staleSession();
+    try {
+      expect(await keepChosenPhotos(['h1'], choose('h1', 'b'), { storage })).toBe(0);
+    } finally {
+      localSession.value = undefined;
+    }
+    expect(owned(storage)).not.toContain(url('b'));
+  });
 
   it('fetches a chosen photo with no cut-out from the kept list, as the sync fetches, without reading any list: keptImages then answers it', async () => {
     const storage = await synced();
@@ -451,6 +482,18 @@ describe('fillKeptImages (PHOTOS1)', () => {
   };
   let uninstall: () => void = () => {};
   afterEach(() => uninstall());
+
+  it('SHOWC-U6a F1: a page whose account another page changed fills nothing', async () => {
+    const storage = await leftUnfetched();
+    const before = storage.stores.get(OWNED_MEDIA_CACHE)?.size ?? 0;
+    staleSession();
+    try {
+      expect(await fillKeptImages(['h1', 'h2', 'h3'], { storage })).toMatchObject({ added: 0 });
+    } finally {
+      localSession.value = undefined;
+    }
+    expect(storage.stores.get(OWNED_MEDIA_CACHE)?.size ?? 0).toBe(before);
+  });
 
   it('fetches what the last sync left unfetched from the lists the device kept, asking the coordinator nothing: keptImages then answers it', async () => {
     const storage = await leftUnfetched();

@@ -23,6 +23,7 @@ import {
 } from './oidc';
 import { createPkcePair, randomToken } from './pkce';
 import { applyAccountCachePolicy, holdLeftImages } from '../media/accountImages';
+import { readAccountEpoch } from '../local/accountWrites';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
 
@@ -47,6 +48,8 @@ export interface AuthSessionDeps {
   indexedDB?: IDBFactory;
   /** SHOWC-U6a: the device's localStorage, where the account's recent searches are. */
   localStorage?: Storage;
+  /** SHOWC-U6a F1: tells every other page of the app that the account changed here (a sign-out, a sign-in): they reload. */
+  announce?: () => void;
 }
 
 const PENDING_TTL_MS = 10 * 60_000;
@@ -73,6 +76,7 @@ export class AuthSession implements DpopCredentials {
   private currentSub: string | undefined;
   private started: Promise<AuthStatus> | undefined;
   private readonly enrolling = new Map<string, Promise<DeviceKeyRecord>>();
+  private epoch: string | null;
 
   constructor(deps: AuthSessionDeps) {
     this.deps = deps;
@@ -80,6 +84,7 @@ export class AuthSession implements DpopCredentials {
     this.now = deps.now ?? Date.now;
     this.locks = deps.locks ?? defaultLocks();
     this.timeoutMs = deps.timeoutMs ?? TOKEN_TIMEOUT_MS;
+    this.epoch = readAccountEpoch(deps.localStorage);
     this.clock = new ServerClock(this.now);
     this.fetch = createDpopFetch({ credentials: this, clock: this.clock, fetch: deps.fetch, origin: deps.origin, now: this.now });
   }
@@ -199,6 +204,7 @@ export class AuthSession implements DpopCredentials {
     await store.setCurrentSub(sub);
     this.currentSub = sub;
     this.gate.settle(ticket, 'signed-in');
+    this.deps.announce?.();
     try {
       await this.deviceKey(false);
     } catch {
@@ -224,6 +230,8 @@ export class AuthSession implements DpopCredentials {
     this.gate.settle(ticket, 'signed-out');
     // A clear that fails keeps the owner's record, so the next sign-in of another account clears first.
     await this.imagesFor(store, null).catch(() => undefined);
+    // SHOWC-U6a F1: the other pages still showing this account reload, so they show and keep nothing more of it
+    this.deps.announce?.();
     this.deps.navigate(
       endSessionUrl(this.config, {
         postLogoutRedirectUri: postLogoutUriFor(this.deps.origin),
@@ -298,8 +306,18 @@ export class AuthSession implements DpopCredentials {
    */
   private async imagesFor(store: AuthStore, sub: string | null): Promise<void> {
     const prev = await store.getImagesOwner();
-    await applyAccountCachePolicy(prev, sub, { caches: this.deps.caches, indexedDB: this.deps.indexedDB, localStorage: this.deps.localStorage });
+    try {
+      await applyAccountCachePolicy(prev, sub, { caches: this.deps.caches, indexedDB: this.deps.indexedDB, localStorage: this.deps.localStorage });
+    } finally {
+      // this page writes for the device's account from here: its own clear moved the epoch, if any did
+      this.epoch = readAccountEpoch(this.deps.localStorage);
+    }
     if (prev !== sub) await store.setImagesOwner(sub);
+  }
+
+  /** SHOWC-U6a F1: whether no other page cleared the account's images since this one last started or cleared (src/local/accountWrites.ts). */
+  current(): boolean {
+    return readAccountEpoch(this.deps.localStorage) === this.epoch;
   }
 
   private async enrol(store: AuthStore, key: DeviceKeyRecord): Promise<DeviceKeyRecord> {

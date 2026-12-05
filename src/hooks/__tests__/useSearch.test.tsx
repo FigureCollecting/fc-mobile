@@ -184,6 +184,15 @@ describe('useSearch', () => {
     expect(localStorage.getItem('fc-account-writes')).toBe('user-a');
   });
 
+  it('SHOWC-U6a F1: a page whose account another page changed saves no search', async () => {
+    await localRig();
+    localStorage.setItem('fc-account-epoch', '9');
+    const { result } = renderHook(() => useSearch(), { wrapper: queryWrapper() });
+    act(() => result.current.saveRecentSearch('typed in the stale tab'));
+    expect(localStorage.getItem('fc-recent-searches')).toBeNull();
+    expect(localStorage.getItem('fc-account-writes')).toBeNull();
+  });
+
   it('keeps recent searches, newest first, ten at most, and clears them', () => {
     const { result } = renderHook(() => useSearch(), { wrapper: queryWrapper() });
     act(() => {

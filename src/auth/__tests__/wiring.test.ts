@@ -149,6 +149,55 @@ function recordOpens(factory: IDBFactory): IDBDatabase[] {
   return opened;
 }
 
+describe('browser wiring: SHOWC-U6a F1, the other pages of a sign-out or sign-in', () => {
+  const page = (factory: IDBFactory, caches = fakeCaches()) => {
+    const location = { origin: APP_ORIGIN, assign: vi.fn(), reload: vi.fn() };
+    return { location, session: createBrowserSession({ location, fetch: vi.fn(), indexedDB: factory, caches, localStorage }) };
+  };
+
+  it('a sign-out reloads every other page of the app, which then shows and keeps nothing more of the account; not itself', async () => {
+    const factory = new IDBFactory();
+    await seedSignedIn(factory);
+    const caches = fakeCaches();
+    const stale = page(factory, caches);
+    const here = page(factory, caches);
+    expect(await stale.session.start()).toBe('signed-in');
+    expect(await here.session.start()).toBe('signed-in');
+    expect(stale.session.current()).toBe(true);
+    await here.session.signOut();
+    // before the message arrives, the epoch already stops the other page's writes
+    expect(stale.session.current()).toBe(false);
+    await vi.waitFor(() => expect(stale.location.reload).toHaveBeenCalledTimes(1));
+    expect(here.location.reload).not.toHaveBeenCalled();
+    expect(here.session.current()).toBe(true);
+  });
+
+  it('a page that started after the sign-out writes for the device again', async () => {
+    const factory = new IDBFactory();
+    await seedSignedIn(factory);
+    const caches = fakeCaches();
+    const here = page(factory, caches);
+    await here.session.start();
+    await here.session.signOut();
+    const next = page(factory, caches);
+    expect(await next.session.start()).toBe('signed-out');
+    expect(next.session.current()).toBe(true);
+  });
+
+  it('a page where the browser has no BroadcastChannel still signs out', async () => {
+    const factory = new IDBFactory();
+    await seedSignedIn(factory);
+    vi.stubGlobal('BroadcastChannel', undefined);
+    try {
+      const here = page(factory);
+      await here.session.start();
+      await expect(here.session.signOut()).resolves.toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('browser wiring: the store closed by another page', () => {
   it('createBrowserSession reopens it on the next call instead of failing on the closed connection', async () => {
     const factory = new IDBFactory();

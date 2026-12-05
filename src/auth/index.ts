@@ -5,7 +5,7 @@ import { configuredOidc } from './config';
 import { AuthSession } from './session';
 
 export interface BrowserLike {
-  location: { origin: string; assign(url: string): void };
+  location: { origin: string; assign(url: string): void; reload?(): void };
   fetch: typeof fetch;
   indexedDB: IDBFactory;
   /** Absent where the page is not served securely. */
@@ -51,8 +51,25 @@ export function localDbOwner(factory: IDBFactory, onNewerBuild?: () => void): ()
   };
 }
 
+/** SHOWC-U6a F1: the channel each page of the app hears another page's sign-out or sign-in on. */
+export const ACCOUNT_CHANNEL = 'fc-account';
+
+/**
+ * A page that hears another page's sign-out or sign-in reloads: what it shows, runs and would write for the account it
+ * showed ends, and its new start reads the device's account. Returns the announce for this page's own changes.
+ */
+function accountChannel(win: BrowserLike): (() => void) | undefined {
+  if (typeof BroadcastChannel === 'undefined') return undefined;
+  const channel = new BroadcastChannel(ACCOUNT_CHANNEL);
+  channel.addEventListener('message', () => win.location.reload?.());
+  // Node's channel (tests) holds its process open; a browser's has no unref
+  (channel as { unref?: () => void }).unref?.();
+  return () => channel.postMessage('changed');
+}
+
 export function createBrowserSession(win: BrowserLike): AuthSession {
   const local = storageOf(win);
+  const announce = accountChannel(win);
   const session: AuthSession = new AuthSession({
     db: localDbOwner(win.indexedDB, () => session.reloadRequired()),
     config: configuredOidc(),
@@ -62,6 +79,7 @@ export function createBrowserSession(win: BrowserLike): AuthSession {
     indexedDB: win.indexedDB,
     ...(win.caches === undefined ? {} : { caches: win.caches }),
     ...(local === undefined ? {} : { localStorage: local }),
+    ...(announce === undefined ? {} : { announce }),
   });
   return session;
 }

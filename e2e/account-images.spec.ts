@@ -220,6 +220,25 @@ test('account B signing in after A signs out from Profile finds none of A’s ph
   await nothingOfA(page, images);
 });
 
+test('another page still showing A reloads when A signs out in this one, and then shows and keeps nothing of A', async ({ page, context }) => {
+  const images = await accountAWithPhotos(page, context);
+  const stale = await context.newPage();
+  await stale.goto('/profile');
+  await expect(stale.getByText(`Account ${E2E_SUB.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
+  const reloaded = stale.waitForEvent('load');
+
+  await page.locator('.profile__item--danger').click();
+  await page.locator('.sign-out-confirm__btn--danger').click();
+  await page.waitForURL(`${IDP}/application/o/fc-coordinator/end-session/**`);
+
+  // Told on the app's channel, the other page reloads into the signed-out view: it runs and shows nothing of A any more.
+  await reloaded;
+  await expect(stale.getByRole('button', { name: 'Sign in' })).toBeVisible({ timeout: 15_000 });
+  await expect(stale.getByText(`Account ${E2E_SUB.slice(0, 8)}`)).toHaveCount(0);
+  await controlled(stale);
+  await nothingOfA(stale, images);
+});
+
 test('account B signing in over A’s expired session finds none of A’s photos', async ({ page, context }) => {
   const images = await accountAWithPhotos(page, context);
   await routeSignIn(context, SUB_B);

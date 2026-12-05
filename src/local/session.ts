@@ -18,6 +18,8 @@ export interface LocalSession {
   engine: SyncEngine;
   status: ReadonlySignal<AuthStatus>;
   sub(): string | undefined;
+  /** SHOWC-U6a: whether this page's session is still the device's: no other page cleared the account's images since. */
+  current(): boolean;
   signIn(returnTo?: string): Promise<void>;
   signOut(): Promise<void>;
   clients: OnlineClients;

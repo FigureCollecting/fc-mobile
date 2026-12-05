@@ -15,7 +15,7 @@ import { seedFigures } from '../../local/__tests__/seedFigures';
 import { localSession } from '../../local/session';
 import { headOf } from '../../sync/__tests__/engineSupport';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
-import { ABSENT_RECHECK_MS, OWNED_MEDIA_CACHE, onImageKept, recallImages, rememberImages, syncKeptImages } from '../../media/keptImages';
+import { ABSENT_RECHECK_MS, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, onImageKept, recallImages, rememberImages, syncKeptImages } from '../../media/keptImages';
 import { installFakeLocks } from '../../test/fakeLocks';
 
 const D = 'https://images.figurecollecting.com/d';
@@ -65,7 +65,7 @@ describe('useCollectionImages', () => {
     expect([...(storage.stores.get(OWNED_MEDIA_CACHE)?.keys() ?? [])]).toEqual([url('a')]);
   });
 
-  it('SHOWC-U6a F1: marks the device as written by its account before the sync touches a cache', async () => {
+  it('SHOWC-U6a F1: marks the device as written by its account right before each write of the sync lands, and not before', async () => {
     const r = await localRig();
     r.clients.getProductImages.mockResolvedValue(
       create(GetProductImagesResponseSchema, {
@@ -73,16 +73,45 @@ describe('useCollectionImages', () => {
       }),
     );
     await seedFigures(r, [{ title: 'Owned' }]);
-    const markAtOpen: (string | null)[] = [];
+    const markAtWrite: (string | null)[] = [];
+    let markBeforeWrites: string | null | undefined;
     const open = storage.open.bind(storage);
-    storage.open = (name: string) => {
-      markAtOpen.push(localStorage.getItem('fc-account-writes'));
-      return open(name);
+    storage.open = async (name: string) => {
+      const cache = await open(name);
+      for (const write of ['put', 'add'] as const) {
+        const real = cache[write].bind(cache) as (...a: unknown[]) => Promise<void>;
+        (cache as unknown as Record<string, unknown>)[write] = (...a: unknown[]) => {
+          markAtWrite.push(localStorage.getItem('fc-account-writes'));
+          return real(...a);
+        };
+      }
+      if (markAtWrite.length === 0) markBeforeWrites ??= localStorage.getItem('fc-account-writes');
+      return cache;
     };
     const { result } = renderHook(() => useCollectionImages(), { wrapper: queryWrapper() });
     await waitFor(() => expect(result.current.get(headOf(0))?.url).toBe(url('a')));
-    expect(markAtOpen.length).toBeGreaterThan(0);
-    expect(new Set(markAtOpen)).toEqual(new Set(['user-a']));
+    expect(markBeforeWrites).toBeNull();
+    expect(markAtWrite.length).toBeGreaterThan(0);
+    expect(new Set(markAtWrite)).toEqual(new Set(['user-a']));
+  });
+
+  it('SHOWC-U6a F1: a page whose account another page changed keeps nothing: its sync writes no picture and sets no mark', async () => {
+    const r = await localRig();
+    r.clients.getProductImages.mockResolvedValue(
+      create(GetProductImagesResponseSchema, {
+        products: [{ headId: headOf(0), images: [{ derivativeId: 'a'.repeat(64), primary: true, url: url('a'), width: 600, height: 800 }] }],
+      }),
+    );
+    await seedFigures(r, [{ title: 'Owned' }]);
+    // another page's clear moves the epoch on (src/media/accountImages.ts forgetAccountImages)
+    localStorage.setItem('fc-account-epoch', '7');
+    const { result } = renderHook(() => useCollectionImages(), { wrapper: queryWrapper() });
+    await waitFor(() => expect(r.clients.getProductImages).toHaveBeenCalled());
+    await quiet();
+    expect(result.current.size).toBe(0);
+    expect(storage.stores.get(OWNED_MEDIA_CACHE)?.size ?? 0).toBe(0);
+    expect(storage.stores.get(IMAGE_LISTS_CACHE)?.size ?? 0).toBe(0);
+    expect(localStorage.getItem('fc-account-writes')).toBeNull();
   });
 
   // FB-QUICK (Ross, 10-16): his Ordered and Wished stood as plates; every copy in the collection is kept.

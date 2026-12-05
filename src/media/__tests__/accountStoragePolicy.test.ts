@@ -41,6 +41,7 @@ describe('every place the app keeps something is known to the account policy', (
       'hooks/useFigureListParams.ts key', // the device's layout and density
       'hooks/useSearch.ts RECENT_SEARCHES_KEY', // the account's: ACCOUNT_LOCAL_KEYS
       'local/accountWrites.ts ACCOUNT_WRITES_KEY', // the account's: ACCOUNT_LOCAL_KEYS
+      'media/accountImages.ts ACCOUNT_EPOCH_KEY', // the device's: moved on by every clear, never cleared
       'media/photoChoice.ts PHOTO_CHOICES_KEY(sub)', // keyed by the account
       'pwa/InstallBanner.tsx DISMISSED_KEY', // the device's
       'pwa/storage.ts LAST_BUILD_KEY', // the device's

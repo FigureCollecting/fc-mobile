@@ -137,8 +137,13 @@ function seedDeviceStorage(local: Storage): void {
   local.setItem('fc-case-prefs', '{"look":"klingsbo"}');
 }
 const DEVICE_LOOK = { 'fc-theme': 'light', 'fc-case-prefs': '{"look":"klingsbo"}' };
+/** What localStorage holds but the device's epoch (src/local/accountWrites.ts), which every clear moves on. */
 const storedItems = (local: Storage): Record<string, string> =>
-  Object.fromEntries(Array.from({ length: local.length }, (_, i) => local.key(i)!).map((k) => [k, local.getItem(k)!]));
+  Object.fromEntries(
+    Array.from({ length: local.length }, (_, i) => local.key(i)!)
+      .filter((k) => k !== 'fc-account-epoch')
+      .map((k) => [k, local.getItem(k)!]),
+  );
 
 describe('SHOWC-U6a: recent searches on a shared device', () => {
   it('a sign-out, then B, leaves none of A’s recent searches and keeps the device’s look', async () => {
@@ -452,6 +457,29 @@ describe('SHOWC-U6a: account images on a shared device', () => {
       expect(leftovers(storage)).toEqual(NOTHING);
       expect(storedItems(local)).toEqual({});
       expect(await (await world.inspect()).get('auth', 'images')).toEqual({ sub: null });
+    });
+
+    it('F1: a sign-in and a sign-out tell the other pages, after the epoch moved on; a sign-in refused for its clear tells none', async () => {
+      const world = await World.create();
+      const storage = fakeCaches();
+      const local = memoryStorage();
+      const announce = vi.fn();
+      const stale = world.tab({ caches: storage, localStorage: local });
+      const tab = world.tab({ caches: storage, localStorage: local, announce });
+      await world.signIn(tab, SUB_A);
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(await stale.start()).toBe('signed-in');
+      expect(stale.current()).toBe(true);
+      const told: boolean[] = [];
+      announce.mockImplementation(() => told.push(stale.current()));
+      await tab.signOut();
+      expect(told).toEqual([false]);
+      storage.delete = () => Promise.reject(new DOMException('quota', 'UnknownError'));
+      const refused = world.tab({ caches: storage, localStorage: local, announce });
+      await expect(world.signIn(refused, SUB_B)).rejects.toMatchObject({ code: 'storage' });
+      expect(told).toHaveLength(1);
+      // the page whose clear failed still writes for its account
+      expect(refused.current()).toBe(true);
     });
 
     it('F1: the mark of an account’s own writes never clears that account’s caches at its own starts', async () => {

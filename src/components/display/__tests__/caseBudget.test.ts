@@ -7,6 +7,7 @@ import { FIGURE_BUDGET_VIEWPORTS, GRADIENT_GRID, cullRect, figureCap, figuresToD
 import { wallLayout } from '../packCabinets';
 import {
   CABINET_FACES_PX,
+  CAST_BUDGET_VIEWPORTS,
   CONTROLS_VIEWPORTS,
   MESH_BUDGET_VIEWPORTS,
   SCENE_CEILING_VIEWPORTS,
@@ -17,14 +18,29 @@ import {
   projector,
   sceneCost,
   sceneCostAt,
+  sceneFit,
   type BudgetFigure,
   type BudgetScene,
   type Projector,
 } from '../caseBudget';
+import { CAST_PX_PER_MM, castLayout, castPx, castShown } from '../castShadow';
 import { EYE_MARGIN_MM, poseOf, withPose } from '../casePose';
-import { STEP_RATIO, type FreeScene } from '../useFreeCamera';
+import { STEP_RATIO, lookCone, type FreeScene } from '../useFreeCamera';
 import type { WallLayout } from '../packCabinets';
-import { COVER, COVER_PX, KLINGSBO_WALL, ROSS_WALL, freeSceneOf } from './freeDrivesScene';
+import { COVER, COVER_PX, KLINGSBO_WALL, LONG_WALL, ROSS_WALL, castingOn, freeSceneOf } from './freeDrivesScene';
+
+/** NAV-SHADE cast: how many times the shadows were laid out (castLayout), the layout itself unchanged. */
+const layouts = vi.hoisted(() => ({ n: 0 }));
+vi.mock('../castShadow', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../castShadow')>();
+  return {
+    ...real,
+    castLayout: (...args: Parameters<typeof real.castLayout>) => {
+      layouts.n++;
+      return real.castLayout(...args);
+    },
+  };
+});
 
 // NAV-1A (b), Ross 10-28: what the Free camera's scene would cost the GPU at a pose, before it is drawn there: each
 // composited layer's own element px (a figure's tap box and plate at its px per mm, its 16 x 16 shadow, a mesh shelf's
@@ -246,6 +262,131 @@ describe('projector: the scene\'s cost at a pose in viewports of the screen, the
     expect(list).not.toHaveBeenCalled();
     for (const yaw of [0, 10, 20, 30, -30]) project(turned(yaw));
     expect(list).toHaveBeenCalledTimes(1);
+  });
+});
+
+// NAV-SHADE cast x NAV-DOLLY: on a full wall the shadows once took their px out of the figures' (a cover's 622 figures were
+// drawn at a fortieth of their px). They have their own small budget, and yield to everything else under the ceiling.
+/** The scene as a render draws it at a pose, its shadows with it (sceneFit). */
+const renderOf = (scene: FreeScene) => (camera: Camera, unturned?: Camera) => sceneFit(camera, scene.budget, scene.budget.figures(), unturned);
+describe('NAV-SHADE cast: the shadows never cost the figures or the mesh a px', () => {
+  const SCENES = {
+    'the cover, 622 real figures on Ross\'s mixed wall': { wall: ROSS_WALL, figures: 622, frame: COVER, viewportPx: COVER_PX },
+    'the cover, 622 real figures on 7 KLINGSBOs': { wall: KLINGSBO_WALL, figures: 622, frame: COVER, viewportPx: COVER_PX },
+    'the open Fold, the biggest wall (3000 figures on 40 KLINGSBOs)': { wall: LONG_WALL, figures: 3000, frame: OPEN, viewportPx: OPEN.width * OPEN.height },
+    'a PC, the biggest wall': { wall: LONG_WALL, figures: 3000, frame: { width: 1280, height: 660 }, viewportPx: 1280 * 800 },
+  };
+  it.each(Object.entries(SCENES))('%s: at every depth of the walk in, the rest of the scene is drawn as without them, and all of it fits the ceiling', (_name, opts) => {
+    const scene = freeSceneOf({ ...opts, real: true });
+    const shadowed = freeSceneOf({ ...opts, real: true, cast: true });
+    const bare = projector(scene.budget);
+    const projected = projector(shadowed.budget);
+    const cast = renderOf(shadowed);
+    const p0 = poseOf(scene.base);
+    const margin = Math.max(...scene.boxes.map((b) => b.z1)) + EYE_MARGIN_MM;
+    let drawn = 0;
+    let poses = 0;
+    for (const yaw of [0, 25 * DEG]) {
+      for (let i = 0; i <= 40; i++) {
+        const camera = withPose(scene.base, { ...p0, yaw, z: p0.z + ((margin - p0.z) * i) / 40 });
+        const a = bare(camera, scene.base);
+        // a pose's projection leaves them out: they never decide whether it fits, nor how sharp it is drawn
+        expect(projected(camera, scene.base)).toEqual(a);
+        const b = cast(camera, scene.base);
+        const { casts: _casts, castS: _castS, ...rest } = b.cost;
+        expect(rest).toEqual(a.cost);
+        expect(b.cost.casts).toBeLessThanOrEqual(CAST_BUDGET_VIEWPORTS * scene.budget.viewportPx);
+        expect(b.vp).toBeCloseTo(a.vp + b.cost.casts / scene.budget.viewportPx, 9);
+        expect(b.vp).toBeLessThanOrEqual(SCENE_CEILING_VIEWPORTS);
+        poses++;
+        if (b.cost.casts > 0) drawn++;
+      }
+    }
+    // and they are drawn: at every pose but those the rest of the scene leaves no room at
+    expect(drawn).toBeGreaterThan(0.9 * poses);
+    expect(cast(scene.base).cost.casts).toBeGreaterThan(0);
+  }, 30_000);
+
+  it('a scene that leaves them little under the ceiling draws them coarser, one that leaves none draws none', () => {
+    const at = (viewportPx: number) => {
+      const opts = { wall: KLINGSBO_WALL, figures: 622, real: true, frame: COVER, viewportPx };
+      return { bare: projector(freeSceneOf(opts).budget)(freeSceneOf(opts).base), cast: renderOf(freeSceneOf({ ...opts, cast: true }))(freeSceneOf(opts).base) };
+    };
+    const roomy = at(COVER_PX).cast;
+    let coarser = 0;
+    let none = 0;
+    for (let px = COVER_PX; px > 443 * 250; px -= 443 * 4) {
+      const { bare, cast } = at(px);
+      expect(cast.cost.figures).toBe(bare.cost.figures);
+      expect(cast.vp <= SCENE_CEILING_VIEWPORTS || cast.vp === bare.vp).toBe(true);
+      if (cast.cost.castS === 0) none++;
+      else if (cast.cost.castS < roomy.cost.castS) coarser++;
+    }
+    expect(coarser).toBeGreaterThan(0);
+    expect(none).toBeGreaterThan(0);
+  }, 30_000);
+
+  it.each(Object.entries(SCENES))('%s: a look\'s limits are worked out without laying them out, and are those without them; a render lays them out once', (_name, opts) => {
+    const scene = freeSceneOf({ ...opts, real: true });
+    const shadowed = freeSceneOf({ ...opts, real: true, cast: true });
+    const limits = (s: FreeScene) => {
+      let out = '';
+      const cone = lookCone(s, poseOf(s.base), null, (b) => (out = b));
+      const { ms: _ms, ...published } = JSON.parse(out) as { ms: number; asked: unknown[] };
+      return { cone, published };
+    };
+    const bare = limits(scene);
+    layouts.n = 0;
+    const cast = limits(shadowed);
+    expect(layouts.n).toBe(0);
+    expect(cast.published.asked.length).toBeGreaterThan(2);
+    expect(cast).toEqual(bare);
+    expect(renderOf(shadowed)(shadowed.base).cost.casts).toBeGreaterThan(0);
+    expect(layouts.n).toBe(1);
+  }, 30_000);
+
+  it('a render whose scene is coarsened to fit lays them out once too, not at each px per mm tried', () => {
+    const scene = freeSceneOf({ wall: KLINGSBO_WALL, figures: 622, real: true, frame: COVER, viewportPx: 443 * 300, cast: true });
+    const camera = withPose(scene.base, { ...poseOf(scene.base), z: 600 });
+    layouts.n = 0;
+    expect(renderOf(scene)(camera).cost.s).toBeLessThan(freeTexelScale(camera, scene.budget.span));
+    expect(layouts.n).toBe(1);
+  });
+
+  it('a window with no size yet has no budget to hold them to: drawn at their own px per mm', () => {
+    const scene = freeSceneOf({ figures: 60, real: true, cast: true, viewportPx: 0 });
+    const { cost } = renderOf(scene)(scene.base);
+    expect(cost.castS).toBe(Math.min(CAST_PX_PER_MM, cost.s));
+    expect(cost.casts).toBeGreaterThan(0);
+  });
+});
+
+describe('sceneFit: what the NAV-SHADE cast shadows cost', () => {
+  it('costs the shadow elements of the figures drawn at least CAST_MIN_PX tall, at the density that fits their budget', () => {
+    const figures = castingOn(WALL, figuresOf(8));
+    const scene = sceneOf(figures);
+    const { cost } = sceneFit(FRAMING.camera, scene, figures);
+    const view = { camera: FRAMING.camera, panPx: 0 };
+    const drawn = nearestCabinets(view, WALL, [], frameCap(FRAMING.camera, WALL, FRONTS, FRAMING.drawCap));
+    const set = new Set(drawn);
+    const inDrawn = figures.filter((f) => set.has(f.cab));
+    const { shown } = figuresToDraw(view, cullRect(FRAMING.camera.frame), inDrawn, set, scene.boards, figureCap(scene.counts, scene.kinds, drawn));
+    const kept = shown.map((i) => inDrawn[i]).filter((f) => castShown(f.y1 - f.y0, cost.s));
+    expect(kept.length).toBeGreaterThan(0);
+    expect(cost.casts).toBe(castPx(castLayout(kept.map((f) => f.cast!), cost.castS)));
+    expect(cost.casts).toBeGreaterThan(0);
+    expect(cost.castS).toBeLessThanOrEqual(CAST_PX_PER_MM);
+    // none cast where none is given one
+    expect(sceneFit(FRAMING.camera, sceneOf(figuresOf(8)), figuresOf(8)).cost.casts).toBe(0);
+  });
+
+  it('a render counts them', () => {
+    const figures = castingOn(WALL, figuresOf(8));
+    const scene = sceneOf(figures);
+    const { vp, cost: c } = sceneFit(turned(20), scene, figures);
+    expect(c.casts).toBeGreaterThan(0);
+    const px = c.figures + c.shadows + c.mesh + c.room + c.faces + c.casts;
+    expect(vp).toBeCloseTo(px / scene.viewportPx + CONTROLS_VIEWPORTS, 12);
   });
 });
 

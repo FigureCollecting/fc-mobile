@@ -7,6 +7,7 @@ import { wallLayout } from '../src/components/display/packCabinets';
 import { cabinetBox, type Box } from '../src/components/display/caseFraming';
 import { wallPatternProfiles } from '../src/components/display/casePrefs';
 import { DRAG_WALK_GAIN_X } from '../src/components/display/casePose';
+import { CAST_BUDGET_VIEWPORTS } from '../src/components/display/caseBudget';
 import * as caseCull from '../src/components/display/caseCull';
 import { DRAWN_CABINETS_LIMIT, FLAT_GRID, GRADIENT_GRID, MAX_DRAWN_CABINETS, nearestCabinets, trimFace } from '../src/components/display/caseCull';
 
@@ -203,7 +204,9 @@ async function drawn(page: Page) {
       if (r.right < f.left - mx || r.left > f.right + mx || r.bottom < f.top - my || r.top > f.bottom + my) outside.push(at(el, r));
       // a face on a texel grid (a flat colour or a gradient) costs its grid wherever its cut reaches
       const gridded = el.offsetWidth * el.offsetHeight <= grid;
-      const face = !gridded && !el.matches('.cab-figure, .cab-shadow, .cab-plate, .room-wall, .room-floor, .room-ceiling');
+      // NAV-SHADE cast: a shadow on a shelf is a level face seen from above, cut to a rectangle on it: its near corners reach
+      // past the margin as the mesh shelf's do (CULL-LEAK-1). Its px are held to the shadows' own budget, whole (measured)
+      const face = !gridded && !el.matches('.cab-figure, .cab-shadow, .cab-cast--floor, .cab-plate, .room-wall, .room-floor, .room-ceiling');
       // 2 px for the rounding of a face cut at the margin
       if (face && (r.left < f.left - mx - 2 || r.right > f.right + mx + 2 || r.top < f.top - my - 2 || r.bottom > f.bottom + my + 2)) spill.push(at(el, r));
     }
@@ -247,6 +250,7 @@ async function drawn(page: Page) {
       figures: host.querySelectorAll('button.cab-figure').length,
       plates: host.querySelectorAll('.cab-plate').length,
       quads: host.querySelectorAll('.cabinet-scene__root .q').length,
+      castPx: Array.from(host.querySelectorAll<HTMLElement>('.cab-cast')).reduce((n, e) => n + e.offsetWidth * e.offsetHeight, 0),
       outside,
       spill,
       cameraX: Number(host.dataset.cameraX),
@@ -432,7 +436,9 @@ async function measured(page: Page, size: (typeof CASE_VIEWPORTS)[number], state
   const { scene, frame, drawnSet, loadMs } = await settled(page, size, state, wall);
   const layers = await compositedLayers(page);
   const viewport = size.width * size.height;
+  expect.soft(scene.castPx / viewport, 'the cast shadows, in viewports of pixels: their own budget').toBeLessThanOrEqual(CAST_BUDGET_VIEWPORTS);
   const report = {
+    castViewports: Number((scene.castPx / viewport).toFixed(3)),
     wall: wall.name,
     state: state.name,
     viewport: size.name,

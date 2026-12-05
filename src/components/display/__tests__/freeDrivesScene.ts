@@ -9,7 +9,8 @@ import { boxCorners, type Frame, type Vec3 } from '../caseCamera';
 import { cabinetBox, frameCase, frontsOf, roomBox } from '../caseFraming';
 import { opaqueBoards, texelScale } from '../caseCull';
 import { eyeSpace } from '../casePose';
-import { wallLayout, type WallLayout } from '../packCabinets';
+import { surfaceSlots, wallLayout, type WallLayout } from '../packCabinets';
+import { castPlaneOf, type CastFigure } from '../castShadow';
 import type { BudgetFigure, BudgetScene } from '../caseBudget';
 import type { FreeDom, FreeScene } from '../useFreeCamera';
 
@@ -65,7 +66,37 @@ export function realFiguresOn(wall: WallLayout, count: number): BudgetFigure[] {
   return figures;
 }
 
+/** NAV-SHADE cast: `figures` each drawn as its own shape, casting on its own surface and the plane behind it, as CabinetScene's castOf says. */
+export function castingOn(wall: WallLayout, figures: readonly BudgetFigure[]): BudgetFigure[] {
+  const wallZ = roomBox(wall, CEILING_MM).zBack;
+  const slots = wall.cabinets.map((c) => surfaceSlots(c.profile, CEILING_MM, true));
+  return figures.map((f) => {
+    const ws = wall.cabinets[f.cab];
+    const slot = slots[f.cab].find((s) => s.topMm === f.y0);
+    if (!slot) return f;
+    const left = ws.centerMm - slot.widthMm / 2;
+    const cast: CastFigure = {
+      key: `${f.cab}:${slot.surfaceIndex}`,
+      x0: f.x0,
+      x1: f.x1,
+      yBottom: f.y0,
+      yTop: f.y1,
+      z: f.z,
+      floorY: slot.topMm,
+      floorX0: left,
+      floorX1: left + slot.widthMm,
+      floorBackZ: slot.frontZMm - slot.depthMm,
+      floorFrontZ: slot.lipZMm,
+      ...castPlaneOf(ws, slot, wallZ),
+      bitmap: { back: 'B', floor: 'F', widen: 1.7 },
+    };
+    return { ...f, cast };
+  });
+}
+
 export interface SceneOpts {
+  /** NAV-SHADE cast: the figures cast (castingOn). */
+  readonly cast?: boolean;
   readonly wall?: WallLayout;
   readonly frame?: Frame;
   readonly focus?: number;
@@ -90,7 +121,8 @@ export function freeSceneOf(opts: SceneOpts = {}): FreeScene {
     z0: -Math.max(...wall.cabinets.map((c) => c.profile.outer.depthMm)),
     z1: Math.max(...wall.cabinets.map((c) => c.profile.footprint?.frontOverhangMm ?? 0)),
   };
-  const figures = (opts.real ? realFiguresOn : figuresOn)(wall, opts.figures ?? 0);
+  const bare = (opts.real ? realFiguresOn : figuresOn)(wall, opts.figures ?? 0);
+  const figures = opts.cast ? castingOn(wall, bare) : bare;
   const roomW = room.x1 - room.x0;
   const roomD = room.zFront - room.zBack;
   const budget: BudgetScene = {

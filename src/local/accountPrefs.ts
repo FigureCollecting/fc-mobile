@@ -43,6 +43,11 @@ export interface AccountPrefs {
   theme: Theme | undefined;
   look: AccountLook | undefined;
   recents: string[] | undefined;
+  /**
+   * B2: the account's list was erased here at a sign-out and its replay is still owed: the list is unknown. Nothing
+   * shows, and a search waits (waitingSearches) so it is never written over nothing.
+   */
+  recentsUnknown: boolean;
 }
 
 /** undefined: nobody signed in on this page, or the account's values are not read yet. */
@@ -58,25 +63,46 @@ function lookOf(rec: FacetRecord | undefined): AccountLook | undefined {
   return { raw, value: lookFromPayload(raw) };
 }
 
+// Searches made while the list was unknown (B2), for the session they were made in; written once the list is known.
+let waitingSearches: { session: LocalSession; terms: string[] } | undefined;
+
 async function load(session: LocalSession, mine: number): Promise<void> {
   const sub = session.sub();
-  let recs: (FacetRecord | undefined)[] | undefined;
+  let read: { recs: (FacetRecord | undefined)[]; unknown: boolean } | undefined;
   try {
     // The owner check: only the store of the account this session is signed in as.
-    recs = await session.engine.read(async (store) => (store.sub === sub ? Promise.all([THEME_KEY, CASE_KEY, RECENTS_KEY].map((k) => store.getFacet(k))) : undefined));
+    read = await session.engine.read(async (store) =>
+      store.sub === sub
+        ? { recs: await Promise.all([THEME_KEY, CASE_KEY, RECENTS_KEY].map((k) => store.getFacet(k))), unknown: (await store.getMeta()).replay_owed === true }
+        : undefined,
+    );
   } catch {
     return; // no store now (closed, not enrolled): the values stay as they were
   }
-  if (recs === undefined || mine !== generation || localSession.peek() !== session || session.sub() !== sub) return;
-  const [t, c, r] = recs;
+  if (read === undefined || mine !== generation || localSession.peek() !== session || session.sub() !== sub) return;
+  const [t, c, r] = read.recs;
   const look = lookOf(c);
   accountPrefs.value = {
     theme: t?.value == null ? undefined : themeOf(t.value),
     look,
     recents: r?.value == null ? undefined : recentsFromPayload(r.value),
+    recentsUnknown: read.unknown,
   };
   // The device cache follows the account, in its own format: pre-paint, older tabs and a signed-out page read it.
   if (look !== undefined) writeCasePrefs(look.value);
+  if (!read.unknown) writeWaiting(session);
+}
+
+/** The searches that waited for the account's list, on top of it, in one write. */
+function writeWaiting(session: LocalSession): void {
+  const waiting = waitingSearches;
+  waitingSearches = undefined;
+  if (waiting === undefined || waiting.session !== session) return;
+  const prefs = accountPrefs.peek()!;
+  let list = prefs.recents ?? legacyRecents();
+  for (const term of waiting.terms) list = addRecent(list, term) ?? list;
+  if (list === (prefs.recents ?? legacyRecents())) return;
+  writeThrough(session, { ...prefs, recents: list }, RECENTS_KEY, { searches: list });
 }
 
 /** Follow the signed-in account's values on every engine change; apply the account's theme. Returns a stop. */
@@ -89,11 +115,15 @@ export function startAccountPrefs(): () => void {
     const mine = ++generation;
     if (session === undefined || phase !== 'signed-in') {
       shownFor = undefined;
+      waitingSearches = undefined;
       accountPrefs.value = undefined;
       return;
     }
     // Another account (or page session): nothing of the last one shows while this one's values load.
-    if (shownFor !== session) accountPrefs.value = undefined;
+    if (shownFor !== session) {
+      waitingSearches = undefined;
+      accountPrefs.value = undefined;
+    }
     shownFor = session;
     void load(session, mine);
   });
@@ -169,7 +199,9 @@ function legacyRecents(): string[] {
 
 /** The searches to offer: the account's (none after a clear), else the device's legacy list. */
 export function recentSearches(): string[] {
-  return accountPrefs.value?.recents ?? legacyRecents();
+  const prefs = accountPrefs.value;
+  if (prefs?.recentsUnknown === true) return [];
+  return prefs?.recents ?? legacyRecents();
 }
 
 /** The user searched for `term`. Nothing is written when the list would not change (F8). */
@@ -187,6 +219,10 @@ export function saveRecent(term: string): void {
     return;
   }
   const prefs = accountPrefs.peek()!;
+  if (prefs.recentsUnknown) {
+    waitingSearches = { session, terms: [...(waitingSearches?.session === session ? waitingSearches.terms : []), term] };
+    return;
+  }
   const next = addRecent(prefs.recents ?? legacyRecents(), term);
   if (next === null) return;
   writeThrough(session, { ...prefs, recents: next }, RECENTS_KEY, { searches: next });
@@ -202,5 +238,6 @@ export function clearRecents(): void {
     // localStorage unavailable
   }
   if (session === undefined) return;
-  writeThrough(session, { ...accountPrefs.peek()!, recents: [] }, RECENTS_KEY, null);
+  waitingSearches = undefined;
+  writeThrough(session, { ...accountPrefs.peek()!, recents: [], recentsUnknown: false }, RECENTS_KEY, null);
 }

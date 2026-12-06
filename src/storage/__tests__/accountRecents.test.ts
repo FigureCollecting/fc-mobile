@@ -20,7 +20,7 @@ async function dumpText(db: Awaited<ReturnType<typeof freshDb>>['db'], sub: stri
 }
 
 describe('F3 forgetAccountRecents', () => {
-  it('erases the replica in place and drops the unsent edit: no search term stays, and the key still has an event', async () => {
+  it('erases the replica and drops the unsent edit: no search term stays, and a replay is owed for the account', async () => {
     const { db } = await freshDb();
     const store = await openStore(db);
     const v = token(T0 - 60_000, 0, OTHER_DEVICE);
@@ -31,9 +31,10 @@ describe('F3 forgetAccountRecents', () => {
     await forgetAccountRecents(db, 'user-a');
     const text = await dumpText(db, 'user-a');
     expect(text).not.toContain('synthetic');
-    const rec = (await store.getFacet('pref/recents'))!;
-    expect(rec).toMatchObject({ value: { version: v, op: 'delete', payload: '' }, known: { version: v, op: 'delete', payload: '' }, pending_id: null, overwritten: null, family: 'pref/recents' });
+    expect(await store.getFacet('pref/recents')).toBeUndefined();
+    expect((await store.getMeta()).replay_owed).toBe(true);
     expect(await store.listOutbox()).toEqual([]);
+    expect(v).toContain(OTHER_DEVICE);
   });
 
   it('removes a recents row the account never held (an unsent first search)', async () => {

@@ -40,10 +40,21 @@ export interface ImageDevice {
  */
 export async function applyAccountCachePolicy(prev: string | null | undefined, next: string | null, device: ImageDevice): Promise<void> {
   if (prev === next && (next !== null || !writtenByAnAccount(device))) return;
-  // F3 (D1): the last account's synced searches leave with it, first; a failure keeps `prev` recorded for the next change.
-  if (typeof prev === 'string' && device.localDb !== undefined) await forgetAccountRecents(await device.localDb(), prev);
+  // F3 (D1): the last account's synced searches leave with it. A failure there never stops the rest of the clear; it is
+  // reported after it, so `prev` stays recorded and the next change erases again.
+  let erase: unknown;
+  if (typeof prev === 'string' && device.localDb !== undefined) {
+    const localDb = device.localDb;
+    erase = await localDb()
+      .then((db) => forgetAccountRecents(db, prev))
+      .then(
+        () => undefined,
+        (err: unknown) => err ?? new Error('recents erase failed'),
+      );
+  }
   await forgetAccountImages(device);
   holdKeptImages(false);
+  if (erase !== undefined) throw erase;
 }
 
 /**

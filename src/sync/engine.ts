@@ -550,20 +550,24 @@ export class SyncEngine {
   }
 
   private async pull(store: UserStore): Promise<void> {
-    const { cursor } = await store.getMeta();
-    try {
-      await this.walk(cursor, (events, commit) => store.apply(events, { cursor: commit }).then(() => undefined));
-    } catch (err) {
-      if (!(err instanceof ConnectError) || err.code !== Code.InvalidArgument) throw err;
-      // The cursor is unreadable here (a restored server): replay the whole feed onto an empty replica.
-      const all: SyncEvent[] = [];
-      let last = '';
-      await this.walk('', async (events, commit) => {
-        all.push(...events);
-        last = commit;
-      });
-      await store.replaceReplica(all, last);
+    const { cursor, replay_owed: replayOwed } = await store.getMeta();
+    // SC-MOBILE-PREFS B2: erased recents (a sign-out) owe the account a replay: the cursor is already past its list.
+    if (replayOwed !== true) {
+      try {
+        await this.walk(cursor, (events, commit) => store.apply(events, { cursor: commit }).then(() => undefined));
+        return;
+      } catch (err) {
+        if (!(err instanceof ConnectError) || err.code !== Code.InvalidArgument) throw err;
+      }
     }
+    // The cursor is unreadable here (a restored server), or a replay is owed: replay the whole feed onto an empty replica.
+    const all: SyncEvent[] = [];
+    let last = '';
+    await this.walk('', async (events, commit) => {
+      all.push(...events);
+      last = commit;
+    });
+    await store.replaceReplica(all, last);
   }
 
   // Delta from `from` until has_more is false. Each page's complete transactions go to `take` with

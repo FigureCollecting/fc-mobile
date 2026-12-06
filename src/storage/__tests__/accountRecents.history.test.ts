@@ -124,6 +124,14 @@ describe('B2 the erase owes the account a replay, and the replay brings the list
     expect((await store.getMeta()).replay_owed).toBeUndefined();
   });
 
+  it('a recents row of an account with no sync state is erased, and no mark is made for it', async () => {
+    const { db } = await freshDb();
+    await db.put('facets', { sub: 'user-orphan', facet_key: 'pref/recents', family: 'pref/recents', value: { version: 'v', op: 'upsert', payload: '{"searches":["synthetic orphan"]}' }, known: null, pending_id: null, overwritten: null });
+    await forgetAccountRecents(db, 'user-orphan');
+    expect(await db.get('facets', ['user-orphan', 'pref/recents'])).toBeUndefined();
+    expect(await db.get('sync_meta', 'user-orphan')).toBeUndefined();
+  });
+
   it('an account this store never opened gets no mark', async () => {
     const { db } = await freshDb();
     await forgetAccountRecents(db, 'user-nobody');

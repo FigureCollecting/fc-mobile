@@ -146,6 +146,53 @@ describe('B2 (C2) sign out and in again as the same account, then one search', (
   });
 });
 
+describe('recheck F1/F2: the unknown window', () => {
+  /** A device of the account whose list was erased at a sign-out and is signed in again, its replay still owed. */
+  async function owed() {
+    const clock = new FakeClock();
+    const server = new FakeCoordinator(clock.wall);
+    const x = await device(server, clock);
+    saveRecent('synthetic one');
+    await vi.waitFor(async () => expect(await x.store.listOutbox()).toHaveLength(1));
+    clock.advance(PREF_HOLD_MS);
+    await x.engine.trigger('manual');
+    publish(x.engine, 'user-a', 'signed-out');
+    await applyAccountCachePolicy('user-a', null, { localStorage, localDb: async () => x.db });
+    publish(x.engine, 'user-a', 'signed-in');
+    await vi.waitFor(() => expect(accountPrefs.value?.recentsUnknown).toBe(true));
+    return { x };
+  }
+
+  it('F1 (R3): a search that waited is not written once the tab went stale before the replay landed', async () => {
+    const { x } = await owed();
+    saveRecent('synthetic typed before the tab went stale');
+    current = false;
+    await x.engine.trigger('manual');
+    expect((await x.store.getMeta()).replay_owed).toBeUndefined();
+    await vi.waitFor(() => expect(accountPrefs.value?.recentsUnknown).toBe(false));
+    await new Promise((res) => setTimeout(res, 30));
+    expect(JSON.stringify([await x.store.listOutbox(), await x.store.getFacet('pref/recents')])).not.toContain('synthetic typed before the tab went stale');
+    x.engine.stop();
+  });
+
+  it('F2 (Y6): while the list is unknown a non-empty device list is not shown either', async () => {
+    const { x } = await owed();
+    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(['synthetic legacy in the window']));
+    expect(recentSearches()).toEqual([]);
+    x.engine.stop();
+  });
+
+  it('searches that waited and would change nothing write nothing', async () => {
+    const { x } = await owed();
+    saveRecent('synthetic one');
+    await x.engine.trigger('manual');
+    await vi.waitFor(() => expect(recentSearches()).toEqual(['synthetic one']));
+    await new Promise((res) => setTimeout(res, 30));
+    expect((await x.store.listOutbox()).filter((e) => e.state === 'PENDING')).toEqual([]);
+    x.engine.stop();
+  });
+});
+
 describe('S1 (C5) a recents erase that fails still clears the rest', () => {
   it('the legacy list goes and the epoch moves, then the failure is reported so the account stays recorded', async () => {
     localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(['synthetic of a']));

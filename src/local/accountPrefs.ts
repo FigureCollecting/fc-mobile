@@ -98,6 +98,8 @@ function writeWaiting(session: LocalSession): void {
   const waiting = waitingSearches;
   waitingSearches = undefined;
   if (waiting === undefined || waiting.session !== session) return;
+  // SHOWC-U6a F1: a tab that went stale while the searches waited writes none of them.
+  if (!beforeAccountWrite()) return;
   const prefs = accountPrefs.peek()!;
   let list = prefs.recents ?? legacyRecents();
   for (const term of waiting.terms) list = addRecent(list, term) ?? list;

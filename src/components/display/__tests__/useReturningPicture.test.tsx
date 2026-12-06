@@ -132,6 +132,37 @@ describe('useReturningPicture', () => {
     expect(clock.waiting.size, 'no frame asked for any more').toBe(0);
   });
 
+  // CASE-PLATE-FLAKE: the race between the wait and a picture that comes back slowly (a storage stall in the service worker),
+  // the load landing just inside or just past the wait. Inside: never a plate, not for one render. Past: the plate, then in.
+  // the measured wait as numbers, not the constants: a change to either is seen here (#167 measured them)
+  it.each([
+    ['9 frames in 153 ms: the frames not yet passed', 9, 17, false],
+    ['10 frames in 149 ms: the time not yet passed', 10, 14.9, false],
+    ['10 frames in 150 ms: both passed, the load a frame later', 10, 15, true],
+  ])('a picture that lands after %s', (_, n, ms, plated) => {
+    const { result, renders } = waits(MASKED);
+    frames(n, ms);
+    expect(result.current).toBe(plated ? 'plate' : 'asked');
+    if (plated) frames(1, 17);
+    told(() => images.asked.forEach((i) => i.land()));
+    expect(result.current).toBe('in');
+    expect(renders.includes('plate')).toBe(plated);
+    frames(2, 17);
+    expect(clock.waiting.size, 'no frame asked for any more').toBe(0);
+    expect(result.current).toBe('in');
+  });
+
+  it('a plate clears in the same turn its picture loads, no frame asked for while it stands', () => {
+    const { result } = waits(MASKED);
+    pastTheWait();
+    expect(result.current).toBe('plate');
+    expect(clock.waiting.size, 'the plate waits on the load, not on a frame').toBe(0);
+    told(() => images.asked.forEach((i) => i.land()));
+    expect(result.current).toBe('in');
+    frames(2, 17);
+    expect(clock.waiting.size).toBe(0);
+  });
+
   it('a picture that has arrived as the wait ends, its load not told yet, shows no plate', () => {
     const { result, renders } = waits(MASKED);
     images.asked.forEach((i) => i.arrive());

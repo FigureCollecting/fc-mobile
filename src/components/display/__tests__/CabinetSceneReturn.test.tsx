@@ -50,8 +50,12 @@ describe.each([
     const { figure, art, plate } = open();
     const drawn = art();
     expect(plate(), 'no plate before the wait').toBeNull();
+    // CASE-PLATE-FLAKE: the figure says where its returning picture stands, so a plate for a late picture is told from one
+    // for an alpha not read; a cut-out draws its own image, so it is never 'asked'
+    expect(figure.dataset.picture).toBe(imageFor ? 'asked' : 'in');
     expect(drawnByCss(drawn)).toEqual([]);
     await waitFor(() => expect(plate()?.textContent).toBe(FIGURE.name));
+    expect(figure.dataset.picture).toBe('plate');
     expect(figure.dataset.grounded).toBe('0');
     expect(drawn.style.visibility).toBe('hidden');
     held = true;
@@ -60,6 +64,7 @@ describe.each([
     });
     vi.unstubAllGlobals();
     expect(plate()).toBeNull();
+    expect(figure.dataset.picture).toBe('in');
     expect(figure.dataset.grounded).toBe('1');
     expect(art()).toBe(drawn);
     expect(drawn.style.visibility).toBe('');
@@ -69,6 +74,7 @@ describe.each([
   it('is drawn at once where the browser still has the picture', () => {
     const { figure, art, plate } = open();
     expect(plate()).toBeNull();
+    expect(figure.dataset.picture).toBe('in');
     expect(figure.dataset.grounded).toBe('1');
     expect(drawnByCss(art())).toHaveLength(imageFor ? 2 : 0);
   });

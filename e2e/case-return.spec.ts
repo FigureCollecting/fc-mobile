@@ -160,3 +160,111 @@ for (const [art, branch] of [
     expect(both.filter((id) => !(after.get(id)! > DRAWN_SHARE)), 'figures not drawn once their pictures are in').toEqual([]);
   });
 }
+
+/**
+ * CASE-PLATE-FLAKE: the race between the wait and a picture that comes back late, by the page's clock (its frames,
+ * performance and timers held still, moved on only by the test), so the browser's frames cannot land either side of the
+ * wait by chance. The wall is walked out and back with every picture in, then away; each picture asked for on the way back
+ * is held until the test lets it go. Returns the masked figures that came back first, and lets go of what is held.
+ */
+async function returnOnTheClock(page: Page) {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    localStorage.setItem('onboarding_complete', '1');
+    localStorage.setItem('fc-fixture-mode', 'on');
+  });
+  await page.setViewportSize({ width: PANEL.width, height: PANEL.height });
+  await page.goto('/?layout=case&fx=40&fxuniq=1&fxbranch=masked');
+  await page.waitForSelector('button.cab-figure');
+  await expect(page.locator('#pre-splash')).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('button.cab-figure:not([data-grounded="1"])')).toHaveCount(0, { timeout: 30_000 });
+  await page.waitForLoadState('networkidle');
+  await jogToEnd(page, 1);
+  await jogToEnd(page, -1);
+  await page.waitForLoadState('networkidle');
+  await jogToEnd(page, 1);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('HeapProfiler.collectGarbage');
+  const held: Route[] = [];
+  let holding = true;
+  await page.route(/\.(png|jpe?g|webp)(\?|$)/, (route) => (holding ? void held.push(route) : route.fallback()));
+  // the clock still from here; every frame the plates drawn, of any figure
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500);
+  await page.evaluate(() => {
+    const probe = { frames: 0, plateFrames: 0 };
+    (window as unknown as { __probe: typeof probe }).__probe = probe;
+    const onFrame = () => {
+      probe.frames++;
+      probe.plateFrames += document.querySelectorAll('.cabinet-scene .cab-figure__plate').length;
+      requestAnimationFrame(onFrame);
+    };
+    requestAnimationFrame(onFrame);
+  });
+  const b = (await hat(page).boundingBox())!;
+  const thumb = await touchDown(page, b.x + b.width / 2, b.y + b.height / 2);
+  await thumb.to(b.x + b.width / 2 - JOG_FULL_PX, b.y + b.height / 2, 6, 0);
+  let back: string[] = [];
+  for (let i = 0; i < 600 && back.length === 0; i++) {
+    await page.clock.runFor(FRAME_MS);
+    back = await page.locator('button.cab-figure[data-picture="asked"]').evaluateAll((bs) => bs.map((b) => (b as HTMLElement).dataset.figureId!));
+  }
+  await thumb.end();
+  expect(back.length, 'masked figures coming back, their pictures asked for').toBeGreaterThan(0);
+  expect(held.length, 'their pictures held').toBeGreaterThan(0);
+  console.log(`CASE-RETURN clock: ${back.length} masked figures back first, requests held ${held.length}`);
+  const release = async () => {
+    holding = false;
+    await Promise.all(held.map((route) => route.fallback()));
+  };
+  const figure = (id: string) => page.locator(`button.cab-figure[data-figure-id="${id}"]`);
+  const probe = () => page.evaluate(() => (window as unknown as { __probe: { frames: number; plateFrames: number } }).__probe);
+  return { back, release, figure, probe };
+}
+
+/** One frame of the page's clock at 60 a second; a figure seen first may have been made up to one frame before. */
+const FRAME_MS = 17;
+/** The wait as measured (useReturningPicture's PLATE_AFTER_MS and _FRAMES, as numbers: a change to either is seen here). */
+const WAIT_MS = 150;
+const WAIT_FRAMES = 10;
+
+test('a masked figure coming back stands as its plate only once the wait is over, and only until its picture is in', async ({ page }) => {
+  test.setTimeout(180_000);
+  const { back, release, figure } = await returnOnTheClock(page);
+  // within the wait, a frame's margin short of it: asked for, drawn as nothing yet, no plate
+  await page.clock.runFor(WAIT_MS - FRAME_MS - 13);
+  for (const id of back) {
+    await expect(figure(id)).toHaveAttribute('data-picture', 'asked');
+    await expect(figure(id).locator('.cab-figure__plate')).toHaveCount(0);
+  }
+  // past it: its name plate
+  await page.clock.runFor(200);
+  for (const id of back) {
+    await expect(figure(id)).toHaveAttribute('data-picture', 'plate');
+    await expect(figure(id).locator('.cab-figure__plate')).toHaveText((await figure(id).getAttribute('aria-label'))!);
+  }
+  // the pictures in (by the network, the clock still): the plate gone, the picture drawn by its photo and its mask
+  await release();
+  for (const id of back) await expect(figure(id)).toHaveAttribute('data-picture', 'in', { timeout: 15_000 });
+  await page.clock.runFor(50);
+  for (const id of back) {
+    await expect(figure(id).locator('.cab-figure__plate')).toHaveCount(0);
+    const css = await figure(id)
+      .locator('.cab-figure__art--masked')
+      .evaluate((e) => [(e as HTMLElement).style.backgroundImage, (e as HTMLElement).style.maskImage]);
+    expect(css, 'its photo and its mask drawn by CSS').toEqual([expect.stringContaining('url('), expect.stringContaining('url(')]);
+  }
+});
+
+test('a masked figure whose picture comes back within the wait never shows its plate, not for a frame', async ({ page }) => {
+  test.setTimeout(180_000);
+  const { back, release, figure, probe } = await returnOnTheClock(page);
+  await page.clock.runFor(100 - FRAME_MS);
+  await release();
+  for (const id of back) await expect(figure(id)).toHaveAttribute('data-picture', 'in', { timeout: 15_000 });
+  // every figure that came back since is in too, before a frame more: what came in later was never held
+  await expect(page.locator('.cabinet-scene button.cab-figure[data-picture="asked"]')).toHaveCount(0, { timeout: 15_000 });
+  await page.clock.runFor(2 * WAIT_MS + 100);
+  const seen = await probe();
+  expect(seen.frames, 'frames watched past the wait').toBeGreaterThan(2 * WAIT_FRAMES);
+  expect(seen.plateFrames, 'figure-frames drawn as a plate').toBe(0);
+});

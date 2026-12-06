@@ -19,6 +19,27 @@ const OidcSession = lazy(() => import('./components/auth/OidcSession'));
 
 const ONBOARDING_KEY = 'onboarding_complete';
 
+// localStorage throws in some private modes and when the browser blocks storage (F9). A failed read shows the
+// onboarding, once this session: its completion is held here when storage cannot keep it.
+let onboardedThisSession = false;
+
+function onboardingDone(): boolean {
+  if (onboardedThisSession) return true;
+  try {
+    return Boolean(localStorage.getItem(ONBOARDING_KEY));
+  } catch {
+    return false;
+  }
+}
+
+function markOnboardingDone(): void {
+  try {
+    localStorage.setItem(ONBOARDING_KEY, '1');
+  } catch {
+    onboardedThisSession = true; // storage cannot keep it: this session remembers, and the app carries on
+  }
+}
+
 /** /privacy as it gets typed or pasted: in any letter case, with or without slashes after it. */
 function isPrivacyAddress(location: string): boolean {
   let end = location.length;
@@ -28,14 +49,14 @@ function isPrivacyAddress(location: string): boolean {
 
 function AppInner() {
   // Shown once (tracked in localStorage); fixture mode skips it so dev boots into the fixtures.
-  const [showOnboarding, setShowOnboarding] = useState(() => !isFixtureMode() && !localStorage.getItem(ONBOARDING_KEY));
+  const [showOnboarding, setShowOnboarding] = useState(() => !isFixtureMode() && !onboardingDone());
   const [location, setLocation] = useLocation();
   // Set once the app's frame has been drawn: from then a session may be syncing, and it is never taken down.
   const appUp = useRef(false);
 
   const handleOnboardingComplete = useCallback(
     (action: 'login' | 'guest') => {
-      localStorage.setItem(ONBOARDING_KEY, '1');
+      markOnboardingDone();
       setShowOnboarding(false);
       setLocation('/');
       // Authentik's own pages sign in (accounts start from an invitation link); the collection is where it lands.

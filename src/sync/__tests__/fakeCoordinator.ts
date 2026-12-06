@@ -2,6 +2,9 @@
 // contract's server model: per-facet LWW on the bytewise version order, one feed transaction per
 // Push whose last event carries commit_cursor (rule 7), receipts that answer a replayed client_id
 // with the recorded outcomes (APPLIED as DUPLICATE), basis required, version_future past now + 5 min.
+// 0.10.0 (SC-MOBILE-PREFS): at most 200 events a Push (INVALID_ARGUMENT, as service.ts MAX_BATCH); the
+// account preferences and the photo pick checked against their shipped schemas (payload_invalid); and
+// RETENTION: a replaced pref/theme, pref/case or pref/recents value becomes an empty DELETE at its own seq.
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError, type CallOptions } from '@connectrpc/connect';
 import {
@@ -27,9 +30,38 @@ import {
   type StatusResponse,
   type SyncEvent,
 } from '@figurecollecting/fc-api-contract';
+import photoPick from '@figurecollecting/fc-api-contract/schemas/photo-pick.schema.json?raw';
+import prefTheme from '@figurecollecting/fc-api-contract/schemas/pref-theme.schema.json?raw';
+import prefCase from '@figurecollecting/fc-api-contract/schemas/pref-case.schema.json?raw';
+import prefRecents from '@figurecollecting/fc-api-contract/schemas/pref-recents.schema.json?raw';
+import { parseUserFacetKey } from '@figurecollecting/fc-api-contract';
 import { kActionTrace } from '../../auth/trace';
 import type { CatalogCalls, SyncCalls } from '../engine';
+import { compileSchema, type Check } from '../schemaCheck';
 import { iso } from './harness';
+
+export const MAX_PUSH_EVENTS = 200;
+const RETAINED_LATEST_ONLY = new Set(['pref/theme', 'pref/case', 'pref/recents']);
+const CHECKED = new Map<string, Check>(
+  Object.entries({ 'photo/pick': photoPick, 'pref/theme': prefTheme, 'pref/case': prefCase, 'pref/recents': prefRecents }).map(([family, text]) => [
+    family,
+    compileSchema(JSON.parse(text)),
+  ]),
+);
+
+/** payload_invalid for a preference or pick event its schema refuses (validate.ts checkPayload), else ''. */
+function payloadReason(e: Pick<SyncEvent, 'facetKey' | 'op' | 'payload'>): string {
+  const check = CHECKED.get(parseUserFacetKey(e.facetKey)?.family ?? '');
+  if (check === undefined) return '';
+  if (e.op === SyncOp.DELETE) return e.payload === '' ? '' : 'payload_invalid: a DELETE carries no payload';
+  let value: unknown;
+  try {
+    value = JSON.parse(e.payload);
+  } catch {
+    return 'payload_invalid: not JSON';
+  }
+  return check(value) === null ? '' : 'payload_invalid: the schema refuses it';
+}
 
 interface Stored {
   facetKey: string;
@@ -162,6 +194,7 @@ export class FakeCoordinator {
   }
 
   private push(req: PushRequest): PushResponse {
+    if (req.events.length > MAX_PUSH_EVENTS) throw new ConnectError(`a batch carries at most ${MAX_PUSH_EVENTS} events`, Code.InvalidArgument);
     // A batch's replay identity leaves origin_trace out, as the contract says (0.7.0) and the coordinator
     // does (C3): a resend under the same client_id that adds, changes or drops it is a replay, never
     // INVALID_ARGUMENT, so an app update or rollback cannot strand a batch sent before it.
@@ -191,7 +224,8 @@ export class FakeCoordinator {
       let reason = '';
       if (at === undefined || at.deviceId === null) reason = 'version_malformed';
       else if (Number(at.micros / 1000n) > bound) reason = 'version_future';
-      else if (e.basis === undefined) reason = 'basis_missing';
+      else reason = payloadReason(e);
+      if (reason === '' && e.basis === undefined) reason = 'basis_missing';
       let outcome: PushOutcome;
       if (reason !== '') outcome = PushOutcome.REJECTED;
       else if (this.lww(stored)) {
@@ -236,6 +270,11 @@ export class FakeCoordinator {
     const held = this.facets.get(e.facetKey);
     if (held !== undefined && compareVersion(e.version, held.version) <= 0) return false;
     this.facets.set(e.facetKey, e);
+    // RETENTION (0010): the replaced value is erased in place; its seq and commit marker stay.
+    if (held?.op === SyncOp.UPSERT && RETAINED_LATEST_ONLY.has(e.facetKey)) {
+      const row = this.feed.findLast((r) => r.facetKey === e.facetKey && r.version === held.version);
+      if (row !== undefined) Object.assign(row, { op: SyncOp.DELETE, payload: '' });
+    }
     return true;
   }
 

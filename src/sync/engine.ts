@@ -68,7 +68,8 @@ const MAX_PRODUCT_PAGES = 1_000;
 
 export type SyncCalls = Pick<Client<typeof SyncService>, 'status' | 'delta' | 'push'>;
 export type CatalogCalls = Pick<Client<typeof CatalogService>, 'getProducts'>;
-export type SyncTrigger = 'start' | 'online' | 'offline' | 'visible' | 'pageshow' | 'write' | 'retry' | 'poll' | 'auth' | 'manual';
+/** hide: the page is hiding with a held preference queued; that pass flushes it (PREF_HOLD_MS). */
+export type SyncTrigger = 'start' | 'online' | 'offline' | 'visible' | 'pageshow' | 'write' | 'retry' | 'poll' | 'auth' | 'manual' | 'hide';
 /** connecting: the first probe of a launch failed and its one short retry is pending (OFFLINE-BANNER-1); not yet unreachable. */
 export type Reachability = 'unknown' | 'connecting' | 'reachable' | 'unreachable';
 /** unreachable: retry on the backoff; paused: wait for the session (sign in, reload); error: retry on the backoff. */
@@ -225,6 +226,10 @@ export class SyncEngine {
   private coldRetryNext = false;
   private retryTimer: unknown;
   private writeTimer: unknown;
+  /** The pass due when the oldest held preference edit reaches PREF_HOLD_MS. */
+  private holdTimer: unknown;
+  /** The next pass sends held preference edits at once (a page hide). */
+  private flushNext = false;
   private started = false;
   private stopped = false;
   /** The pass's random trace id: its Status, Push, Delta and GetProducts calls share it, each on its own span. */
@@ -248,6 +253,7 @@ export class SyncEngine {
     this.deps.window?.addEventListener('online', this.onOnline);
     this.deps.window?.addEventListener('offline', this.onOffline);
     this.deps.window?.addEventListener('pageshow', this.onPageShow);
+    this.deps.window?.addEventListener('pagehide', this.onPageHide);
     this.deps.document?.addEventListener('visibilitychange', this.onVisibility);
     // An off whose clear never committed (Settings before this engine was published, the app closed mid-clear,
     // a failed write) is completed at every start, signed in or not, and before every drain (below), whatever
@@ -261,18 +267,35 @@ export class SyncEngine {
     this.deps.window?.removeEventListener('online', this.onOnline);
     this.deps.window?.removeEventListener('offline', this.onOffline);
     this.deps.window?.removeEventListener('pageshow', this.onPageShow);
+    this.deps.window?.removeEventListener('pagehide', this.onPageHide);
     this.deps.document?.removeEventListener('visibilitychange', this.onVisibility);
     this.clearRetry();
     this.timers.clearTimeout(this.writeTimer);
+    this.timers.clearTimeout(this.holdTimer);
   }
 
   private readonly onOnline = (): void => void this.trigger('online');
   private readonly onOffline = (): void => void this.trigger('offline');
   private readonly onPageShow = (): void => void this.trigger('pageshow');
+  private readonly onPageHide = (): void => void this.flushHeld();
   private readonly onVisibility = (): void => {
     if (this.visible()) void this.trigger('visible');
-    else this.clearRetry();
+    else {
+      this.clearRetry();
+      void this.flushHeld();
+    }
   };
+
+  // The page may not come back: a held preference edit goes now. Nothing held, no pass.
+  private async flushHeld(): Promise<void> {
+    try {
+      if (!(await (await this.deps.store()).holdsHeld())) return;
+    } catch {
+      return; // no store (signed out, closed): nothing of this user's to send
+    }
+    this.flushNext = true;
+    await this.trigger('hide');
+  }
 
   /** Run a pass now; one already running takes one more pass after it. Resolves when the passes end. */
   trigger(reason: SyncTrigger): Promise<void> {
@@ -406,6 +429,15 @@ export class SyncEngine {
     }, pollMs);
   }
 
+  // One pass when the oldest held preference edit is due; a later hold replaces an earlier timer.
+  private scheduleHold(until: number): void {
+    this.timers.clearTimeout(this.holdTimer);
+    this.holdTimer = this.timers.setTimeout(() => {
+      this.holdTimer = undefined;
+      void this.trigger('write');
+    }, Math.max(0, until - this.clock.wallMs()));
+  }
+
   private scheduleRetry(): void {
     // the retry after a cold launch's first failure is the short one, and does not count toward the backoff
     const cold = this.coldRetryNext;
@@ -431,12 +463,15 @@ export class SyncEngine {
     }
     let store: UserStore | undefined;
     this.passTrace = newTraceId();
+    // Taken by this pass: a pass that fails before its drain leaves the held edits to the hold timer or the next hide.
+    const flush = this.flushNext;
+    this.flushNext = false;
     try {
       store = await this.deps.store();
       // What waits is counted before the probe: a boot into a dead network shows it at once.
       await this.refresh(store);
       await this.probe(store);
-      await this.drain(store);
+      await this.drain(store, flush);
       await this.pull(store);
       await this.hydrateProducts(store);
       this.set({ lastSyncedAt: this.clock.wallMs(), lastError: null });
@@ -479,15 +514,19 @@ export class SyncEngine {
     return { signal, contextValues: createContextValues().set(kActionTrace, this.passTrace) };
   }
 
-  private async drain(store: UserStore): Promise<void> {
+  private async drain(store: UserStore, flush = false): Promise<void> {
     // While off, or while an off's clear is owed, the idempotent clear runs first. If it fails the drain goes on,
     // and no Push below carries an id: one may still be on a row from before the off.
     const cleared = originTracesMayLeave() || (await this.clearOriginTraces().then(() => true, () => false));
     const strip = () => !cleared || !originTracesMayLeave();
     let probed = false;
     for (let round = 0; round < MAX_ROUNDS; round++) {
-      const next = await store.nextBatch(PUSH_BATCH);
+      const next = await store.nextBatch(PUSH_BATCH, { flush });
       if (next.kind === 'empty') return;
+      if (next.kind === 'held') {
+        this.scheduleHold(next.until);
+        return;
+      }
       if (next.kind === 'status_required') {
         if (probed) throw new ProtocolError('the store keeps asking for a Status');
         await this.probe(store);

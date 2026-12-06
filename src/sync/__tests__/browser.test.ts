@@ -183,7 +183,7 @@ describe('startBrowserSync', () => {
     const add = vi.spyOn(window, 'addEventListener');
     const other = startBrowserSync(session(db, 'signed-out'));
     expect(other).not.toBe(sync);
-    expect(add.mock.calls.map((c) => c[0])).toEqual(['online', 'offline', 'pageshow']);
+    expect(add.mock.calls.map((c) => c[0])).toEqual(['online', 'offline', 'pageshow', 'pagehide']);
     sync.dispose();
     other.dispose();
     add.mockRestore();

@@ -98,15 +98,12 @@ async function seedV2(factory: IDBFactory): Promise<void> {
 describe('the seeded v2 store upgrades to v3', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('is version 3', () => {
-    expect(LOCAL_DB_VERSION).toBe(3);
-  });
-
   it('adds the by_occ and by_tag indexes', async () => {
     const factory = new IDBFactory();
     await seedV2(factory);
     const db = await openLocalDb({ factory });
-    expect(db.version).toBe(3);
+    // v2 goes straight to the current version (v4 adds no store or index; localDbV4.test.ts)
+    expect(db.version).toBe(LOCAL_DB_VERSION);
     const facets = db.transaction('facets').objectStore('facets');
     expect([...facets.indexNames].sort()).toEqual(['by_head', 'by_occ', 'by_tag']);
     expect(facets.index('by_occ').keyPath).toEqual(['sub', 'occ_id']);
@@ -217,7 +214,7 @@ describe('the seeded v2 store upgrades to v3', () => {
     open.onupgradeneeded = () => createV2(open.result);
     (await req(open)).close();
     const db = await openLocalDb({ factory });
-    expect(db.version).toBe(3);
+    expect(db.version).toBe(LOCAL_DB_VERSION);
     expect(await db.count('facets')).toBe(0);
     db.close();
   });
@@ -269,7 +266,7 @@ describe('a v3 store queued before origin_trace existed', () => {
     db.close();
   }
 
-  it('opens unchanged at version 3, resends the sent batch byte for byte, sends the queued edit without a trace, and traces only new edits', async () => {
+  it('opens with its rows unchanged (the v4 reindex keeps indexed rows as they are), resends the sent batch byte for byte, sends the queued edit without a trace, and traces only new edits', async () => {
     const factory = new IDBFactory();
     await seedV3(factory);
     const server = new FakeCoordinator(T0 + 10_000);
@@ -277,7 +274,7 @@ describe('a v3 store queued before origin_trace existed', () => {
     expect((await server.sync.push(fromBinary(PushRequestSchema, prePush()))).results.map((r) => r.outcome)).toEqual([PushOutcome.APPLIED]);
 
     const db = await openLocalDb({ factory });
-    expect(db.version).toBe(3);
+    expect(db.version).toBe(LOCAL_DB_VERSION);
     expect([...db.objectStoreNames].sort()).toEqual(['auth', 'device_key', 'facets', 'legacy_pending', 'outbox', 'products', 'sync_meta']);
     expect([...db.transaction('facets').objectStore('facets').indexNames].sort()).toEqual(['by_head', 'by_occ', 'by_tag']);
     let batches = 0;

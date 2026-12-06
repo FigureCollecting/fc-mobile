@@ -26,6 +26,7 @@ import {
   type PushResponse,
   type PushResult,
   type StatusResponse,
+  type UserFacetFamily,
 } from '@figurecollecting/fc-api-contract';
 import type { LocalDb } from './localDb';
 import { CARD_SCHEMA_VERSION, type FacetRecord, type FacetValue, type OutboxEntry, type OutboxState, type ProductRecord, type SyncMeta } from './records';
@@ -91,7 +92,20 @@ export interface Batch {
   retry: boolean;
 }
 
-export type NextBatch = { kind: 'send'; batch: Batch } | { kind: 'empty' } | { kind: 'status_required' };
+/** held: every queued edit is a held preference younger than PREF_HOLD_MS; ask again at `until` (wall-clock ms). */
+export type NextBatch = { kind: 'send'; batch: Batch } | { kind: 'empty' } | { kind: 'status_required' } | { kind: 'held'; until: number };
+
+/**
+ * How long a pref/recents or pref/case edit waits before it is pushed (SC-MOBILE-PREFS D4): a run of searches or a
+ * colour drag is one event. It goes sooner at page hide (nextBatch's flush) or with a batch that goes anyway.
+ */
+export const PREF_HOLD_MS = 30_000;
+const HELD_KEYS = new Set(['pref/recents', 'pref/case']);
+// Each write to one of these keys replaces the key's queued edit in place: only the latest value is worth sending.
+const COALESCED: ReadonlySet<string> = new Set<UserFacetFamily>(['pref/theme', 'pref/case', 'pref/recents', 'photo/pick']);
+
+// A held edit stamped in the future (the wall clock went back) is due: a wrong clock never strands it.
+const isHeld = (e: OutboxEntry, now: number): boolean => HELD_KEYS.has(e.facet_key) && e.created_at <= now && now - e.created_at < PREF_HOLD_MS;
 
 export interface StatusReport {
   rebased: boolean;
@@ -431,6 +445,19 @@ export class UserStore {
         const base = floorOf(rec);
         // The facet floor: the edit lands above every version this device holds for it.
         const version = this.hlc.tick(base);
+        const queued = writes.length === 1 && COALESCED.has(parsed.family) ? await this.coalescable(tx, rec) : undefined;
+        if (queued !== undefined) {
+          // Replaced in place: same id, group and created_at (the hold runs from the first unsent write). The
+          // replaced edit never left the device, so its base_version (local only, never sent) stands; basis is
+          // this new mint's cursor. A frozen batch is never touched (coalescable).
+          const { origin_trace: _old, ...kept } = queued;
+          await tx.objectStore('outbox').put({ ...kept, op, payload, edit_version: version, basis: meta.cursor, ...(trace !== undefined && { origin_trace: trace }) });
+          rec.value = { version, op, payload };
+          rec.overwritten = null;
+          await tx.objectStore('facets').put(indexFacet(rec));
+          out.push({ facet_key: key, version, outbox_id: queued.id! });
+          continue;
+        }
         const entry: OutboxEntry = {
           sub: this.sub,
           facet_key: key,
@@ -544,7 +571,10 @@ export class UserStore {
   // owed after a REJECTED. While the Diagnostic ids switch is off, no batch, new or
   // retried, carries an id, though no clear ran (it failed, or the app closed first):
   // the rows lose theirs for good. A retry without them is still the same batch (C3).
-  async nextBatch(max = 100): Promise<NextBatch> {
+  // A held preference (PREF_HOLD_MS) waits unless `flush` (page hide) or another queued edit is due: then the
+  // batch carries it too. A frozen batch goes whatever the hold.
+  async nextBatch(max = 100, opts: { flush?: boolean } = {}): Promise<NextBatch> {
+    const now = this.clock.wallMs();
     return runTx(this.db, ['outbox', 'sync_meta'], async (tx) => {
       const outbox = tx.objectStore('outbox');
       const flying = await outbox.index('by_sub_state').get(this.stateRange('IN_FLIGHT'));
@@ -560,6 +590,9 @@ export class UserStore {
       }
       const queued = await outbox.index('by_sub_state').getAll(this.stateRange('PENDING'));
       if (queued.length === 0) return { kind: 'empty' };
+      if (opts.flush !== true && queued.every((e) => isHeld(e, now))) {
+        return { kind: 'held', until: Math.min(...queued.map((e) => e.created_at + PREF_HOLD_MS)) };
+      }
       const meta = (await tx.objectStore('sync_meta').get(this.sub))!;
       if (!this.statusSeen || meta.rejected_past !== null) return { kind: 'status_required' };
       const pending = queued.slice(0, batchEnd(queued, max));
@@ -642,6 +675,12 @@ export class UserStore {
   /** The derived view (occurrences, collections, tags, library) over what the UI shows. */
   async getView(): Promise<LocalView> {
     return buildView(await this.listFacets());
+  }
+
+  /** Whether a held preference edit (pref/recents, pref/case) is queued, whatever its age: a page hide flushes it. */
+  async holdsHeld(): Promise<boolean> {
+    const queued = await readTx(this.db, ['outbox'], (tx) => tx.objectStore('outbox').index('by_sub_state').getAll(this.stateRange('PENDING')));
+    return queued.some((e) => HELD_KEYS.has(e.facet_key));
   }
 
   listOutbox(): Promise<OutboxEntry[]> {
@@ -741,6 +780,19 @@ export class UserStore {
     meta.hlc = exact ? now : maxHlc(meta.hlc, now);
     meta.offset_ms = this.hlc.offsetMs;
     await tx.objectStore('sync_meta').put(meta);
+  }
+
+  /**
+   * The facet's unanswered edit when a new write may replace it in place: still PENDING (never IN_FLIGHT: a frozen
+   * batch replays byte for byte) and alone in its group (one intent's writes travel together).
+   */
+  private async coalescable(tx: Stores, rec: FacetRecord): Promise<OutboxEntry | undefined> {
+    if (rec.pending_id === null) return undefined;
+    const outbox = tx.objectStore('outbox');
+    const row = await outbox.get(rec.pending_id);
+    if (row?.sub !== this.sub || row.state !== 'PENDING' || row.facet_key !== rec.facet_key || (row.group ?? row.id) !== row.id) return undefined;
+    const pending = await outbox.index('by_sub_state').getAll(this.stateRange('PENDING'));
+    return pending.some((e) => e.group === row.id && e.id !== row.id) ? undefined : row;
   }
 
   private async facet(tx: Stores, facetKey: string): Promise<FacetRecord> {

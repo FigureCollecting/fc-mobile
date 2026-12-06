@@ -16,6 +16,10 @@ import collName from '@figurecollecting/fc-api-contract/schemas/coll-name.schema
 import tagName from '@figurecollecting/fc-api-contract/schemas/tag-name.schema.json?raw';
 import resAnswer from '@figurecollecting/fc-api-contract/schemas/res-answer.schema.json?raw';
 import prefImport from '@figurecollecting/fc-api-contract/schemas/pref-import.schema.json?raw';
+import photoPick from '@figurecollecting/fc-api-contract/schemas/photo-pick.schema.json?raw';
+import prefTheme from '@figurecollecting/fc-api-contract/schemas/pref-theme.schema.json?raw';
+import prefCase from '@figurecollecting/fc-api-contract/schemas/pref-case.schema.json?raw';
+import prefRecents from '@figurecollecting/fc-api-contract/schemas/pref-recents.schema.json?raw';
 import { compileSchema } from '../schemaCheck';
 import { PayloadInvalidError, buildPayload, deviceTimeZone, formatEditedAt, readPayload } from '../payload';
 
@@ -37,6 +41,10 @@ const SHIPPED: Record<UserFacetFamily, string> = {
   'tag/name': tagName,
   'res/answer': resAnswer,
   'pref/import': prefImport,
+  'photo/pick': photoPick,
+  'pref/theme': prefTheme,
+  'pref/case': prefCase,
+  'pref/recents': prefRecents,
 };
 const EDITED_AT_PATTERN = (JSON.parse(occStatus) as { properties: { edited_at: { pattern: string } } }).properties.edited_at.pattern;
 
@@ -61,6 +69,10 @@ const SAMPLES: Record<UserFacetFamily, Record<string, unknown>> = {
   'tag/name': { name: 'red' },
   'res/answer': { item: 'figure', rev: '3:7', choice: 'per_copy', copies: [{ occ: OCC, status: 'removed' }], fields: { note: 'app' } },
   'pref/import': { import_policy: 'FAVOR_APP', disposition_list: '206369' },
+  'photo/pick': { derivative_id: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' },
+  'pref/theme': { theme: 'system' },
+  'pref/case': { pattern: 'ikea-klingsbo', ceiling_tenths_mm: 24384, clearance_tenths_mm: 254, wall: 'cream', wall_custom: '#d8d2c4', arrange: 'series-scale-name', show_estimated: false },
+  'pref/recents': { searches: ['synthetic term two', 'synthetic term one'] },
 };
 
 describe('payload schema parity', () => {

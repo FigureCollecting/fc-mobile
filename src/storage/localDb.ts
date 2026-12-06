@@ -4,7 +4,7 @@ import type { FacetRecord, OutboxEntry, ProductRecord, SyncMeta } from './record
 import { indexFacet } from '../sync/facetIndex';
 
 export const LOCAL_DB_NAME = 'fc-mobile';
-export const LOCAL_DB_VERSION = 3;
+export const LOCAL_DB_VERSION = 4;
 
 export interface LocalDbSchema extends DBSchema {
   facets: {
@@ -107,6 +107,16 @@ async function upgradeFromV2(tx: UpgradeTx): Promise<void> {
   }
 }
 
+// v4 (contract 0.10.0): pref/theme, pref/case, pref/recents and photo/{head}/pick became families. A
+// 0.7.0 build stored those rows a Delta brought as keys it did not know (no family, no head). Every
+// facet row is re-parsed (sync.proto rule 6, READERS), so the account's value is seen and never
+// taken for an empty key. The outbox is untouched: a 0.7.0 build wrote none of those keys. A failed
+// step aborts the upgrade and leaves v3 as it was.
+async function upgradeFromV3(tx: UpgradeTx): Promise<void> {
+  const facets = tx.objectStore('facets');
+  for (const rec of await facets.getAll()) await facets.put(indexFacet(rec));
+}
+
 function createV3(tx: UpgradeTx): void {
   const facets = tx.objectStore('facets');
   facets.createIndex('by_occ', ['sub', 'occ_id']);
@@ -127,7 +137,7 @@ function createV2(db: LocalDb): void {
   db.createObjectStore('legacy_pending', { autoIncrement: true });
 }
 
-/** Open 'fc-mobile' v3. Takes a factory because idb's openDB always uses the global indexedDB. */
+/** Open 'fc-mobile' v4. Takes a factory because idb's openDB always uses the global indexedDB. */
 export function openLocalDb(opts: OpenLocalDbOptions = {}): Promise<LocalDb> {
   const factory = opts.factory ?? indexedDB;
   const request = factory.open(LOCAL_DB_NAME, LOCAL_DB_VERSION);
@@ -149,6 +159,8 @@ export function openLocalDb(opts: OpenLocalDbOptions = {}): Promise<LocalDb> {
     if (event.oldVersion < 3) createV3(tx);
     if (event.oldVersion === 1) upgradeFromV1(db as unknown as IDBPDatabase<unknown>, tx).catch(abort);
     if (event.oldVersion === 2) upgradeFromV2(tx).catch(abort);
+    // upgradeFromV2 re-parses every row already; v1 and a fresh install hold none.
+    if (event.oldVersion === 3) upgradeFromV3(tx).catch(abort);
   });
   request.addEventListener('blocked', () => opts.onBlocked?.());
 

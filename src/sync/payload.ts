@@ -21,6 +21,10 @@ import collName from '@figurecollecting/fc-api-contract/schemas/coll-name.schema
 import tagName from '@figurecollecting/fc-api-contract/schemas/tag-name.schema.json?raw';
 import resAnswer from '@figurecollecting/fc-api-contract/schemas/res-answer.schema.json?raw';
 import prefImport from '@figurecollecting/fc-api-contract/schemas/pref-import.schema.json?raw';
+import photoPick from '@figurecollecting/fc-api-contract/schemas/photo-pick.schema.json?raw';
+import prefTheme from '@figurecollecting/fc-api-contract/schemas/pref-theme.schema.json?raw';
+import prefCase from '@figurecollecting/fc-api-contract/schemas/pref-case.schema.json?raw';
+import prefRecents from '@figurecollecting/fc-api-contract/schemas/pref-recents.schema.json?raw';
 import { compileSchema, type Check } from './schemaCheck';
 
 export class PayloadInvalidError extends Error {
@@ -47,6 +51,11 @@ const USER: Record<UserFacetFamily, string> = {
   'tag/name': tagName,
   'res/answer': resAnswer,
   'pref/import': prefImport,
+  // 0.10.0 (sync.proto rule 6 ACCOUNT PREFERENCES and PHOTO PICK).
+  'photo/pick': photoPick,
+  'pref/theme': prefTheme,
+  'pref/case': prefCase,
+  'pref/recents': prefRecents,
 };
 
 const compile = (text: string): Check => compileSchema(JSON.parse(text));

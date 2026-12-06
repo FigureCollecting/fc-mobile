@@ -76,9 +76,13 @@ export function mergeRemote(rec: FacetRecord, value: FacetValue, deviceId: strin
   return true;
 }
 
+// The account preferences change on every search, theme or look edit on any device: a newer one from
+// another device is the account moving on, not an edit lost, so they raise no notice (SC-MOBILE-PREFS F2).
+const NO_NOTICE = new Set(['pref/theme', 'pref/case', 'pref/recents']);
+
 /** Show `value`, recording the notice when it replaces this device's value with another device's. */
 export function show(rec: FacetRecord, value: FacetValue | null, deviceId: string): void {
-  rec.overwritten = replacedMine(rec.value, value, deviceId) ?? rec.overwritten;
+  if (!NO_NOTICE.has(rec.facet_key)) rec.overwritten = replacedMine(rec.value, value, deviceId) ?? rec.overwritten;
   rec.value = value;
   indexFacet(rec);
 }

@@ -8,11 +8,9 @@ import { jan13, type LocalFigure } from '../local/figures';
 import { useSnapshot, type Snapshot } from '../local/useLocal';
 import { LocalSearcher, browserWorker } from '../local/search/searcher';
 import type { SearchDoc } from '../local/search/ngram';
-import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
-import { beforeAccountWrite } from '../local/accountWrites';
+import { accountPrefs, clearRecents, recentSearches, saveRecent } from '../local/accountPrefs';
 
 export const SEARCH_MEASURE = 'fc-local-search';
-const MAX_RECENT = 10;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 /** Two characters make a query; one CJK character is a word on its own. */
@@ -89,34 +87,13 @@ export function useSearch() {
   );
   const results = useMemo(() => figures.map(toResult), [figures]);
 
-  const saveRecentSearch = useCallback((term: string) => {
-    const trimmed = term.trim();
-    if (!trimmed) return;
-    try {
-      const recent: string[] = JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY) ?? '[]');
-      // SHOWC-U6a F1: never once another page changed the account; marked as the account's when this page is signed in
-      if (!beforeAccountWrite()) return;
-      localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify([trimmed, ...recent.filter((s) => s !== trimmed)].slice(0, MAX_RECENT)));
-    } catch {
-      // localStorage unavailable
-    }
-  }, []);
-
-  const getRecentSearches = useCallback((): string[] => {
-    try {
-      return JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY) ?? '[]');
-    } catch {
-      return [];
-    }
-  }, []);
-
-  const clearRecentSearches = useCallback(() => {
-    try {
-      localStorage.removeItem(RECENT_SEARCHES_KEY);
-    } catch {
-      // localStorage unavailable
-    }
-  }, []);
+  // SC-MOBILE-PREFS: the signed-in account's searches (pref/recents), else the device's (src/local/accountPrefs.ts).
+  // SHOWC-U6a F1 still holds there: nothing is written once another page changed the account.
+  const saveRecentSearch = useCallback((term: string) => saveRecent(term), []);
+  // a new identity whenever the account's list changes, so a screen that reads it on change reads it again
+  const account = accountPrefs.value;
+  const getRecentSearches = useCallback((): string[] => recentSearches(), [account]);
+  const clearRecentSearches = useCallback(() => clearRecents(), []);
 
   return {
     query,

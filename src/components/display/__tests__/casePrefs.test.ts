@@ -5,10 +5,10 @@ import {
   DEFAULT_CASE_PREFS,
   WALL_PATTERNS,
   readCasePrefs,
-  useCasePrefs,
   wallPatternProfiles,
   writeCasePrefs,
 } from '../casePrefs';
+import { useCasePrefs } from '../useCasePrefs';
 import { IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from '../cabinetPresets';
 
 beforeEach(() => localStorage.clear());

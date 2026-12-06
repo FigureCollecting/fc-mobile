@@ -309,7 +309,7 @@ export class AuthSession implements DpopCredentials {
   private async imagesFor(store: AuthStore, sub: string | null): Promise<void> {
     const prev = await store.getImagesOwner();
     try {
-      await applyAccountCachePolicy(prev, sub, { caches: this.deps.caches, indexedDB: this.deps.indexedDB, localStorage: this.deps.localStorage });
+      await applyAccountCachePolicy(prev, sub, { caches: this.deps.caches, indexedDB: this.deps.indexedDB, localStorage: this.deps.localStorage, localDb: this.deps.db });
     } finally {
       // this page writes for the device's account from here: its own clear moved the epoch, if any did
       this.epoch = readAccountEpoch(this.deps.localStorage);

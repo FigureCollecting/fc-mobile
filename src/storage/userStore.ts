@@ -29,6 +29,7 @@ import {
   type UserFacetFamily,
 } from '@figurecollecting/fc-api-contract';
 import type { LocalDb } from './localDb';
+import { eraseRecents } from './accountRecents';
 import { CARD_SCHEMA_VERSION, type FacetRecord, type FacetValue, type OutboxEntry, type OutboxState, type ProductRecord, type SyncMeta } from './records';
 import { readTx, runTx, type WriteTx } from './tx';
 import { buildPayload, deviceTimeZone } from '../sync/payload';
@@ -105,7 +106,7 @@ const HELD_KEYS = new Set(['pref/recents', 'pref/case']);
 const COALESCED: ReadonlySet<string> = new Set<UserFacetFamily>(['pref/theme', 'pref/case', 'pref/recents', 'photo/pick']);
 
 // A held edit stamped in the future (the wall clock went back) is due: a wrong clock never strands it.
-const isHeld = (e: OutboxEntry, now: number): boolean => HELD_KEYS.has(e.facet_key) && e.created_at <= now && now - e.created_at < PREF_HOLD_MS;
+export const isHeld = (e: OutboxEntry, now: number): boolean => HELD_KEYS.has(e.facet_key) && e.created_at <= now && now - e.created_at < PREF_HOLD_MS;
 
 export interface StatusReport {
   rebased: boolean;
@@ -741,6 +742,8 @@ export class UserStore {
   // rows and legacy_pending are not per-sub and stay; this store is spent after.
   async removeLocalData(): Promise<void> {
     await runTx(this.db, ['facets', 'outbox', 'products', 'sync_meta', 'device_key'], async (tx) => {
+      // D1: an unsent recents edit goes with the account's searches; it is no reason to refuse. A refusal aborts this too.
+      await eraseRecents(tx, this.sub);
       const outbox = tx.objectStore('outbox');
       const index = outbox.index('by_sub_state');
       const awaiting = (await index.getAll(this.stateRange('REJECTED'))).filter((e) => e.remint === 'awaiting');

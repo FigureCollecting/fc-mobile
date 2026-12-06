@@ -39,7 +39,7 @@ describe('every place the app keeps something is known to the account policy', (
       'components/display/casePrefs.ts CASE_PREFS_KEY', // the device's look
       'dev-fixtures/fixtures.ts FIXTURE_MODE_KEY', // development only
       'hooks/useFigureListParams.ts key', // the device's layout and density
-      'hooks/useSearch.ts RECENT_SEARCHES_KEY', // the account's: ACCOUNT_LOCAL_KEYS
+      'local/accountPrefs.ts RECENT_SEARCHES_KEY', // the account's: ACCOUNT_LOCAL_KEYS (a signed-out page's list)
       'local/accountWrites.ts ACCOUNT_WRITES_KEY', // the account's: ACCOUNT_LOCAL_KEYS
       'media/accountImages.ts ACCOUNT_EPOCH_KEY', // the device's: moved on by every clear, never cleared
       'media/photoChoice.ts PHOTO_CHOICES_KEY(sub)', // keyed by the account

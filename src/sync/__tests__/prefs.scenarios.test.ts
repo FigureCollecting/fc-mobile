@@ -135,6 +135,38 @@ describe('(a) coalescing: one PENDING row per preference key', () => {
     expect(JSON.parse((await db.get('outbox', other.outbox_id))!.payload).pattern).toBe('ikea-klingsbo');
   });
 
+  it('a multi-write intent never coalesces into a queued singleton: it is a new group of two, the queued row untouched', async () => {
+    const { db, store } = await stored();
+    const first = await store.writeFacet('pref/theme', { theme: 'light' });
+    const before = (await db.get('outbox', first.outbox_id))!;
+    // no intent writes two pref keys today; mutate is the path one would take
+    type Mutate = (plan: () => Array<{ key: string; fields: Record<string, unknown> | null }>) => Promise<Array<{ outbox_id: number }>>;
+    const mutate = (store as unknown as { mutate: Mutate }).mutate.bind(store);
+    const out = await mutate(() => [
+      { key: 'pref/theme', fields: { theme: 'dark' } },
+      { key: 'pref/case', fields: LOOK },
+    ]);
+    expect(out.map((o) => o.outbox_id)).not.toContain(first.outbox_id);
+    expect(await db.get('outbox', first.outbox_id)).toEqual(before);
+    expect((await store.listOutbox()).filter((e) => e.group === out[0].outbox_id)).toHaveLength(2);
+  });
+
+  it('never coalesces into another account\'s row, even when a facet names it', async () => {
+    const clock = new FakeClock();
+    const { db } = await freshDb();
+    const a = await openStore(db, { clock, sub: 'user-a' });
+    const b = await openStore(db, { clock, sub: 'user-b', deviceId: OTHER_DEVICE });
+    const ra = await a.writeFacet('pref/recents', searches('synthetic a'));
+    await b.writeFacet('pref/recents', searches('synthetic b'));
+    const rec = (await db.get('facets', ['user-b', 'pref/recents']))!;
+    await db.put('facets', { ...rec, pending_id: ra.outbox_id });
+    const rb = await b.writeFacet('pref/recents', searches('synthetic b2'));
+    expect(rb.outbox_id).not.toBe(ra.outbox_id);
+    const rowA = (await db.get('outbox', ra.outbox_id))!;
+    expect(rowA.sub).toBe('user-a');
+    expect(JSON.parse(rowA.payload).searches).toEqual(['synthetic a']);
+  });
+
   it('a stale pending id (its row already answered) gets a new row', async () => {
     const { db, store } = await stored();
     const first = await store.writeFacet('pref/theme', { theme: 'light' });
@@ -262,6 +294,17 @@ describe('(b) the push hold: recents and the case look wait 30 s', () => {
     const batch = await send(store);
     expect(batch.request.events).toHaveLength(1);
     expect(JSON.parse(batch.request.events[0].payload).wall_custom).toBe('#000027');
+  });
+
+  it('with two held rows, the older is due at its own 30 s and carries the younger with it', async () => {
+    const { store, clock } = await stored();
+    await store.writeFacet('pref/recents', searches('synthetic one'));
+    clock.advance(10_000);
+    await store.writeFacet('pref/case', LOOK);
+    await store.onStatus(status(T0), 0);
+    expect(await store.nextBatch()).toEqual({ kind: 'held', until: T0 + PREF_HOLD_MS });
+    clock.advance(PREF_HOLD_MS - 10_000);
+    expect((await send(store)).request.events.map((e) => e.facetKey)).toEqual(['pref/recents', 'pref/case']);
   });
 
   it('sends a held row at once on a flush (page hide)', async () => {

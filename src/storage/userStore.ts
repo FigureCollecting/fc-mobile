@@ -447,8 +447,9 @@ export class UserStore {
         const version = this.hlc.tick(base);
         const queued = writes.length === 1 && COALESCED.has(parsed.family) ? await this.coalescable(tx, rec) : undefined;
         if (queued !== undefined) {
-          // Replaced in place: same id, group and created_at (the hold runs from the first unsent write); the
-          // replaced edit never left the device, so its base stands. A frozen batch is never touched (coalescable).
+          // Replaced in place: same id, group and created_at (the hold runs from the first unsent write). The
+          // replaced edit never left the device, so its base_version (local only, never sent) stands; basis is
+          // this new mint's cursor. A frozen batch is never touched (coalescable).
           const { origin_trace: _old, ...kept } = queued;
           await tx.objectStore('outbox').put({ ...kept, op, payload, edit_version: version, basis: meta.cursor, ...(trace !== undefined && { origin_trace: trace }) });
           rec.value = { version, op, payload };

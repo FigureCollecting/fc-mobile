@@ -505,16 +505,16 @@ test('(9) site data cleared mid-session (the 7-day eviction): no crash, sign in 
   const forcedClose: string[] = [];
   // Left out, and counted:
   // - every reload of this build logs one rejection from the legacy v1 cache (storage/db.ts asks for
-  //   'fc-mobile' v1 after the v3 store exists): the legacy screens' code, which WK-15 removes;
+  //   'fc-mobile' v1 after the current store exists, whatever its version): the legacy screens' code, which WK-15 removes;
   // - Chrome aborting reads that were in flight on the connection it force-closed: idb's own done
   //   promise of a shortcut read nobody awaits ('AbortError'), and a transaction asked of the closing
   //   connection. The store's reads watch theirs (storage/tx.ts readTx); the session's single-row
   //   gets and the legacy cache still use idb's shortcuts. Nothing else may appear.
-  const LEGACY_V1 = 'The requested version (1) is less than the existing version (3).';
+  const LEGACY_V1 = /^The requested version \(1\) is less than the existing version \(\d+\)\.$/;
   const FORCED_CLOSE = new Set(['AbortError', 'Connection is closing because of: Force close delete origin']);
   page.on('pageerror', (e) => {
     if (FORCED_CLOSE.has(e.message)) forcedClose.push(e.message);
-    else if (e.message !== LEGACY_V1) errors.push(e.message);
+    else if (!LEGACY_V1.test(e.message)) errors.push(e.message);
   });
   await expect.poll(() => seededShown(page), { timeout: 120_000 }).toBe(SEED);
   const deviceBefore = await page.evaluate(() => window.__fcAuth!.session()).then((s) => (s.body as { deviceId: string }).deviceId);

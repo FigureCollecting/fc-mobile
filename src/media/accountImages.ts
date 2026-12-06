@@ -8,6 +8,8 @@
 import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
 import { ACCOUNT_EPOCH_KEY, ACCOUNT_WRITES_KEY, readAccountEpoch } from '../local/accountWrites';
+import { forgetAccountRecents } from '../storage/accountRecents';
+import type { LocalDb } from '../storage/localDb';
 
 /** Every cache that holds an account's images or their records; never the workbox precache. */
 export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE];
@@ -22,6 +24,8 @@ export interface ImageDevice {
   caches?: CacheStorage | undefined;
   indexedDB?: IDBFactory | undefined;
   localStorage?: Storage | undefined;
+  /** SC-MOBILE-PREFS F3: the local store, where an account's recent searches are synced (pref/recents). */
+  localDb?: (() => Promise<LocalDb>) | undefined;
 }
 
 /**
@@ -36,8 +40,21 @@ export interface ImageDevice {
  */
 export async function applyAccountCachePolicy(prev: string | null | undefined, next: string | null, device: ImageDevice): Promise<void> {
   if (prev === next && (next !== null || !writtenByAnAccount(device))) return;
+  // F3 (D1): the last account's synced searches leave with it. A failure there never stops the rest of the clear; it is
+  // reported after it, so `prev` stays recorded and the next change erases again.
+  let erase: unknown;
+  if (typeof prev === 'string' && device.localDb !== undefined) {
+    const localDb = device.localDb;
+    erase = await localDb()
+      .then((db) => forgetAccountRecents(db, prev))
+      .then(
+        () => undefined,
+        (err: unknown) => err ?? new Error('recents erase failed'),
+      );
+  }
   await forgetAccountImages(device);
   holdKeptImages(false);
+  if (erase !== undefined) throw erase;
 }
 
 /**

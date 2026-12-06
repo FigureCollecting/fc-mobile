@@ -1,6 +1,8 @@
 // CASE-FB2b on the local full stack (Ross TALL1 10-15, option 1 as the default; the size audit: 403 of his 1,146
-// copies are taller than a KLINGSBO shelf's 256 mm): user A's 1,200 owned (IMG-SHOW-1's seed: 325 at 1/4 = 400 mm and
-// 204 at 1/6 = 267 mm, too tall for a stock shelf) with their images, at the Fold8's cover and open panels:
+// copies are taller than a KLINGSBO shelf's 256 mm): user A's 1,200 owned (IMG-SHOW-1's seed: 325 at 1/4 and 204 at
+// 1/6, too tall for a stock shelf; the cards list their heights, which the case takes before any scale estimate: a 1/4
+// 360-440 mm, a 1/6 240-293 mm, and every 25th scaled head lists none and is sized by its scale, 1/4 = 400 mm, 1/6 =
+// 267 mm; e2e/stack/src/catalog.ts listedHeight) with their images, at the Fold8's cover and open panels:
 //   (a) every cabinet before the wall's last has figures on its shelves (no empty glass), by what the scene says each
 //       holds (data-held, drawn or not); the first cabinets, walked through on the wall, stand their figures
 //       too tall for a stock shelf inside, in tiers made by taking glass shelves out, which each names (data-removed);
@@ -174,7 +176,7 @@ test('(a) every cabinet before the last has figures on its shelves, the tall one
     const c = await seen(page);
     walk.push(c);
     soft(c.removed, `cabinet ${i} names the shelves the scene says it stands without`).toEqual(wall[i]![2]);
-    // (b) a cabinet with glass shelves out holding a 1/6 (267 mm) and a 1/4 (400 mm) inside
+    // (b) a cabinet with glass shelves out holding a 1/6 (under 300 mm) and a 1/4 (380 mm or more) inside
     if (!pictured && c.removed.length > 0 && c.tallInside.some((h) => h < 300) && c.tallInside.some((h) => h >= 380)) {
       pictured = true;
       testInfo.annotations.push({ type: 'shelves out', description: JSON.stringify(c) });
@@ -217,7 +219,7 @@ test('(c) the open panel walks the wall to its end a frame at a time, each frame
       }
       return { drawn: [...inside.entries()], heights: [...tall.entries()] };
     }, [TOP_MM] as const);
-    // (b) the first cabinet with one glass shelf out holding a 1/6 (267 mm) and a 1/4 (400 mm)
+    // (b) the first cabinet with one glass shelf out holding a 1/6 (under 300 mm) and a 1/4 (380 mm or more)
     const one = heights.find(([cab, hs]) => wall[cab]?.[2].length === 1 && hs.some((h) => h > 260 && h < 300) && hs.some((h) => h >= 380));
     if (!oneShot && one) {
       oneShot = true;

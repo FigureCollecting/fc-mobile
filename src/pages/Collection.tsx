@@ -12,7 +12,7 @@ import { HeaderAdd } from '../components/layout/HeaderAdd';
 import { CaseViewCard } from '../components/display/CaseViewCard';
 import { notShelvedLine, splitForShelves } from '../components/display/shelved';
 import { countEstimated } from '../components/display/sizeBasis';
-import { useCasePrefs } from '../components/display/casePrefs';
+import { useCasePrefs } from '../components/display/useCasePrefs';
 import { JustifiedRows } from '../components/display/JustifiedRows';
 import { BrandWatermark } from '../components/brand/BrandWatermark';
 import { DisplayToggle } from '../components/display/DisplayToggle';

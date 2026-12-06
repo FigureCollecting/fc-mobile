@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act, renderHook } from '@testing-library/preact';
 import type { Figure } from '@figurecollecting/fc-shared';
-import { CASE_PREFS_KEY, DEFAULT_CASE_PREFS, readCasePrefs, useCasePrefs, writeCasePrefs, type CasePrefs } from '../casePrefs';
+import { CASE_PREFS_KEY, DEFAULT_CASE_PREFS, readCasePrefs, writeCasePrefs, type CasePrefs } from '../casePrefs';
+import { useCasePrefs } from '../useCasePrefs';
 import { CaseViewCard } from '../CaseViewCard';
 import { CabinetScene } from '../CabinetScene';
 import { LOOK_HOLD_MS } from '../casePose';

@@ -16,6 +16,7 @@ import { hapticLight, hapticMedium } from '../utils/haptics';
 import { Style } from '../styles/Style';
 import { DIAG_IDS_KEY, DIAG_IDS_TEXT, diagIdsOn, diagIdsSaved, setDiagIds } from '../auth/diagIds';
 import { localSession } from '../local/session';
+import { setThemePref } from '../local/accountPrefs';
 
 /** Back arrow for header navigation */
 function BackButton({ onClick }: { onClick: () => void }) {
@@ -95,7 +96,7 @@ function ThemeSelector() {
 
   const handleSelect = (t: Theme) => {
     hapticLight();
-    theme.value = t;
+    setThemePref(t);
   };
 
   return (

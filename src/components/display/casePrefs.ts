@@ -11,7 +11,6 @@
  * cabinet, no one shelf; a stored one opens the wall).
  * NAV-FLOAT (11-18): likewise the depth rocker's shape (NAV-ROCKER's depthRocker): the floating Z is vertical only.
  */
-import { useCallback, useState } from 'preact/hooks';
 import { CEILING_DEFAULT_MM, CLEARANCE_MAX_MM, DEFAULT_CLEARANCE_MM } from './cabinetProfile';
 import type { CabinetProfile } from './cabinetProfile';
 import { CABINET_PRESETS, DEFAULT_CABINET_PROFILE, IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from './cabinetPresets';
@@ -139,16 +138,4 @@ export function writeCasePrefs(patch: Partial<CasePrefs>): CasePrefs {
     /* storage unavailable: this session only */
   }
   return next;
-}
-
-export function useCasePrefs(): [CasePrefs, (patch: Partial<CasePrefs>) => void] {
-  const [prefs, setPrefs] = useState(readCasePrefs);
-  const update = useCallback((patch: Partial<CasePrefs>) => {
-    setPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      writeCasePrefs(next);
-      return next;
-    });
-  }, []);
-  return [prefs, update];
 }

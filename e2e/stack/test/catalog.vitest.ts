@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { buildCatalog, eanCheckDigit, HOLDING_STATUSES } from '../src/catalog.js';
+import { buildCatalog, eanCheckDigit, HOLDING_STATUSES, type FixtureProduct } from '../src/catalog.js';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const KANA = /[぀-ヿ]/;
@@ -121,5 +122,64 @@ describe('catalog fixture', () => {
     const claim = catalog.heads[0]!.claims[0]!;
     expect(claim.asOf).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}\+00$/);
     expect(claim.lastSeenAt >= claim.asOf).toBe(true);
+  });
+});
+
+// The coordinator puts a listed height on the card (display.heightMm, fc-coordinator a186bc1, live since 1ecaf58) and the
+// app takes it before any scale estimate, so the fixture's heights must be plausible for each figure's scale: a 1/4 stands
+// about 400 mm, a 1/6 about 267 mm (1,600 mm figure height, within 10 %). A few scaled heads list none, so the scale
+// estimate stays covered; a non-scale head lists 120 to 349 mm.
+describe('catalog fixture heights', () => {
+  const catalog = buildCatalog();
+  const fraction = (scale: string | undefined): number | undefined => {
+    const m = /^1\/(\d+)$/.exec(scale ?? '');
+    return m === null ? undefined : 1 / Number(m[1]);
+  };
+
+  it('lists a height within 10 % of 1,600 mm times the scale for every scaled head that lists one', () => {
+    let listed = 0;
+    for (const p of catalog.heads) {
+      const f = fraction(p.display.scale);
+      if (f === undefined || p.display.heightMm === undefined) continue;
+      listed += 1;
+      const h = Number(p.display.heightMm);
+      expect(Number.isInteger(h), p.display.name).toBe(true);
+      expect(h, `${p.display.name} (${p.display.scale})`).toBeGreaterThanOrEqual(Math.floor(0.9 * 1600 * f));
+      expect(h, `${p.display.name} (${p.display.scale})`).toBeLessThanOrEqual(Math.ceil(1.1 * 1600 * f));
+    }
+    expect(listed).toBeGreaterThan(800);
+  });
+
+  it('has a 1/4 at 380 mm or more and a 1/6 under 300 mm among the listed heights', () => {
+    const listed = (s: string) => catalog.heads.filter((p) => p.display.scale === s && p.display.heightMm !== undefined).map((p) => Number(p.display.heightMm));
+    expect(listed('1/4').some((h) => h >= 380)).toBe(true);
+    expect(listed('1/6').every((h) => h < 300)).toBe(true);
+  });
+
+  it('leaves the height out for a small slice of scaled heads, so the scale estimate is used', () => {
+    const scaled = catalog.heads.filter((p) => fraction(p.display.scale) !== undefined);
+    const unlisted = scaled.filter((p) => p.display.heightMm === undefined);
+    expect(unlisted.length).toBeGreaterThan(10);
+    expect(unlisted.length).toBeLessThan(scaled.length / 10);
+  });
+
+  it('lists 120 to 349 mm for a non-scale head', () => {
+    const nonScale = catalog.heads.filter((p) => p.display.scale === 'Non-scale');
+    expect(nonScale.length).toBeGreaterThan(50);
+    for (const p of nonScale) {
+      const h = Number(p.display.heightMm);
+      expect(h).toBeGreaterThanOrEqual(120);
+      expect(h).toBeLessThanOrEqual(349);
+    }
+  });
+
+  it('draws from the seeded stream exactly as before: every other field of every record is unchanged', () => {
+    const strip = (p: FixtureProduct) => {
+      const { heightMm: _h, ...display } = p.display;
+      return { ...p, display };
+    };
+    const text = JSON.stringify({ heads: catalog.heads.map(strip), merged: catalog.merged.map(strip), holdings: catalog.holdings });
+    // sha256 of the same dump at 21c3496, before heights followed the scale
+    expect(createHash('sha256').update(text).digest('hex')).toBe('1cb24da0bae89bc449f23fcf19ebcce3e9af66d569c95ec8e0dc5fe5ae21e4c5');
   });
 });

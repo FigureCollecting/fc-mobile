@@ -37,7 +37,8 @@ import { kActionTrace, newTraceId } from '../auth/trace';
 import type { LocalDb } from '../storage/localDb';
 import { clearOriginTraces } from '../storage/originTraces';
 import { CARD_SCHEMA_VERSION } from '../storage/records';
-import type { UserStore } from '../storage/userStore';
+import type { OutboxEntry } from '../storage/records';
+import { isHeld, type UserStore } from '../storage/userStore';
 
 export const DELTA_PAGE = 500;
 export const PRODUCT_BATCH = 200;
@@ -549,20 +550,24 @@ export class SyncEngine {
   }
 
   private async pull(store: UserStore): Promise<void> {
-    const { cursor } = await store.getMeta();
-    try {
-      await this.walk(cursor, (events, commit) => store.apply(events, { cursor: commit }).then(() => undefined));
-    } catch (err) {
-      if (!(err instanceof ConnectError) || err.code !== Code.InvalidArgument) throw err;
-      // The cursor is unreadable here (a restored server): replay the whole feed onto an empty replica.
-      const all: SyncEvent[] = [];
-      let last = '';
-      await this.walk('', async (events, commit) => {
-        all.push(...events);
-        last = commit;
-      });
-      await store.replaceReplica(all, last);
+    const { cursor, replay_owed: replayOwed } = await store.getMeta();
+    // SC-MOBILE-PREFS B2: erased recents (a sign-out) owe the account a replay: the cursor is already past its list.
+    if (replayOwed !== true) {
+      try {
+        await this.walk(cursor, (events, commit) => store.apply(events, { cursor: commit }).then(() => undefined));
+        return;
+      } catch (err) {
+        if (!(err instanceof ConnectError) || err.code !== Code.InvalidArgument) throw err;
+      }
     }
+    // The cursor is unreadable here (a restored server), or a replay is owed: replay the whole feed onto an empty replica.
+    const all: SyncEvent[] = [];
+    let last = '';
+    await this.walk('', async (events, commit) => {
+      all.push(...events);
+      last = commit;
+    });
+    await store.replaceReplica(all, last);
   }
 
   // Delta from `from` until has_more is false. Each page's complete transactions go to `take` with
@@ -649,9 +654,12 @@ export class SyncEngine {
   private async refresh(store: UserStore): Promise<void> {
     const outbox = await store.listOutbox();
     const facets = await store.listFacets();
+    const now = this.clock.wallMs();
+    // A held preference edit (a search, a look change) is not yet waiting: it goes by design within PREF_HOLD_MS.
+    const waiting = (e: OutboxEntry) => (e.state === 'PENDING' && !isHeld(e, now)) || e.state === 'IN_FLIGHT' || e.remint === 'awaiting';
     this.set({
       // One change the user made is one intent (its group), however many facets it wrote.
-      pending: new Set(outbox.filter((e) => e.state === 'PENDING' || e.state === 'IN_FLIGHT' || e.remint === 'awaiting').map((e) => e.group ?? e.id)).size,
+      pending: new Set(outbox.filter(waiting).map((e) => e.group ?? e.id)).size,
       rejected: outbox
         .filter((e) => e.state === 'REJECTED' && e.remint === undefined && e.dismissed !== true)
         .map((e) => ({ id: e.id!, facet_key: e.facet_key, reason: e.reason ?? '' })),

@@ -102,6 +102,11 @@ export interface SyncMeta {
    * card for the head arrives (putProducts forgets it). None on a meta stored before the field existed.
    */
   unresolved?: Record<string, number>;
+  /**
+   * SC-MOBILE-PREFS B2: the account's recent searches were erased here (a sign-out) while the cursor stayed past them, so
+   * the next pull replays the whole feed (replaceReplica) to get the account's list back. Until then the list is unknown.
+   */
+  replay_owed?: true;
 }
 
 /**

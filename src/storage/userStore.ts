@@ -29,6 +29,7 @@ import {
   type UserFacetFamily,
 } from '@figurecollecting/fc-api-contract';
 import type { LocalDb } from './localDb';
+import { RECENTS_KEY, eraseRecents } from './accountRecents';
 import { CARD_SCHEMA_VERSION, type FacetRecord, type FacetValue, type OutboxEntry, type OutboxState, type ProductRecord, type SyncMeta } from './records';
 import { readTx, runTx, type WriteTx } from './tx';
 import { buildPayload, deviceTimeZone } from '../sync/payload';
@@ -105,7 +106,7 @@ const HELD_KEYS = new Set(['pref/recents', 'pref/case']);
 const COALESCED: ReadonlySet<string> = new Set<UserFacetFamily>(['pref/theme', 'pref/case', 'pref/recents', 'photo/pick']);
 
 // A held edit stamped in the future (the wall clock went back) is due: a wrong clock never strands it.
-const isHeld = (e: OutboxEntry, now: number): boolean => HELD_KEYS.has(e.facet_key) && e.created_at <= now && now - e.created_at < PREF_HOLD_MS;
+export const isHeld = (e: OutboxEntry, now: number): boolean => HELD_KEYS.has(e.facet_key) && e.created_at <= now && now - e.created_at < PREF_HOLD_MS;
 
 export interface StatusReport {
   rebased: boolean;
@@ -454,6 +455,7 @@ export class UserStore {
           await tx.objectStore('outbox').put({ ...kept, op, payload, edit_version: version, basis: meta.cursor, ...(trace !== undefined && { origin_trace: trace }) });
           rec.value = { version, op, payload };
           rec.overwritten = null;
+          forgetClearedList(rec);
           await tx.objectStore('facets').put(indexFacet(rec));
           out.push({ facet_key: key, version, outbox_id: queued.id! });
           continue;
@@ -480,6 +482,7 @@ export class UserStore {
         rec.value = { version, op, payload };
         rec.pending_id = id;
         rec.overwritten = null;
+        forgetClearedList(rec);
         await tx.objectStore('facets').put(indexFacet(rec));
         out.push({ facet_key: key, version, outbox_id: id });
       }
@@ -546,6 +549,8 @@ export class UserStore {
         await facets.put(indexFacet({ ...emptyFacet(this.sub, facetKey), known: value, value }));
       }
       meta.cursor = cursor;
+      // B2: a replay owed for erased recents is this one.
+      delete meta.replay_owed;
       await this.saveClock(tx, meta);
       return report;
     });
@@ -741,6 +746,8 @@ export class UserStore {
   // rows and legacy_pending are not per-sub and stay; this store is spent after.
   async removeLocalData(): Promise<void> {
     await runTx(this.db, ['facets', 'outbox', 'products', 'sync_meta', 'device_key'], async (tx) => {
+      // D1: an unsent recents edit goes with the account's searches; it is no reason to refuse. A refusal aborts this too.
+      await eraseRecents(tx, this.sub);
       const outbox = tx.objectStore('outbox');
       const index = outbox.index('by_sub_state');
       const awaiting = (await index.getAll(this.stateRange('REJECTED'))).filter((e) => e.remint === 'awaiting');
@@ -845,6 +852,8 @@ export class UserStore {
     // Answered, the change has synced and its id is done: it goes with the answer, whatever the outcome.
     // Only an edit the next Status re-mints keeps it, to hand it to the new row (remint below).
     if (entry.remint !== 'awaiting') delete entry.origin_trace;
+    // B1: the server keeps only the latest list; an answered recents row keeps none (an awaited re-mint needs it once more).
+    if (entry.remint !== 'awaiting') forgetList(entry);
     await tx.objectStore('outbox').put(entry);
   }
 
@@ -905,8 +914,9 @@ export class UserStore {
           chain.set(e.facet_key, version);
           count += 1;
         }
-        // Re-minted (the new row carries it) or skipped, the answered edit keeps no id.
+        // Re-minted (the new row carries it) or skipped, the answered edit keeps no id, and no recents list.
         delete e.origin_trace;
+        forgetList(e);
         await outbox.put(e);
         continue;
       }
@@ -939,6 +949,21 @@ export class UserStore {
     );
     return { clientId, request: create(PushRequestSchema, { clientId, events }), entryIds: entries.map((e) => e.id!), retry };
   }
+}
+
+/**
+ * B1: the user cleared the recents: the replica's list goes at once too, not when the clear is answered. Its version stays,
+ * so the facet floor and LWW are as they were; a clear the server refuses then shows the default, never the old list.
+ */
+function forgetClearedList(rec: FacetRecord): void {
+  if (rec.facet_key === RECENTS_KEY && rec.value?.op === 'delete' && rec.known?.op === 'upsert') {
+    rec.known = { version: rec.known.version, op: 'delete', payload: '' };
+  }
+}
+
+/** An answered pref/recents row keeps no search terms: its payload goes (the replica holds the account's latest). */
+function forgetList(entry: OutboxEntry): void {
+  if (entry.facet_key === RECENTS_KEY) entry.payload = '';
 }
 
 // How many queued entries the next batch takes: up to `max`, never splitting a group. A

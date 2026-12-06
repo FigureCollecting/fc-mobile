@@ -115,6 +115,22 @@ const VARIANTS = [
 ] as const;
 const SCALES = ['1/7', '1/8', '1/6', '1/4', 'Non-scale'] as const;
 
+/** A figure's height at 1/1, for the listed heights of scaled heads. */
+const LIFE_SIZE_MM = 1600;
+
+/**
+ * The card's listed height (display.heightMm), which the app takes before any scale estimate: for a scaled head, the
+ * scale's share of 1,600 mm within 10 % (a 1/4 360-440 mm, a 1/6 240-293 mm); for a non-scale one, 120-349 mm. Every 25th
+ * scaled head lists none, so the app's scale estimate stays in use. `r` is the one draw the head always takes, so the
+ * seeded stream (and every field after it) is the same whatever the height.
+ */
+function listedHeight(scale: string, r: number, i: number): string | undefined {
+  const m = /^1\/(\d+)$/.exec(scale);
+  if (m === null) return String(120 + Math.floor(r * 230));
+  if (i % 25 === 12) return undefined;
+  return String(Math.round((LIFE_SIZE_MM / Number(m[1])) * (0.9 + 0.2 * r)));
+}
+
 /** mulberry32: small, fast and good enough for fixtures. */
 function prng(seed: number): () => number {
   let a = seed >>> 0;
@@ -245,8 +261,10 @@ export function buildCatalog(options: CatalogOptions = {}): Catalog {
     }
     claims.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
+    const productId = uuidV4(rand);
+    const heightMm = listedHeight(scale, rand(), i);
     heads.push({
-      productId: uuidV4(rand),
+      productId,
       status: 'active',
       domain: statue ? 'statue' : 'figure',
       display: {
@@ -256,7 +274,7 @@ export function buildCatalog(options: CatalogOptions = {}): Catalog {
         productType: statue ? 'Statue' : 'Scale Figure',
         scale,
         releaseYm,
-        heightMm: String(120 + Math.floor(rand() * 230)),
+        ...(heightMm === undefined ? {} : { heightMm }),
       },
       identifiers,
       claims,

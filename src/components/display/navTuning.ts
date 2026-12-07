@@ -31,6 +31,20 @@ export const EYE_SLOT_DEG = 135;
  * share of the ring, so it grows and shrinks with it.
  */
 export const EYE_BUBBLE = { at: 1.21, r: 0.465, glyph: 0.32 } as const;
+/**
+ * NAV-1127 N2 (Ross 11-27): where on the ring the temporary depth latch sits, degrees anticlockwise from the right: the
+ * hat's lower-left shoulder, the eye's bubble mirrored down (F10: "with the same thumb"). Chosen by measurement (the B1a
+ * premise probe): the mirror, 225, puts its padded hit area 9 px into the case tabs; 205 to 215 leave it 12 to 0.6 px
+ * above them, inside Chromium's touch adjustment (ORB_PX.clear); 200 leaves 18 px.
+ */
+export const LATCH_SLOT_DEG = 200;
+/**
+ * NAV-1127 N2: the clear space (px) between the latch's hit area and the Reset chip's 48 px target beside it: Chromium's
+ * touch adjustment reach (ORB_PX.clear), so a touch on either edge never goes to the other.
+ */
+export const LATCH_CLEAR_PX = 16;
+/** NAV-1127 N2: the refused cue's colour (an HSL triple; NAV_OPACITY.look): the latch and the Z overlay while refused. */
+export const NAV_REFUSED = '0 60% 62%';
 /** The eye's hit area is at least this much across (px) each way on the compact touch ring: across, and from the ring out. */
 export const EYE_HIT_PX = 48;
 /** A tap on the eye: at most this much travel (px) and this long (ms) from press to lift. */

@@ -10,8 +10,10 @@ export const depth = (page: Page): Locator => page.locator('[data-nav="depth"]')
 export const orb = (page: Page): Locator => page.locator('[data-nav="orb"]');
 /** NAV-EYE: the eye on the hat's upper-left shoulder: a tap latches the hat Move <-> Look (aria-pressed: Look). */
 export const eye = (page: Page): Locator => page.locator('[data-nav="eye"]');
-/** How many [data-nav] parts float with a Free camera case: the Z rail, the hat, and the eye on the hat (NAV-EYE). */
-export const NAV_PARTS = 3;
+/** NAV-1127 N2: the depth latch on the hat's lower-left shoulder: pressed and slid onto the hat, the hat drives depth while held. */
+export const latch = (page: Page): Locator => page.locator('[data-nav="latch"]');
+/** How many [data-nav] parts float with a Free camera case: the Z rail, the hat, and the eye and the depth latch on the hat. */
+export const NAV_PARTS = 4;
 /** Every floating control: what a scene screenshot masks, so its baseline is the scene's alone. */
 export const navControls = (page: Page): Locator => page.locator('[data-nav]');
 

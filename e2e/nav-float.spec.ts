@@ -609,8 +609,11 @@ for (const panel of FOLD8) {
  * SHOULD-1) 10 and 29 (EYE_SLOT_DEG 130 tried: 11 and 28, kept 135). Pinned at those: one more figure under the controls
  * fails the run. NAV-1127 N7 (Ross 11-27: the right set nudged left so a right drag reaches full speed; the hat 16 px
  * further in on the compact ring): open 11 of 122 (one more, reported to the orchestrator), sideways still within 29.
+ * NAV-1127 N2 (Ross 11-27, the depth latch on the hat's lower-left shoulder, its hit area padded outward as the eye's):
+ * sideways 32 of 139 (four more than the 28 measured at the base, which unit A pinned at 29; reported to the
+ * orchestrator), open still 11.
  */
-const COVERED: Record<string, number> = { 'fold8-cover': 0, 'fold8-cover-sideways': 29, 'fold8-open': 11, 'fold8-open-rotated': 0 };
+const COVERED: Record<string, number> = { 'fold8-cover': 0, 'fold8-cover-sideways': 32, 'fold8-open': 11, 'fold8-open-rotated': 0 };
 for (const panel of FOLD8) {
   test(`NAV-FLOAT ${panel.name}: at the opening view every figure in view can still be tapped somewhere (none lies wholly under the controls)`, async ({ page }) => {
     await openFree(page, panel);

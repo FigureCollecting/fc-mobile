@@ -117,7 +117,8 @@ describe('the orb where a sensor is: OFF by default, a tap toggles, the state sa
     expect(rule).toContain('border-radius: 50%');
     expect(ORB_PX).toEqual({ size: 34, hit: 48, clear: 16 });
     // first in the left cluster's reading order, above the rail
-    expect(Array.from(document.querySelectorAll<HTMLElement>('[data-nav]')).map((n) => n.dataset.nav)).toEqual(['orb', 'depth', 'hat']);
+    // (NAV-1127 N2: the hat carries its depth latch)
+    expect(Array.from(document.querySelectorAll<HTMLElement>('[data-nav]')).map((n) => n.dataset.nav)).toEqual(['orb', 'depth', 'hat', 'latch']);
   });
 
   it('(i) NAV-1127 N6: no compass needle; nothing follows the offset (no style attribute, no needle variables)', async () => {

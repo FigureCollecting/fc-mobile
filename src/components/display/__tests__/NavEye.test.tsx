@@ -53,7 +53,7 @@ const C = { x: HAT.x, y: HAT.y };
 
 beforeEach(() => {
   vi.useFakeTimers();
-  useNavMode.setState({ latched: 'move', temp: false });
+  useNavMode.setState({ latched: 'move', temp: null });
   vi.mocked(hapticLight).mockClear();
 });
 afterEach(() => {
@@ -246,7 +246,7 @@ describe('NAVLOOK 2a: the eye pressed and slid onto the hat is a Look while held
     const on = { x: EYE.x + 30, y: EYE.y + 30 };
     eyeMove(on);
     expect(hat().dataset.mode).toBe('look');
-    expect(useNavMode.getState().temp).toBe(true);
+    expect(useNavMode.getState().temp).toBe('look');
     expect(eye().getAttribute('aria-pressed'), 'the latched mode is still Move').toBe('false');
     expect(t.look.start).not.toHaveBeenCalled();
     // the hat now has the finger (its capture): its moves drive the Look from the anchor
@@ -265,7 +265,7 @@ describe('NAVLOOK 2a: the eye pressed and slid onto the hat is a Look while held
     hatUp({ x: on.x + 36, y: on.y - 10 }, 2);
     expect(t.look.stop).toHaveBeenCalledTimes(1);
     expect(hat().dataset.mode).toBe('move');
-    expect(useNavMode.getState().temp).toBe(false);
+    expect(useNavMode.getState().temp).toBeNull();
     expect(latched()).toBe('move');
     // the next plain press is a Move
     hatDown(C);
@@ -283,7 +283,7 @@ describe('NAVLOOK 2a: the eye pressed and slid onto the hat is a Look while held
     hatMove({ x: EYE.x + 60, y: EYE.y + 30 }, 2);
     fireEvent.pointerCancel(hat(), ev({ x: EYE.x + 60, y: EYE.y + 30 }, 2));
     expect(t.look.stop).toHaveBeenCalledTimes(1);
-    expect(useNavMode.getState().temp).toBe(false);
+    expect(useNavMode.getState().temp).toBeNull();
     useNavMode.setState({ latched: 'look' });
     eyeDown(EYE);
     eyeMove({ x: EYE.x + 30, y: EYE.y + 30 });
@@ -301,7 +301,7 @@ describe('NAVLOOK 2a: the eye pressed and slid onto the hat is a Look while held
     eyeMove({ x: EYE.x - 80, y: EYE.y });
     eyeUp({ x: EYE.x - 80, y: EYE.y });
     expect(latched()).toBe('move');
-    expect(useNavMode.getState().temp).toBe(false);
+    expect(useNavMode.getState().temp).toBeNull();
     expect(t.look.start).not.toHaveBeenCalled();
     eyeDown(EYE);
     eyeMove({ x: EYE.x - 20, y: EYE.y });
@@ -317,7 +317,7 @@ describe('NAVLOOK 2a: the eye pressed and slid onto the hat is a Look while held
     hatMove({ x: C.x + 30, y: C.y }, 1);
     eyeDown(EYE, 2);
     eyeMove({ x: EYE.x + 30, y: EYE.y + 30 }, 2);
-    expect(useNavMode.getState().temp).toBe(false);
+    expect(useNavMode.getState().temp).toBeNull();
     expect(hat().dataset.mode).toBe('move');
     eyeUp({ x: EYE.x + 30, y: EYE.y + 30 }, 2);
     hatUp({ x: C.x + 30, y: C.y }, 1);
@@ -334,7 +334,7 @@ describe('NAVLOOK 2a: the eye pressed and slid onto the hat is a Look while held
     expect(t.look.start).toHaveBeenCalledTimes(1);
     unmount();
     expect(t.look.stop).toHaveBeenCalledTimes(1);
-    expect(useNavMode.getState().temp).toBe(false);
+    expect(useNavMode.getState().temp).toBeNull();
   });
 });
 
@@ -446,13 +446,13 @@ describe('NAV-1127 N1: a double tap on the hat centre resets the view; the mode 
     place();
     eyeDown(EYE);
     eyeMove({ x: EYE.x + 30, y: EYE.y + 30 });
-    expect(useNavMode.getState().temp).toBe(true);
+    expect(useNavMode.getState().temp).toBe('look');
     hatUp({ x: EYE.x + 30, y: EYE.y + 30 }, 2);
     wait(60);
     tap();
     expect(t.reset).not.toHaveBeenCalled();
     expect(latched()).toBe('move');
-    expect(useNavMode.getState().temp).toBe(false);
+    expect(useNavMode.getState().temp).toBeNull();
   });
 
   it('a third quick tap starts a new pair: it never resets twice', () => {

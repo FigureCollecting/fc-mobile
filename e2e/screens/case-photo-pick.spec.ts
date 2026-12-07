@@ -8,6 +8,8 @@
 // must stand as photo 3, as it is (framed), on the case and on the tiles.
 // On 1fb5561 the case drew photo 1's cut-out: a pick reached the case only through a sync that reads every kept figure's
 // list again first, and that sync ended at the first list call that failed, before it fetched photo 3.
+// SC-MOBILE-PREFS PR-3: the pick is on the account (photo/{head}/pick, its derivative_id), so the file puts it back to
+// the default after it, and the next run (or file) on the same stack starts from photo 1.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { create, toJson } from '@bufbuild/protobuf';
@@ -103,6 +105,33 @@ test.beforeAll(async () => {
     BACKS.add(photo(h.headId, 3));
   }
   await seed();
+});
+
+/** The figures this file picked a photo for: picks are on the account now, so they are put back to the default after it. */
+const PICKED = new Set<string>();
+
+test.afterAll(async () => {
+  if (PICKED.size === 0) return;
+  const device = await loginDevice({
+    origin: state.origin,
+    authorizationEndpoint: state.issuer.authorizationEndpoint,
+    tokenEndpoint: state.issuer.tokenEndpoint,
+    clientId: state.issuer.clientId,
+    loginHint: USER_A.email,
+  });
+  expect((await device.enrol('pick-case-1 cleanup')).status).toBe(201);
+  const dev = device.deviceId!.replace(/-/g, '');
+  const now = `${new Date().toISOString().slice(0, 23)}000Z`;
+  const events = [...PICKED].map((head, i) => ({
+    facetKey: `photo/${head}/pick`,
+    version: `${now}#${String(i + 1).padStart(10, '0')}#${dev}`,
+    op: 'SYNC_OP_DELETE',
+    payload: '',
+    basis: '',
+  }));
+  const res = await device.connect('coordinator.v1.SyncService', 'Push', { clientId: `pick-case-cleanup-${dev}`, events });
+  expect(res.status).toBe(200);
+  PICKED.clear();
 });
 
 test.beforeEach(async ({ context }, testInfo) => {
@@ -266,6 +295,24 @@ test('a photo with no cut-out chosen in the Photos sheet stands in the case as i
   failing = true;
   await tap(page, sheet.getByRole('button', { name: 'Use for me' }));
   await expect(sheet).toHaveCount(0);
+  PICKED.add(id);
+
+  // SC-MOBILE-PREFS PR-3: the pick is on the account as photo 3's derivative_id (never its address), the coordinator holds
+  // it, and the device's own record (fc-photo-choices-v1) is not where it went
+  const key = `photo/${id}/pick`;
+  await expect
+    .poll(
+      async () => {
+        const facet = await page.evaluate((k) => window.__fcSync!.facet(k), key);
+        return facet?.value?.op === 'upsert' ? (JSON.parse(facet.value.payload) as { derivative_id?: unknown }).derivative_id : null;
+      },
+      { message: 'the pick is written to the account as its derivative_id' },
+    )
+    .toBe(photo(id, 3).slice(MEDIA.length + 1));
+  await expect
+    .poll(async () => (await stack.sync.counts({ user: USER_A.sub, prefix: key })).facets, { timeout: 30_000, message: 'the coordinator holds the pick' })
+    .toBe(1);
+  expect(await page.evaluate((sub) => localStorage.getItem(`fc-photo-choices-v1:${sub}`), USER_A.sub)).toBeNull();
   await tap(page, page.locator('.figure-viewer__close'));
   await expect(viewer).toHaveCount(0);
 

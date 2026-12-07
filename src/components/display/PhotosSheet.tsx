@@ -7,14 +7,13 @@ import { useBackToClose } from '../../hooks/useBackToClose';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
 import { useProductPhotos } from '../../hooks/useProductPhotos';
 import type { LocalFigure } from '../../local/figures';
-import { localSession } from '../../local/session';
-import { setPhotoChoice, usePhotoChoices } from '../../media/photoChoice';
+import { setPhotoChoice, signedInSub, usePhotoChoices } from '../../media/photoChoice';
 import { FIXTURE_SUB, getFixturePhotos, isFixtureMode } from '../../dev-fixtures/fixtures';
 import { useSheetDrag } from '../ui/useSheetDrag';
 
 /**
  * GALLERY-1 (Ross 10-18): the figure card's Photos tab. Every photo of the figure, the one in use marked; a tap picks one and
- * "Use for me" keeps the pick for this user on this device (media/photoChoice.ts), where Info and the case take it up.
+ * "Use for me" keeps the pick for this user on the account (media/photoChoice.ts), where Info and the case take it up.
  * Picking the default again forgets the choice. The pick applies to every copy: the case cannot show each copy yet (COPY1),
  * so there is no "this one" to offer. A photo with no cut-out yet draws as the photo itself in the case.
  *
@@ -63,7 +62,7 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
   const local = (figure as Partial<LocalFigure>).local;
   const headId = local?.headId;
   // the fixtures (?fxphotos=1) have no session: their choices are kept for a user of their own
-  const sub = localSession.value?.sub() ?? (isFixtureMode() && getFixturePhotos() ? FIXTURE_SUB : undefined);
+  const sub = signedInSub() ?? (isFixtureMode() && getFixturePhotos() ? FIXTURE_SUB : undefined);
   const photos = useProductPhotos(headId);
   const chosen = usePhotoChoices(sub).get(headId ?? '');
   const images = useBrokenImages();

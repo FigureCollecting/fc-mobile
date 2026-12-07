@@ -440,6 +440,24 @@ describe('B1: the hand turns the phone to landscape (a roll about the screen\'s 
     expect(Math.abs(m.yaw() - WANT)).toBeLessThan(0.5);
   });
 
+  it('hidden (nothing running), the screen turning does nothing: no fold, no offset set', () => {
+    const m = mount('event');
+    feed(m, () => window.dispatchEvent(orientation(hold(45))), 66);
+    visibility = 'hidden';
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    m.drive.fold.mockClear();
+    m.set.mockClear();
+    act(() => {
+      angle = 90;
+      window.dispatchEvent(new Event('resize'));
+      (screen.orientation as unknown as EventTarget).dispatchEvent(new Event('change'));
+    });
+    expect(m.drive.fold).not.toHaveBeenCalled();
+    expect(m.set).not.toHaveBeenCalled();
+  });
+
   it('the screen\'s angle changed after a roll short of TILT.rotateRollDeg (20 deg): still dropped, never folded in', () => {
     const m = mount('event');
     const kept = foldsKept(m);

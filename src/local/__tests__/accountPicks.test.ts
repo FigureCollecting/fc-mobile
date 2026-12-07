@@ -182,15 +182,16 @@ describe('the read rule: the account when the figure holds any event, else the d
     r.engine.stop();
   });
 
-  it('before the account\'s picks are read, a pick goes to the device record (PR-4 pushes it once)', async () => {
+  it('S1: with the account\'s picks never read on this page, a pick still goes to the account, never the device record', async () => {
     const r = await rig({ clock: new FakeClock() });
     const stopped = stop!;
     stopped();
     stop = undefined;
     publish(r);
     setPhotoChoice(SUB, HEAD, at(id('a')));
-    expect(JSON.parse(localStorage.getItem(PHOTO_CHOICES_KEY(SUB))!)).toEqual({ [HEAD]: at(id('a')) });
-    expect(await r.store.listOutbox()).toHaveLength(0);
+    expect(readPhotoChoices(SUB).get(HEAD)).toBe(at(id('a')));
+    await vi.waitFor(async () => expect((await r.store.listOutbox()).map((e) => e.facet_key)).toEqual([photoPickKey(HEAD)]));
+    expect(localStorage.getItem(PHOTO_CHOICES_KEY(SUB))).toBeNull();
     r.engine.stop();
   });
 
@@ -376,6 +377,7 @@ describe('D3 sign-out, F3 another account, F1 a stale tab', () => {
     const clock = new FakeClock();
     const r = await device(new FakeCoordinator(clock.wall), clock);
     setPhotoChoice(SUB, HEAD, at(id('a')));
+    await vi.waitFor(async () => expect((await r.store.getFacet(photoPickKey(HEAD)))?.value?.op).toBe('upsert'));
     const hook = renderHook(() => usePhotoChoices());
     expect(hook.result.current.get(HEAD)).toBe(at(id('a')));
     expect(hook.result.current.get(uuid(9, 'c'))).toBe(at(id('c')));

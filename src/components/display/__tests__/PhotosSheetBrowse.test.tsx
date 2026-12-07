@@ -26,7 +26,9 @@ let scrolled: Element[];
 beforeEach(() => {
   localStorage.clear();
   __resetPhotoChoices();
-  localSession.value = { sub: () => 'user-a', status: signal('signed-in') } as unknown as NonNullable<typeof localSession.value>;
+  localSession.value = { sub: () => 'user-a', status: signal('signed-in'), current: () => true, engine: { write: () => new Promise(() => undefined) } } as unknown as NonNullable<
+    typeof localSession.value
+  >;
   photosOf.data = { photos: FIVE, refreshFailed: false };
   scrolled = [];
   Element.prototype.scrollIntoView = vi.fn(function (this: Element) {

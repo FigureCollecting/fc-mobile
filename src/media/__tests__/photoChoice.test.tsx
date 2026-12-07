@@ -107,7 +107,11 @@ describe('what it will and will not keep', () => {
 });
 
 describe('usePhotoChoices', () => {
-  const session = (sub: string | undefined) => ({ sub: () => sub, status: signal<AuthStatus>('signed-in') }) as unknown as NonNullable<typeof localSession.value>;
+  // signed in: a choice goes to the account (its write held pending here; src/local/__tests__/accountPicks.test.ts runs it)
+  const session = (sub: string | undefined) =>
+    ({ sub: () => sub, status: signal<AuthStatus>('signed-in'), current: () => true, engine: { write: () => new Promise(() => undefined) } }) as unknown as NonNullable<
+      typeof localSession.value
+    >;
   const seen: ReadonlyMap<string, string>[] = [];
   function Probe() {
     seen.push(usePhotoChoices());

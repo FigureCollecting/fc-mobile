@@ -5,8 +5,9 @@
 // SC-MOBILE-PREFS PR-3: a choice follows the user to every device as the synced facet photo/{head}/pick
 // (src/local/accountPicks.ts). Readers ask this module (readPhotoChoices, usePhotoChoices) and never storage: they get
 // the account's pick for a figure any head of which holds an event, else this device's own choice (the legacy record
-// below, kept until PR-4's one-time push), and nothing while signed out. A choice made while the account's picks are
-// read here goes to the account; otherwise (the dev fixtures, the moment before they are read) to this device.
+// below, kept until PR-4's one-time push), and nothing while signed out. A choice made while signed in goes to the
+// account, whether its picks are read yet or not; only a page not signed in (the dev fixtures) keeps one on this device.
+// A tab another page made stale keeps none anywhere.
 // The mask for a chosen photo is asked of media-manager once its API exists; that is not built.
 //
 // Only an address on the public image address is kept (src/media/address.ts): whatever a record holds, nothing else is
@@ -15,6 +16,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { compareVersion } from '@figurecollecting/fc-api-contract';
 import { accountPicks, writeAccountPick, type AccountPicks } from '../local/accountPicks';
+import { beforeAccountWrite } from '../local/accountWrites';
 import { pickAddress } from '../local/pickMap';
 import { authPhase, localSession } from '../local/session';
 import { isMediaUrl } from './address';
@@ -96,6 +98,8 @@ export function setPhotoChoice(sub: string, headId: string, address: string | nu
     for (const heard of listeners) heard();
     return;
   }
+  // SHOWC-U6a F1: a tab another page made stale keeps nothing on the device either
+  if (!beforeAccountWrite()) return;
   const next = new Map(load(sub));
   next.delete(headId);
   if (address !== null && isMediaUrl(address)) next.set(headId, address);
@@ -113,6 +117,7 @@ export function setPhotoChoice(sub: string, headId: string, address: string | nu
 export function __resetPhotoChoices(): void {
   held.clear();
   laid = undefined;
+  accountPicks.value = undefined;
   listeners.clear();
 }
 

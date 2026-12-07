@@ -26,7 +26,10 @@ const figure = (copies = 1): Figure =>
 beforeEach(() => {
   localStorage.clear();
   __resetPhotoChoices();
-  localSession.value = { sub: () => 'user-a', status: signal('signed-in') } as unknown as NonNullable<typeof localSession.value>;
+  // signed in: a pick goes to the account, its write held pending here (src/local/__tests__/accountPicks.test.ts runs it)
+  localSession.value = { sub: () => 'user-a', status: signal('signed-in'), current: () => true, engine: { write: () => new Promise(() => undefined) } } as unknown as NonNullable<
+    typeof localSession.value
+  >;
   photosOf.data = { photos: PHOTOS, refreshFailed: false };
   photosOf.isLoading = false;
 });
@@ -351,7 +354,7 @@ describe('PhotosSheet on the dev fixtures (?fxphotos=1)', () => {
 
   it('D3: a session settled signed-out that still knows its sub shows no pick and keeps none', () => {
     setPhotoChoice('user-a', HEAD, url('c'));
-    localSession.value = { sub: () => 'user-a', status: signal('signed-out') } as unknown as NonNullable<typeof localSession.value>;
+    localSession.value = { sub: () => 'user-a', status: signal('signed-out'), current: () => true } as unknown as NonNullable<typeof localSession.value>;
     render(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
     expect(tiles()[0]!.getAttribute('aria-label')).toBe('Photo 1 of 3, the default, in use');
     fireEvent.click(tiles()[1]!);

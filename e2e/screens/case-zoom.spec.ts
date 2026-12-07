@@ -26,7 +26,8 @@ import type { SyncHooks } from '../../src/sync/e2eHooks';
 import { decodePng } from '../paintCheck';
 import { FOLD8_DPR, SHOT_VIEWPORTS } from '../caseViewports';
 import { shotSizeError, signoffShot } from '../signoffShots';
-import { depth, hat } from '../navControls';
+import { depth, hat, latch } from '../navControls';
+import { LATCH_CLEAR_PX } from '../../src/components/display/navTuning';
 import { touchDoubleTap, touchPinch, touchSwipe, touchTap } from '../touch';
 import { loginDevice } from '../stack/src/device.js';
 import { readStackState, stackClient, type StackClient } from '../stack/src/client.js';
@@ -439,7 +440,11 @@ test('(b) zoomed, one finger pans the magnified picture to its edges and never w
   expect(await zoomOf(page)).toEqual({ k: z0.k, x: 0, y: 0 });
   // far left and up
   for (let i = 0; i < 6; i++) await touchSwipe(page, frame.x + frame.width - 30, mid.y, -frame.width * 0.8, 0);
-  for (let i = 0; i < 6; i++) await touchSwipe(page, mid.x, frame.y + frame.height - 30, 0, -frame.height * 0.8);
+  // the up swipes start low in the frame on the picture itself: NAV-1127 N2 put the Reset view chip (shown while zoomed)
+  // inboard of the hat's depth latch, at the bottom centre of the cover, where a swipe begun on it is the chip's
+  const low = { x: frame.x + frame.width * 0.3, y: frame.y + frame.height - 30 };
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.cabinet-scene__frame') != null, low), 'the up swipes start on the picture, no control').toBe(true);
+  for (let i = 0; i < 6; i++) await touchSwipe(page, low.x, low.y, 0, -frame.height * 0.8);
   const end = await zoomOf(page);
   expect(end.x).toBeCloseTo(frame.width * (1 - z0.k), 0);
   expect(end.y).toBeCloseTo(frame.height * (1 - z0.k), 0);
@@ -484,7 +489,7 @@ test('(c) a double-tap on an empty spot returns to 1x, animated, and the Reset v
   await expect(page.getByRole('button', { name: 'Reset view' })).toHaveCount(0);
 
   // the chip, NAV-PTR-1 (Ross 10-25: small and low, never a frequent control at the top): a button of 44 px at most in the
-  // scene's lower quarter; NAV-FLOAT: the XY hat owns the lower right, so the chip stands 12 px inboard of the hat (where
+  // scene's lower quarter; NAV-FLOAT: the XY hat owns the lower right, so the chip stands inboard of the hat and its depth latch (where
   // develop's 24 px from the scene's right side would put it under the hat), clear of the hat, the Z rail, the tab bar,
   // the pull-up tabs and the do-not-fit chip
   await pinchAbout(page, mid, 40, 100);
@@ -495,8 +500,11 @@ test('(c) a double-tap on an empty spot returns to 1x, animated, and the Reset v
   expect(inside(c, scene)).toBe(true);
   expect(Math.max(c.width, c.height)).toBeLessThanOrEqual(44);
   expect(c.y + c.height / 2).toBeGreaterThanOrEqual(scene.y + scene.height * 0.75);
+  // NAV-1127 N2: inboard of the depth latch's hit area on the hat's lower-left too, its 48 px target LATCH_CLEAR_PX clear
   const h = (await hat(page).boundingBox())!;
-  expect(Math.abs(h.x - (c.x + c.width) - 12), '12 px inboard of the hat').toBeLessThanOrEqual(2);
+  const hit = await latch(page).evaluate((l) => l.getBoundingClientRect().x + parseFloat(getComputedStyle(l, '::before').left));
+  expect(Math.abs(hit - (c.x + c.width) - (LATCH_CLEAR_PX + 4)), 'LATCH_CLEAR_PX past its 4 px pad, inboard of the latch').toBeLessThanOrEqual(2);
+  expect(c.x + c.width, 'inboard of the hat').toBeLessThan(h.x);
   const r = (await depth(page).boundingBox())!;
   expect(c.x, 'right of the Z rail').toBeGreaterThanOrEqual(r.x + r.width);
   // (NAV-SCOPE: the step keys and the shelf arrows are gone)

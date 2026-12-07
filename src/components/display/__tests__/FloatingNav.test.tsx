@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/preact';
 import { useRef } from 'preact/hooks';
 import { FloatingNav } from '../FloatingNav';
-import { EYE, EYE_GLYPH_BOX, EYE_HIT } from '../navEyeShape';
-import { DEPTH_RAIL_PX, EYE_HIT_PX, HAT_KNOB_PX, HAT_RING_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_TEAL, THUMB_EDGE_PX } from '../navTuning';
+import { EYE, EYE_GLYPH_BOX, EYE_HIT, LATCH, LATCH_HIT, LATCH_OVERHANG } from '../navEyeShape';
+import { DEPTH_RAIL_PX, EYE_HIT_PX, HAT_KNOB_PX, HAT_RING_PX, LATCH_CLEAR_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_REFUSED, NAV_TEAL, ORB_PX, THUMB_EDGE_PX } from '../navTuning';
 import { JOG_FULL_PX } from '../casePose';
 import { DEPTH_FULL_PX } from '../caseDepth';
 import { offerJog, useJogStore, type DepthDrive, type JogTarget } from '../../../stores/jog';
@@ -53,7 +53,8 @@ describe('the floating controls: when they show', () => {
     withdraw();
     expect(layer()).toBeNull();
     offer(jogOf(drive()));
-    expect(Array.from(layer()!.querySelectorAll<HTMLElement>('[data-nav]')).map((n) => n.dataset.nav)).toEqual(['depth', 'hat']);
+    // NAV-1127 N2: with its depth, the hat carries the depth latch
+    expect(Array.from(layer()!.querySelectorAll<HTMLElement>('[data-nav]')).map((n) => n.dataset.nav)).toEqual(['depth', 'hat', 'latch']);
     // in document.body, like the case tabs: the scene never sees a pointer of theirs, so two thumbs never pinch
     expect(container.querySelector('.floating-nav')).toBeNull();
     // the layer itself is no control: a screenshot's mask over [data-nav] covers the two controls, not the scene
@@ -271,8 +272,69 @@ describe('the floating controls: what takes a touch, and how they look', () => {
   it('the scene\'s own low chips stand inboard of the two controls while they float, so neither is covered', () => {
     expect(NAV_CHIP_GAP_PX).toBe(12);
     // NAV-1127 N7: the Reset chip's anchor goes through the hat's own --hat-right (failure class 6: never the old 20 px)
-    expect(rule('.cabinet-scene .cabinet-scene__reset')).toContain('right: calc(var(--safe-area-right, 0px) + var(--hat-right) + var(--hat-size) + 12px);');
+    // NAV-1127 N2: and inboard of the depth latch's hit area too (it reaches LATCH_OVERHANG units left of the hat's box), by
+    // Chromium's touch-adjustment reach (LATCH_CLEAR_PX) past the chip's own 4 px target pad
+    expect(LATCH_CLEAR_PX).toBeGreaterThanOrEqual(ORB_PX.clear);
+    expect(rule('.cabinet-scene .cabinet-scene__reset')).toContain(
+      `right: calc(var(--safe-area-right, 0px) + var(--hat-right) + var(--hat-size) * ${(1 + LATCH_OVERHANG / 100).toFixed(4)} + ${LATCH_CLEAR_PX + 4}px);`,
+    );
     expect(rule('.cabinet-scene .cabinet-scene__misfit')).toContain('left: calc(var(--safe-area-left, 0px) + 20px + 42px * var(--nav-k) + 12px);');
+  });
+});
+
+// NAV-1127 N2 (Ross 11-27): the depth latch on the hat's lower-left shoulder, the Z rail's shape over the dial while it is
+// held, and the refused cue; all in the layer's one sheet (CSSOM / <Style>, never a style attribute: the CSP)
+describe('NAV-1127 N2: the depth latch and the Z overlay', () => {
+  beforeEach(() => {
+    render(<FloatingNav />);
+    offer(jogOf(drive()));
+  });
+  const at = (n: number) => `${n.toFixed(3)}%`;
+
+  it('the latch is a [data-nav] part (screenshots mask it); its box is its bubble at LATCH, its hit area LATCH_HIT padded outward', () => {
+    expect(Array.from(layer()!.querySelectorAll<HTMLElement>('[data-nav]')).map((n) => n.dataset.nav)).toEqual(['depth', 'hat', 'latch']);
+    const box = rule('.nav-latch');
+    expect(box).toMatch(/position:\s*absolute;\s*z-index:\s*1;/);
+    expect(box).toMatch(/pointer-events:\s*none;/);
+    expect(box).toMatch(/touch-action:\s*none;/);
+    expect(box).toContain(`left: ${at(LATCH.x - LATCH.r)};`);
+    expect(box).toContain(`top: ${at(LATCH.y - LATCH.r)};`);
+    expect(box).toContain(`width: ${at(2 * LATCH.r)};`);
+    expect(box).toContain(`height: ${at(2 * LATCH.r)};`);
+    const hit = rule('.nav-latch::before');
+    const of = (n: number) => `${((100 * n) / (2 * LATCH.r)).toFixed(3)}%`;
+    expect(hit).toMatch(/pointer-events:\s*auto;/);
+    expect(hit).toContain(`left: ${of(LATCH_HIT.box.x - (LATCH.x - LATCH.r))};`);
+    expect(hit).toContain(`top: ${of(LATCH_HIT.box.y - (LATCH.y - LATCH.r))};`);
+    expect(hit).toContain(`width: ${of(LATCH_HIT.box.w)};`);
+    expect(hit).toContain(`height: ${of(LATCH_HIT.box.h)};`);
+    expect(hit).toContain(`clip-path: ${LATCH_HIT.clip};`);
+    expect(hit).not.toMatch(/background|border|box-shadow|outline/);
+    expect(rule('.nav-latch__glyph')).toMatch(/pointer-events:\s*none;/);
+    // held: the eye's teal, as the eye's held cue
+    expect(rule('.nav-latch[data-held]')).toMatch(/^\s*color:\s*var\(--nav-teal\);\s*$/);
+    // its fill under the ring's outline and its arc in the ring's stroke (Look's teal with the rest)
+    expect(rule('.nav-hat__latch-fill')).toMatch(/^\s*fill:\s*var\(--nav-fill\);\s*stroke:\s*none;\s*$/);
+    expect(rule('.nav-hat__latch-arc')).toMatch(/^\s*fill:\s*none;\s*stroke:\s*var\(--nav-line\);\s*stroke-width:\s*1\.5px;\s*vector-effect:\s*non-scaling-stroke;\s*$/);
+    expect(css()).toContain(".nav-hat[data-mode='look'] .nav-hat__latch-arc");
+  });
+
+  it('the Z overlay: the rail\'s pill and chevrons over the dial, its own size scaled with the controls; the side arrows go while it shows; no touch', () => {
+    const z = rule('.nav-hat__zrail');
+    expect(z).toMatch(/position:\s*absolute;/);
+    expect(z).toMatch(/pointer-events:\s*none;/);
+    expect(z).toContain(`width: calc(${DEPTH_RAIL_PX.width}px * var(--nav-k));`);
+    expect(z).toContain(`height: calc(${DEPTH_RAIL_PX.height}px * var(--nav-k));`);
+    expect(rule('.nav-hat__zrail::before')).toMatch(/border:\s*1\.5px solid var\(--nav-line\);/);
+    expect(rule(".nav-hat[data-mode='depth'] .nav-hat__arrow")).toMatch(/^\s*visibility:\s*hidden;\s*$/);
+  });
+
+  it('the refused cue (the Z rail holds the depth): the overlay and the latch turn NAV_REFUSED and the overlay is struck through', () => {
+    expect(NAV_REFUSED).not.toBe(NAV_TEAL);
+    expect(NAV_REFUSED).not.toBe(NAV_BLUE);
+    expect(rule('.nav-hat[data-refused] .nav-hat__zrail, .nav-hat[data-refused] .nav-latch')).toMatch(new RegExp(`^\\s*color:\\s*hsl\\(${NAV_REFUSED} / ${NAV_OPACITY.look}\\);\\s*$`));
+    expect(rule('.nav-hat[data-refused] .nav-hat__zrail::after')).toMatch(/content:\s*'';/);
+    expect(rule('.nav-hat[data-refused] .nav-hat__zrail::before')).toMatch(/border-color:\s*currentColor;/);
   });
 });
 

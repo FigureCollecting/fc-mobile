@@ -18,8 +18,8 @@ import { NavDepth } from './NavDepth';
 import { NavHat } from './NavHat';
 import { NavHint } from './NavHint';
 import { NavOrb } from './NavOrb';
-import { EYE, EYE_GLYPH_BOX, EYE_HIT } from './navEyeShape';
-import { DEPTH_RAIL_PX, HAT_KNOB_PX, HAT_RING_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_TEAL, THUMB_EDGE_PX } from './navTuning';
+import { EYE, EYE_GLYPH_BOX, EYE_HIT, LATCH, LATCH_HIT, LATCH_OVERHANG } from './navEyeShape';
+import { DEPTH_RAIL_PX, HAT_KNOB_PX, HAT_RING_PX, LATCH_CLEAR_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_REFUSED, NAV_TEAL, THUMB_EDGE_PX } from './navTuning';
 import { JOG_FULL_PX } from './casePose';
 
 interface FloatingNavProps {
@@ -87,6 +87,10 @@ const RAIL_PAD_Y = (rail.hitHeight - rail.height) / 2;
 const pct = (units: number) => `${units.toFixed(3)}%`;
 /** A length in the hat's units as a share of the eye's box (its bubble, 2 * EYE.r across). */
 const eyePct = (units: number) => pct((100 * units) / (2 * EYE.r));
+/** A length in the hat's units as a share of the latch's box (its bubble, 2 * LATCH.r across). */
+const latchPct = (units: number) => pct((100 * units) / (2 * LATCH.r));
+/** The Reset chip's 48 px target reaches this far (px) round its 40 px button (CabinetScene's ::before, inset -4px). */
+const CHIP_PAD_PX = 4;
 
 const styles = `
   :root {
@@ -206,6 +210,60 @@ const styles = `
   .nav-eye__glyph { position: relative; width: ${pct((100 * EYE_GLYPH_BOX.w) / (2 * EYE.r))}; height: ${pct((100 * EYE_GLYPH_BOX.h) / (2 * EYE.r))}; pointer-events: none; }
   .nav-eye[aria-pressed='true'], .nav-eye[data-held] { color: var(--nav-teal); }
   .nav-eye:focus-visible { outline: 2px solid var(--nav-active); outline-offset: 1px; }
+  /* NAV-1127 N2: the depth latch's bubble on the lower-left shoulder: filled under the ring's outline (the ring's stroke
+     through it is its seam), its arc outside the ring in the ring's own stroke */
+  .nav-hat__latch-fill { fill: var(--nav-fill); stroke: none; }
+  .nav-hat__latch-arc { fill: none; stroke: var(--nav-line); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+  .nav-hat[data-mode='look'] .nav-hat__latch-arc { stroke: var(--nav-teal); }
+  /* the latch: its box is its bubble (navEyeShape's LATCH), as the eye's; it takes no touch itself: its ::before does */
+  .nav-latch {
+    position: absolute;
+    z-index: 1;
+    left: ${pct(LATCH.x - LATCH.r)};
+    top: ${pct(LATCH.y - LATCH.r)};
+    width: ${pct(2 * LATCH.r)};
+    height: ${pct(2 * LATCH.r)};
+    border-radius: 50%;
+    color: var(--nav-knob);
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    touch-action: none;
+  }
+  /* its hit area (LATCH_HIT), drawn nowhere: the bubble outside the ring, padded outward into the scene */
+  .nav-latch::before {
+    content: '';
+    position: absolute;
+    left: ${latchPct(LATCH_HIT.box.x - (LATCH.x - LATCH.r))};
+    top: ${latchPct(LATCH_HIT.box.y - (LATCH.y - LATCH.r))};
+    width: ${latchPct(LATCH_HIT.box.w)};
+    height: ${latchPct(LATCH_HIT.box.h)};
+    clip-path: ${LATCH_HIT.clip};
+    pointer-events: auto;
+    touch-action: none;
+  }
+  .nav-latch__glyph { position: relative; width: 46%; height: 46%; pointer-events: none; }
+  .nav-latch[data-held] { color: var(--nav-teal); }
+  /* NAV-1127 N2: while the latch holds the hat, the left rail's shape over the dial (its pill and chevrons, its own size,
+     scaled with the controls): the up and down meaning; the side arrows go (the drag's sideways is ignored) */
+  .nav-hat__zrail {
+    position: absolute;
+    left: calc(50% - ${rail.width / 2}px * var(--nav-k));
+    top: calc(50% - ${rail.height / 2}px * var(--nav-k));
+    width: calc(${rail.width}px * var(--nav-k));
+    height: calc(${rail.height}px * var(--nav-k));
+    color: var(--nav-knob);
+    pointer-events: none;
+  }
+  .nav-hat__zrail::before { content: ''; position: absolute; inset: 0; box-sizing: border-box; border-radius: var(--radius-full); border: 1.5px solid var(--nav-line); }
+  .nav-hat__zend { position: absolute; left: calc(50% - 7px); width: 14px; height: 14px; }
+  .nav-hat__zend--start { top: 2px; }
+  .nav-hat__zend--end { bottom: 2px; }
+  .nav-hat[data-mode='depth'] .nav-hat__arrow { visibility: hidden; }
+  /* refused (the Z rail already holds the depth): the latch and the overlay turn the refused colour, the overlay struck through */
+  .nav-hat[data-refused] .nav-hat__zrail, .nav-hat[data-refused] .nav-latch { color: hsl(${NAV_REFUSED} / ${NAV_OPACITY.look}); }
+  .nav-hat[data-refused] .nav-hat__zrail::before { border-color: currentColor; }
+  .nav-hat[data-refused] .nav-hat__zrail::after { content: ''; position: absolute; left: 50%; top: 0; height: 100%; border-left: 2px solid currentColor; transform: rotate(35deg); }
   .nav-depth {
     position: fixed;
     z-index: 98;
@@ -246,6 +304,8 @@ const styles = `
   .nav-depth__end--start { top: calc(${RAIL_PAD_Y}px * var(--nav-k) + 2px); }
   .nav-depth__end--end { bottom: calc(${RAIL_PAD_Y}px * var(--nav-k) + 2px); }
   /* the scene's own low chips (Reset view, the do-not-fit chip) stand inboard of the two controls while they float */
-  .cabinet-scene .cabinet-scene__reset { right: calc(var(--safe-area-right, 0px) + var(--hat-right) + var(--hat-size) + ${NAV_CHIP_GAP_PX}px); }
+  /* NAV-1127 N2: the Reset chip also clears the depth latch's hit area, LATCH_OVERHANG of the hat's size left of its box,
+     by LATCH_CLEAR_PX past its own 4 px target pad (CabinetScene's ::before) */
+  .cabinet-scene .cabinet-scene__reset { right: calc(var(--safe-area-right, 0px) + var(--hat-right) + var(--hat-size) * ${(1 + LATCH_OVERHANG / 100).toFixed(4)} + ${LATCH_CLEAR_PX + CHIP_PAD_PX}px); }
   .cabinet-scene .cabinet-scene__misfit { left: calc(var(--safe-area-left, 0px) + ${NAV_EDGE_PX}px + ${rail.width + RAIL_PAD_X}px * var(--nav-k) + ${NAV_CHIP_GAP_PX}px); }
 `;

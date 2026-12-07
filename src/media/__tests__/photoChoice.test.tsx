@@ -141,6 +141,22 @@ describe('usePhotoChoices', () => {
     expect(latest().size).toBe(0);
   });
 
+  it('FU-1 with no session (the dev fixtures): a choice kept on the device redraws the reader at once', () => {
+    seen.length = 0;
+    localSession.value = undefined;
+    function Fixture() {
+      seen.push(usePhotoChoices('fixture-user'));
+      return null;
+    }
+    render(<Fixture />);
+    expect(latest().size).toBe(0);
+    act(() => setPhotoChoice('fixture-user', HEAD(1), A));
+    expect(latest().get(HEAD(1))).toBe(A);
+    expect(JSON.parse(localStorage.getItem(PHOTO_CHOICES_KEY('fixture-user'))!)).toEqual({ [HEAD(1)]: A });
+    act(() => setPhotoChoice('fixture-user', HEAD(1), null));
+    expect(latest().size).toBe(0);
+  });
+
   it('is told when another tab of the app changes the stored choices', () => {
     seen.length = 0;
     localSession.value = session('u1');

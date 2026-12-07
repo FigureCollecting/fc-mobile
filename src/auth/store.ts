@@ -29,6 +29,10 @@ const pendingKey = (state: string): string => `pending:${state}`;
 const tokensKey = (sub: string): string => `tokens:${sub}`;
 const CURRENT = 'current';
 const IMAGES = 'images';
+/** The `auth` key of the image caches' owner record (getImagesOwner), for a reader inside another transaction. */
+export const IMAGES_OWNER_KEY = IMAGES;
+/** SC-MOBILE-PREFS PR-4 (D2): the `auth` key naming the first account the device's kept theme and look went to. */
+export const LEGACY_PREFS_CLAIM_KEY = 'legacy_prefs';
 
 export class AuthStore {
   private readonly db: LocalDb;

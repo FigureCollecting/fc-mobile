@@ -39,6 +39,9 @@ import { ZERO_HLC, isPast, maxHlc, toHlcRecord, toHlcState } from '../sync/hlcSt
 import { buildView, pickCopy, shownCopies, type CopyView, type LocalView } from '../sync/occurrences';
 import { diagIdsOn } from '../auth/diagIds';
 import { newTraceId } from '../auth/trace';
+import { IMAGES_OWNER_KEY, LEGACY_PREFS_CLAIM_KEY } from '../auth/store';
+import { decidePicks } from '../local/pickMap';
+import { LEGACY_FLOOR } from '../sync/legacyFloor';
 
 export { LocalWriteError } from './tx';
 export type { RemoteEvent } from '../sync/facetMerge';
@@ -104,6 +107,23 @@ export const PREF_HOLD_MS = 30_000;
 const HELD_KEYS = new Set(['pref/recents', 'pref/case']);
 // Each write to one of these keys replaces the key's queued edit in place: only the latest value is worth sending.
 const COALESCED: ReadonlySet<string> = new Set<UserFacetFamily>(['pref/theme', 'pref/case', 'pref/recents', 'photo/pick']);
+
+export { LEGACY_FLOOR };
+
+/** What the device kept before the account kept it, mapped to the contract (src/local/legacyPush.ts readLegacy). */
+export interface LegacyValues {
+  /** pref/theme fields; absent at the app default. */
+  theme?: Record<string, unknown>;
+  /** pref/case fields; absent when every synced field is the default. */
+  look?: Record<string, unknown>;
+  /** pref/recents fields. */
+  recents?: Record<string, unknown>;
+  /** Head to derivative_id, oldest first. */
+  picks: ReadonlyMap<string, string>;
+}
+
+// A one-time row in these states has not reached the account: the device keeps what it carried (REJECTED: S1, never).
+const KEEP_STATES: ReadonlySet<OutboxState> = new Set<OutboxState>(['PENDING', 'IN_FLIGHT', 'REJECTED']);
 
 // A held edit stamped in the future (the wall clock went back) is due: a wrong clock never strands it.
 export const isHeld = (e: OutboxEntry, now: number): boolean => HELD_KEYS.has(e.facet_key) && e.created_at <= now && now - e.created_at < PREF_HOLD_MS;
@@ -740,6 +760,111 @@ export class UserStore {
 
   listProducts(): Promise<ProductRecord[]> {
     return readTx(this.db, ['products'], (tx) => tx.objectStore('products').getAll(this.subRange()));
+  }
+
+  // ---------------------------------------------------------------- the one-time push (SC-MOBILE-PREFS PR-4)
+
+  /**
+   * Queue what the device kept (`legacy`) for this account, once, in ONE transaction with the check of what the account
+   * holds and the record that it was queued (A6, F4): a second tab or a run after a crash finds it queued and does nothing.
+   * Nothing is queued, and nothing recorded, while a replay is owed (F7): the replica is not the account's yet.
+   * - Owner rule: the theme and the look go to the first account the device pushes for (D2, the `auth` claim, recorded
+   *   here whatever goes); the recent searches only to the account the device's images belong to (SHOWC-U6a); the picks
+   *   are this account's own record.
+   * - Only keys with no event at all here, live or tombstoned; a pick only for a figure no head of whose card holds one,
+   *   written under the card's head.
+   * - Minted at the floor (LEGACY_FLOOR), each its own group, never held: the push batches them 100 at a time.
+   * - A value the contract would refuse is dropped alone.
+   * Answers how many rows it queued, or undefined when it queued nothing because it ran before or a replay is owed.
+   */
+  async enqueueLegacy(legacy: LegacyValues): Promise<{ queued: number } | undefined> {
+    const at = new Date(this.clock.wallMs());
+    const tz = deviceTimeZone(this.timeZone);
+    const floor = `${LEGACY_FLOOR}#0000000000#${this.deviceId}`;
+    return runTx(this.db, ['facets', 'outbox', 'sync_meta', 'products', 'auth'], async (wide) => {
+      const tx = wide as unknown as Stores;
+      const meta = await this.readMeta(tx);
+      if (meta.legacy_push !== undefined || meta.replay_owed === true) return undefined;
+      const auth = wide.objectStore('auth');
+      const owner = (await auth.get(IMAGES_OWNER_KEY)) as { sub?: string | null } | undefined;
+      const claim = (await auth.get(LEGACY_PREFS_CLAIM_KEY)) as { sub?: string } | undefined;
+      if (claim === undefined) await auth.put({ sub: this.sub }, LEGACY_PREFS_CLAIM_KEY);
+      const first = claim === undefined || claim.sub === this.sub;
+      const recents = owner?.sub === this.sub;
+      const writes: [string, Record<string, unknown>][] = [];
+      if (first && legacy.theme !== undefined) writes.push(['pref/theme', legacy.theme]);
+      if (first && legacy.look !== undefined) writes.push(['pref/case', legacy.look]);
+      if (recents && legacy.recents !== undefined) writes.push(['pref/recents', legacy.recents]);
+      if (legacy.picks.size > 0) {
+        const rows = (await tx.objectStore('facets').getAll(this.subRange())).filter((f) => f.family === 'photo/pick');
+        const decided = decidePicks(await wide.objectStore('products').getAll(this.subRange()), rows);
+        const byFigure = new Map<string, string>();
+        for (const [head, id] of legacy.picks) {
+          if (decided.covered.has(head)) continue;
+          const figure = decided.displayOf(head);
+          // the newest of two kept picks under one card: the record lists them oldest first
+          byFigure.delete(figure);
+          byFigure.set(figure, id);
+        }
+        for (const [figure, id] of byFigure) writes.push([`photo/${figure}/pick`, { derivative_id: id }]);
+      }
+      const outbox = tx.objectStore('outbox');
+      const ids: number[] = [];
+      for (const [key, fields] of writes) {
+        const parsed = parseUserFacetKey(key);
+        if (parsed === undefined) continue;
+        let payload: string;
+        try {
+          payload = buildPayload(parsed.family, fields, at, tz);
+        } catch {
+          continue; // a value the contract refuses goes nowhere
+        }
+        const rec = await this.facet(tx, key);
+        if (rec.value !== null || rec.known !== null) continue;
+        const entry: OutboxEntry = {
+          sub: this.sub,
+          facet_key: key,
+          op: 'upsert',
+          payload,
+          edit_version: floor,
+          base_version: null,
+          basis: meta.cursor,
+          state: 'PENDING',
+          attempts: 0,
+          // never held (PREF_HOLD_MS): it waited long enough
+          created_at: 0,
+        };
+        const id = await outbox.add(entry);
+        await outbox.put({ ...entry, id, group: id });
+        rec.value = { version: floor, op: 'upsert', payload };
+        rec.pending_id = id;
+        rec.overwritten = null;
+        await tx.objectStore('facets').put(indexFacet(rec));
+        ids.push(id);
+      }
+      await tx.objectStore('sync_meta').put({ ...meta, legacy_push: { ids, recents } });
+      return { queued: ids.length };
+    });
+  }
+
+  /**
+   * The one-time push reached the account: every row it queued was answered APPLIED, STALE or DUPLICATE (a row an edit
+   * replaced in place counts as that edit). A REJECTED row never reached it (S1): the device keeps what it carried. Answers
+   * whether the kept recents were this account's; undefined while it is not answered, never queued, rejected, or done.
+   */
+  async legacyAnswered(): Promise<{ recents: boolean } | undefined> {
+    const pushed = (await this.getMeta()).legacy_push;
+    if (pushed === undefined || pushed.done === true) return undefined;
+    const rows = await readTx(this.db, ['outbox'], (tx) => Promise.all(pushed.ids.map((id) => tx.objectStore('outbox').get(id))));
+    return rows.some((e) => e !== undefined && e.sub === this.sub && KEEP_STATES.has(e.state)) ? undefined : { recents: pushed.recents };
+  }
+
+  /** The device's records the one-time push carried are gone: it is done. */
+  async markLegacyDone(): Promise<void> {
+    await runTx(this.db, ['sync_meta'], async (tx) => {
+      const meta = (await tx.objectStore('sync_meta').get(this.sub))!;
+      if (meta.legacy_push !== undefined) await tx.objectStore('sync_meta').put({ ...meta, legacy_push: { ...meta.legacy_push, done: true } });
+    });
   }
 
   // Refuses while any edit is unsynced: this device holds its only copy. The auth

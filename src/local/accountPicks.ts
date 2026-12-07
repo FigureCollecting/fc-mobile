@@ -121,7 +121,7 @@ export function writeAccountPick(sub: string, headId: string, address: string | 
   // re-added last: the newest pick (src/media/keptImages.ts keeps the newest first)
   picks.delete(shownAs);
   picks.set(shownAs, { pick: id, target: held?.picks.get(shownAs)?.target ?? shownAs, version: '' });
-  generation += 1;
+  const mine = ++generation;
   const shown: AccountPicks = { sub, picks, covered: new Set([...(held?.covered ?? []), shownAs, headId]) };
   accountPicks.value = shown;
   // The key is decided in the store, as it holds the cards and picks now: the deciding head's, else the card's head.
@@ -135,7 +135,9 @@ export function writeAccountPick(sub: string, headId: string, address: string | 
     })
     .catch(() => {
       // A failed write (out of space, the store closed or another account's, a key the store refuses): what was shown
-      // before it, then what the store holds.
+      // before it, then what the store holds. Not after a newer pick or load (FU-5): that one shows what holds, once its
+      // own write lands, and a read now would hide the newer pick until then.
+      if (generation !== mine) return;
       if (accountPicks.peek() === shown) accountPicks.value = before;
       if (localSession.peek() === session) void load(session, ++generation);
     });

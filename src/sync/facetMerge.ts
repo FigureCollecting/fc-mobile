@@ -7,6 +7,7 @@
 import { SERVER_DEVICE_ID, SyncOp, compareVersion, isCanonicalVersion, parseVersion, type SyncEvent } from '@figurecollecting/fc-api-contract';
 import type { FacetRecord, FacetValue } from '../storage/records';
 import { indexFacet } from './facetIndex';
+import { isFloorVersion } from './legacyFloor';
 
 export type RemoteEvent = Pick<SyncEvent, 'facetKey' | 'version' | 'op' | 'payload'>;
 
@@ -82,7 +83,10 @@ const NO_NOTICE = new Set(['pref/theme', 'pref/case', 'pref/recents']);
 
 /** Show `value`, recording the notice when it replaces this device's value with another device's. */
 export function show(rec: FacetRecord, value: FacetValue | null, deviceId: string): void {
-  if (!NO_NOTICE.has(rec.facet_key)) rec.overwritten = replacedMine(rec.value, value, deviceId) ?? rec.overwritten;
+  // A one-time push (SC-MOBILE-PREFS PR-4, the floor version) losing to the account is the account winning, by design:
+  // nothing the user did here was replaced (S2). An explicit pick replaced by another device's keeps its notice.
+  const legacy = rec.value !== null && isFloorVersion(rec.value.version);
+  if (!NO_NOTICE.has(rec.facet_key) && !legacy) rec.overwritten = replacedMine(rec.value, value, deviceId) ?? rec.overwritten;
   rec.value = value;
   indexFacet(rec);
 }

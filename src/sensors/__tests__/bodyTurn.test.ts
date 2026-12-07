@@ -92,6 +92,21 @@ describe('N5 item 4: the sign at screen rotations 0, 90 and 270', () => {
       expect(relativeLook(n, toScreen(bodyTurn(device(angle, beta), -20), angle)).yaw).toBeCloseTo(-20, 4);
     }
   });
+
+  // (a body turn about gravity reads the same in any consistent frame, so it alone cannot catch a rotation's sign; the
+  // screen's own axes can: a sideways tilt about the SCREEN's vertical and a tip back about its horizontal)
+  it.each([0, 90, 270])('screen at %i: a sideways tilt right is yaw +, the screen\'s top tipped back is pitch +', (angle) => {
+    for (const beta of [90, 45, 15]) {
+      const n = toScreen(device(angle, beta), angle);
+      expect(relativeLook(n, mul(n, about([0, 1, 0], -10))).yaw).toBeCloseTo(10, 2);
+      // the same tilts done on the DEVICE, about the screen's axes as the hand sees them
+      // (angle 90: the device turned a quarter counterclockwise, so the screen's up is the device's +x)
+      const screenUp: Vec3 = angle === 0 ? [0, 1, 0] : angle === 90 ? [1, 0, 0] : [-1, 0, 0];
+      const screenRight: Vec3 = angle === 0 ? [1, 0, 0] : angle === 90 ? [0, -1, 0] : [0, 1, 0];
+      expect(relativeLook(n, toScreen(mul(device(angle, beta), about(screenUp, -10)), angle)).yaw).toBeCloseTo(10, 2);
+      expect(relativeLook(n, toScreen(mul(device(angle, beta), about(screenRight, 8)), angle)).pitch).toBeCloseTo(8, 2);
+    }
+  });
 });
 
 describe('N5 item 5: the 12 deg cap is held, and it is ONE named constant (NAV-YAW-RANGE is a one-line change)', () => {

@@ -107,6 +107,12 @@ export interface SyncMeta {
    * the next pull replays the whole feed (replaceReplica) to get the account's list back. Until then the list is unknown.
    */
   replay_owed?: true;
+  /**
+   * SC-MOBILE-PREFS PR-4: the one-time push of what this device kept before the account kept it (src/local/legacyPush.ts)
+   * was queued for this account: the outbox rows it queued, whether the kept recent searches were this account's, and
+   * `done` once every row was answered and the device's records it pushed were removed. Never queued twice.
+   */
+  legacy_push?: { ids: number[]; recents: boolean; done?: true };
 }
 
 /**

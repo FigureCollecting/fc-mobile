@@ -2,6 +2,7 @@
 // and "Use for me" to keep the pick for this user; Info and the case follow (photoChoice.ts, useCollectionImages).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/preact';
+import { signal } from '@preact/signals';
 import type { Figure } from '@figurecollecting/fc-shared';
 import type { CachedImage } from '../../../media/keptImages';
 import { __resetPhotoChoices, readPhotoChoices, setPhotoChoice } from '../../../media/photoChoice';
@@ -25,7 +26,7 @@ const figure = (copies = 1): Figure =>
 beforeEach(() => {
   localStorage.clear();
   __resetPhotoChoices();
-  localSession.value = { sub: () => 'user-a' } as unknown as NonNullable<typeof localSession.value>;
+  localSession.value = { sub: () => 'user-a', status: signal('signed-in') } as unknown as NonNullable<typeof localSession.value>;
   photosOf.data = { photos: PHOTOS, refreshFailed: false };
   photosOf.isLoading = false;
 });
@@ -344,6 +345,15 @@ describe('PhotosSheet on the dev fixtures (?fxphotos=1)', () => {
   it('has no one to keep a pick for without a session off the fixtures: "Use for me" stays off', () => {
     localSession.value = undefined;
     render(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
+    fireEvent.click(tiles()[1]!);
+    expect(useForMe()).toBeDisabled();
+  });
+
+  it('D3: a session settled signed-out that still knows its sub shows no pick and keeps none', () => {
+    setPhotoChoice('user-a', HEAD, url('c'));
+    localSession.value = { sub: () => 'user-a', status: signal('signed-out') } as unknown as NonNullable<typeof localSession.value>;
+    render(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
+    expect(tiles()[0]!.getAttribute('aria-label')).toBe('Photo 1 of 3, the default, in use');
     fireEvent.click(tiles()[1]!);
     expect(useForMe()).toBeDisabled();
   });

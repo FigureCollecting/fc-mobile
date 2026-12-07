@@ -1,7 +1,10 @@
-// GALLERY-1 (Ross 10-18): the photo the user chose to display for a figure, kept per user on the device. The seam for the
-// synced facet that will replace it (a contract family, not built): readers ask this module, never storage.
+// GALLERY-1 (Ross 10-18): the photo the user chose to display for a figure, kept per user on the device: the device's own
+// record, which the account's picks (photo/{head}/pick) lie over (src/local/__tests__/accountPicks.test.ts). Readers ask
+// this module, never storage.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render } from '@testing-library/preact';
+import { signal } from '@preact/signals';
+import type { AuthStatus } from '../../auth/statusGate';
 import { MAX_PHOTO_CHOICES, PHOTO_CHOICES_KEY, readPhotoChoices, setPhotoChoice, usePhotoChoices, __resetPhotoChoices } from '../photoChoice';
 import { localSession } from '../../local/session';
 
@@ -104,7 +107,7 @@ describe('what it will and will not keep', () => {
 });
 
 describe('usePhotoChoices', () => {
-  const session = (sub: string | undefined) => ({ sub: () => sub }) as unknown as NonNullable<typeof localSession.value>;
+  const session = (sub: string | undefined) => ({ sub: () => sub, status: signal<AuthStatus>('signed-in') }) as unknown as NonNullable<typeof localSession.value>;
   const seen: ReadonlyMap<string, string>[] = [];
   function Probe() {
     seen.push(usePhotoChoices());

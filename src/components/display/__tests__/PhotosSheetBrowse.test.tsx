@@ -3,6 +3,7 @@
 // next and previous step through the photos, by buttons and by a swipe on the picture behind.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { signal } from '@preact/signals';
 import userEvent from '@testing-library/user-event';
 import type { Figure } from '@figurecollecting/fc-shared';
 import type { CachedImage } from '../../../media/keptImages';
@@ -25,7 +26,7 @@ let scrolled: Element[];
 beforeEach(() => {
   localStorage.clear();
   __resetPhotoChoices();
-  localSession.value = { sub: () => 'user-a' } as unknown as NonNullable<typeof localSession.value>;
+  localSession.value = { sub: () => 'user-a', status: signal('signed-in') } as unknown as NonNullable<typeof localSession.value>;
   photosOf.data = { photos: FIVE, refreshFailed: false };
   scrolled = [];
   Element.prototype.scrollIntoView = vi.fn(function (this: Element) {

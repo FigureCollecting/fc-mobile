@@ -1,9 +1,11 @@
 /**
  * NAV-LOGPOSE (handoff FINAL 11-17, section 6; plan U8): the source the Log-Pose orb's fine Look reads. Relative only:
  * the device's turn from a neutral taken at switch-on, in the screen's frame, as a yaw (turned right +) and a pitch
- * (looked up +), roll dropped. No compass and no location: a relative orientation is all it asks for.
- * - Which API: the Generic Sensor RelativeOrientationSensor (screen frame, 30 Hz) where its permission is not denied;
- *   else deviceorientation (iOS asks permission for it, inside the orb's click: askTilt); else none.
+ * (looked up +), measured against gravity (NAV-1127 N5: a body turn counts at any hold). No compass and no location: a
+ * relative orientation and gravity's direction are all it asks for.
+ * - Which API: the Generic Sensor RelativeOrientationSensor (screen frame, 30 Hz), with GravitySensor beside it for the
+ *   up axis, where their permission is not denied; else deviceorientation (Z-up; iOS asks permission for it, inside the
+ *   orb's click: askTilt); else none.
  * - Available only once a first real sample arrives within 1 s (probeTilt): a desktop's API with no hardware is none.
  * - The handlers only keep the latest sample; the orb's frame reads it (useTiltLook). Quaternions throughout, so a phone
  *   held upright (beta 90) has no gimbal lock.
@@ -127,20 +129,66 @@ export function smoothToward(from: { yaw: number; pitch: number }, to: { yaw: nu
 
 export type TiltKind = 'sensor' | 'event';
 
-/** A running source: its latest sample (null before one) and its stop. */
+/** A running source: its latest sample (null before one), the world's up in the screen frame now if it measures it, and its stop. */
 export interface TiltSource {
   readonly kind: TiltKind;
   latest(): Quat | null;
+  /** GravitySensor's latest reading as a unit vector (the sensor path); null where there is none (use upOf). */
+  up(): Vec3 | null;
   stop(): void;
 }
 
-/** The Generic Sensor this needs (not in TypeScript's DOM library). */
+/** The Generic Sensors this needs (not in TypeScript's DOM library). */
 interface OrientationSensor extends EventTarget {
   readonly quaternion: readonly number[] | null;
   start(): void;
   stop(): void;
 }
-type OrientationSensorCtor = new (opts: { frequency: number; referenceFrame: 'screen' | 'device' }) => OrientationSensor;
+type SensorOpts = { frequency: number; referenceFrame: 'screen' | 'device' };
+type OrientationSensorCtor = new (opts: SensorOpts) => OrientationSensor;
+interface GravityReader extends EventTarget {
+  readonly x: number | null;
+  readonly y: number | null;
+  readonly z: number | null;
+  start(): void;
+  stop(): void;
+}
+type GravityCtor = new (opts: SensorOpts) => GravityReader;
+const gravityCtor = (): GravityCtor | undefined => (globalThis as { GravitySensor?: GravityCtor }).GravitySensor;
+
+/**
+ * NAV-1127 N5: GravitySensor beside the orientation sensor, the up axis at a neutral (D8: the relative sensor's world
+ * need not be level). Optional: none, a constructor that throws, or its error leave `up` null and the orb on Z-up.
+ */
+function openGravity(): { up(): Vec3 | null; stop(): void } {
+  const none = { up: () => null, stop: () => {} };
+  const Gravity = gravityCtor();
+  if (!Gravity) return none;
+  let up: Vec3 | null = null;
+  let sensor: GravityReader;
+  try {
+    sensor = new Gravity({ frequency: TILT.hz, referenceFrame: 'screen' });
+  } catch {
+    return none;
+  }
+  const onReading = () => {
+    up = unit([sensor.x ?? Number.NaN, sensor.y ?? Number.NaN, sensor.z ?? Number.NaN]);
+  };
+  const onError = () => {
+    up = null;
+  };
+  sensor.addEventListener('reading', onReading);
+  sensor.addEventListener('error', onError);
+  sensor.start();
+  return {
+    up: () => up,
+    stop: () => {
+      sensor.removeEventListener('reading', onReading);
+      sensor.removeEventListener('error', onError);
+      sensor.stop();
+    },
+  };
+}
 /** iOS 13+ asks before deviceorientation reaches a page. */
 type PermissionAsker = { requestPermission?: () => Promise<string> };
 
@@ -173,13 +221,16 @@ export function openTilt(kind: TiltKind, heard: () => void, failed?: () => void)
     sensor.addEventListener('reading', onReading);
     sensor.addEventListener('error', onError);
     sensor.start();
+    const gravity = openGravity();
     return {
       kind,
       latest: () => latest,
+      up: gravity.up,
       stop: () => {
         sensor.removeEventListener('reading', onReading);
         sensor.removeEventListener('error', onError);
         sensor.stop();
+        gravity.stop();
       },
     };
   }
@@ -190,7 +241,7 @@ export function openTilt(kind: TiltKind, heard: () => void, failed?: () => void)
     heard();
   };
   window.addEventListener('deviceorientation', onEvent);
-  return { kind, latest: () => latest, stop: () => window.removeEventListener('deviceorientation', onEvent) };
+  return { kind, latest: () => latest, up: () => null, stop: () => window.removeEventListener('deviceorientation', onEvent) };
 }
 
 /** Whether the sensor's permissions are not denied (a query that cannot answer is no denial). */

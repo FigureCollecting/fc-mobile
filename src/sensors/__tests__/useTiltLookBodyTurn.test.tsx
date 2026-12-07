@@ -287,6 +287,18 @@ describe('the Generic Sensor path (Android): up from GravitySensor, in a sensor 
     expect(Math.abs(m.pitch())).toBeLessThan(0.5);
   });
 
+  it('a refusal by the drive (a thumb on the hat) takes a new neutral, and gravity\'s up with it', () => {
+    sensor();
+    const m = mount('sensor');
+    feed(m, reading(hold(90)), 66);
+    m.set.mockReturnValue(false);
+    feed(m, reading(hold(45)), 33);
+    m.set.mockReturnValue(true);
+    feed(m, reading(bodyTurn(hold(45), 20)), 1500);
+    expect(Math.abs(m.yaw() - WANT)).toBeLessThan(0.5);
+    expect(Math.abs(m.pitch())).toBeLessThan(0.5);
+  });
+
   it('item 7 (U8): OFF opens no gravity sensor; hidden and unmounted stop it with the orientation sensor', () => {
     sensor();
     const off = mount('sensor', false);

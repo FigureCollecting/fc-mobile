@@ -1,9 +1,11 @@
 /**
  * NAV-LOGPOSE (handoff FINAL 11-17, section 6; plan U8): the source the Log-Pose orb's fine Look reads. Relative only:
  * the device's turn from a neutral taken at switch-on, in the screen's frame, as a yaw (turned right +) and a pitch
- * (looked up +), roll dropped. No compass and no location: a relative orientation is all it asks for.
- * - Which API: the Generic Sensor RelativeOrientationSensor (screen frame, 30 Hz) where its permission is not denied;
- *   else deviceorientation (iOS asks permission for it, inside the orb's click: askTilt); else none.
+ * (looked up +), measured against gravity (NAV-1127 N5: a body turn counts at any hold). No compass and no location: a
+ * relative orientation and gravity's direction are all it asks for.
+ * - Which API: the Generic Sensor RelativeOrientationSensor (screen frame, 30 Hz), with GravitySensor beside it for the
+ *   up axis, where their permission is not denied; else deviceorientation (Z-up; iOS asks permission for it, inside the
+ *   orb's click: askTilt); else none.
  * - Available only once a first real sample arrives within 1 s (probeTilt): a desktop's API with no hardware is none.
  * - The handlers only keep the latest sample; the orb's frame reads it (useTiltLook). Quaternions throughout, so a phone
  *   held upright (beta 90) has no gimbal lock.
@@ -16,8 +18,25 @@ export type Quat = readonly [number, number, number, number];
  * Plan section 3 (starting values, to tune on the Fold): 1 deg of the device is 0.6 deg of the camera past a 1 deg dead
  * zone, capped at 12 deg of yaw and 8 of pitch; smoothed exponentially (tau, ms); the sensor's rate; the first sample's
  * wait. The camera's own cone still bounds the sum.
+ * - yawCapDeg: the ONE place the yaw cap lives (NAV-YAW-RANGE, open with Ross: his answer is this number).
+ * - leakTauMs (NAV-1127 N5): the heading drift leak's time constant. Inside the dead zone the neutral's heading eases to
+ *   the phone's, so a still phone's drift of d deg/s settles at d x tau (10 s: 0.05 deg/s settles at 0.5 deg, inside the
+ *   1 deg dead zone; drift up to deadDeg / tau = 0.1 deg/s never moves the view). Retune from H0 (D9). Faster drift is
+ *   its own unit after H0 (NAV-DRIFT).
+ * - rotateRollDeg (N5 B1): a hand roll about the screen's normal past this is the phone being turned to the other
+ *   orientation: at the screen's turn its offset is dropped, never folded in.
  */
-export const TILT = { gain: 0.6, deadDeg: 1, yawCapDeg: 12, pitchCapDeg: 8, tauMs: 80, hz: 30, firstSampleMs: 1000 } as const;
+export const TILT = {
+  gain: 0.6,
+  deadDeg: 1,
+  yawCapDeg: 12,
+  pitchCapDeg: 8,
+  tauMs: 80,
+  hz: 30,
+  firstSampleMs: 1000,
+  leakTauMs: 10_000,
+  rotateRollDeg: 30,
+} as const;
 
 const RAD = Math.PI / 180;
 
@@ -43,19 +62,83 @@ export function toScreen(q: Quat, angleDeg: number): Quat {
   return mul(q, [0, 0, Math.sin(h), Math.cos(h)]);
 }
 
+/** A 3-vector in the screen's frame (x right, y up the screen, z out of it toward the face). */
+export type Vec3 = readonly [number, number, number];
+
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const scaled = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
+/** `a` at length 1, or null when it is no direction (zero, NaN). */
+const unit = (a: Vec3): Vec3 | null => {
+  const n = Math.hypot(a[0], a[1], a[2]);
+  return n > 1e-9 ? scaled(a, 1 / n) : null;
+};
+/** The part of `a` square to the unit `n`, at length 1 (null when `a` lies along `n`). */
+const square = (a: Vec3, n: Vec3) => unit([a[0] - n[0] * dot(a, n), a[1] - n[1] * dot(a, n), a[2] - n[2] * dot(a, n)]);
+/** The rotation by `rad` about the unit `axis`. */
+const turnAbout = (axis: Vec3, rad: number): Quat => [...scaled(axis, Math.sin(rad / 2)), Math.cos(rad / 2)] as unknown as Quat;
+
+/** The world's up (its +Z) in the frame of `q` (Z-up worlds: deviceorientation's by spec, Android's relative sensor in practice). */
+export function upOf(q: Quat): Vec3 {
+  const [x, y, z, w] = q;
+  // conj(q) applied to (0, 0, 1): the rotation matrix's third row
+  return [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
+}
+
 /**
- * The turn from `neutral` to `now` (deg): where the line out of the back of the screen points now, in the neutral's
- * frame. Yaw + is turned right, pitch + is looking up; a roll about that line moves neither.
+ * NAV-1127 N5 (R8 a): the turn from `neutral` to `now` (deg), measured against `up`, the world's up in the neutral's
+ * screen frame (gravity's at the neutral; else the neutral's Z-up). Yaw + is turned right, pitch + is looking up.
+ * The relative turn is split (swing-twist) into a twist about up, the body's turn (`heading`), and a swing square to up:
+ * - yaw = the heading + the swing about the screen's vertical, the latter weighted 1 / (1 + up . vertical): a body turn
+ *   and a sideways tilt then turn the view the same at ANY hold, and upright (up = the vertical) the turn counts once;
+ * - pitch = the swing about the screen's level horizontal, so a body turn leaks no pitch and leaning back is pitch.
  */
-export function relativeLook(neutral: Quat, now: Quat): { yaw: number; pitch: number } {
-  const r = mul(conj(neutral), now);
-  // r applied to (0, 0, -1): minus the rotation matrix's third column
-  const [x, y, z, w] = r;
-  const vx = -2 * (x * z + w * y);
-  const vy = -2 * (y * z - w * x);
-  const vz = -(1 - 2 * (x * x + y * y));
+export function relativeLook(neutral: Quat, now: Quat, up?: Vec3): { yaw: number; pitch: number; heading: number } {
+  let r = mul(conj(neutral), now);
+  if (r[3] < 0) r = [-r[0], -r[1], -r[2], -r[3]];
+  const u = (up && unit(up)) ?? unit(upOf(neutral))!;
+  const twist = 2 * Math.atan2(dot(r as unknown as Vec3, u), r[3]);
+  const s = mul(conj(turnAbout(u, twist)), r);
+  // the swing as a rotation vector (its axis is square to up)
+  const sin = Math.hypot(s[0], s[1], s[2]);
+  const swing = sin < 1e-12 ? ([0, 0, 0] as Vec3) : scaled([s[0], s[1], s[2]], (2 * Math.atan2(sin, s[3])) / sin);
+  // the screen's level horizontal, and its vertical square to that (the phone on its side: the screen's y stands in)
+  const across = square([1, 0, 0], u) ?? square([0, 1, 0], u)!;
+  const vertical = square([0, 1, 0], across) ?? u;
+  // the weight 1 / (1 + up . vertical) stops at 1 once the screen's top tips below level (S1: toward 1 / 0 as the top
+  // points to the floor, a hand roll there read as a 23x turn, flipping sign across straight down)
+  const lean = Math.max(1, 1 + dot(u, vertical));
+  const lateral = twist + dot(swing, vertical) / lean;
   const deg = (v: number) => (Math.abs(v) < 1e-12 ? 0 : v / RAD);
-  return { yaw: deg(Math.atan2(vx, -vz)), pitch: deg(Math.atan2(vy, Math.hypot(vx, vz))) };
+  return { yaw: deg(-lateral), pitch: deg(dot(swing, across)), heading: deg(-twist) };
+}
+
+/**
+ * Against the relative sensor's heading drift (it has no compass): the neutral turned about `up` toward the current
+ * `heading` (deg, relativeLook's), closing 1 - e^(-dt / TILT.leakTauMs) of it. The orb leaks only while the turn is inside
+ * the dead zone, so the leak never moves the view.
+ */
+export function leakHeading(neutral: Quat, up: Vec3, heading: number, dtMs: number): Quat {
+  if (!(dtMs > 0)) return neutral;
+  const u = unit(up) ?? unit(upOf(neutral))!;
+  const k = 1 - Math.exp(-dtMs / TILT.leakTauMs);
+  return mul(neutral, turnAbout(u, -heading * RAD * k));
+}
+
+/** `g` (a direction in `now`'s screen frame, e.g. gravity read late) in the neutral's frame. */
+export function upAtNeutral(neutral: Quat, now: Quat, g: Vec3): Vec3 {
+  const r = mul(conj(neutral), now);
+  const v = mul(mul(r, [g[0], g[1], g[2], 0]), conj(r));
+  return [v[0], v[1], v[2]];
+}
+
+/**
+ * NAV-1127 N5 B1: how far the hand has turned the phone about the screen's normal since the neutral (deg, counter-
+ * clockwise +): the start of a portrait-to-landscape turn, which the OS's screen turn follows.
+ */
+export function screenRoll(neutral: Quat, now: Quat): number {
+  const [x, y, z, w] = mul(conj(neutral), now);
+  // the screen's x now, in the neutral's frame: the rotation's first column
+  return Math.atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z)) / RAD;
 }
 
 /** The device's turn (deg) as the camera's offset (deg): the dead zone taken off its edge, the gain, the caps. */
@@ -78,20 +161,72 @@ export function smoothToward(from: { yaw: number; pitch: number }, to: { yaw: nu
 
 export type TiltKind = 'sensor' | 'event';
 
-/** A running source: its latest sample (null before one) and its stop. */
+/** A running source: its latest sample (null before one), the world's up in the screen frame now if it measures it, and its stop. */
 export interface TiltSource {
   readonly kind: TiltKind;
   latest(): Quat | null;
+  /** GravitySensor's latest reading as a unit vector (the sensor path); null where there is none (use upOf). */
+  up(): Vec3 | null;
   stop(): void;
 }
 
-/** The Generic Sensor this needs (not in TypeScript's DOM library). */
+/** The Generic Sensors this needs (not in TypeScript's DOM library). */
 interface OrientationSensor extends EventTarget {
   readonly quaternion: readonly number[] | null;
   start(): void;
   stop(): void;
 }
-type OrientationSensorCtor = new (opts: { frequency: number; referenceFrame: 'screen' | 'device' }) => OrientationSensor;
+type SensorOpts = { frequency: number; referenceFrame: 'screen' | 'device' };
+type OrientationSensorCtor = new (opts: SensorOpts) => OrientationSensor;
+interface GravityReader extends EventTarget {
+  readonly x: number | null;
+  readonly y: number | null;
+  readonly z: number | null;
+  start(): void;
+  stop(): void;
+}
+type GravityCtor = new (opts: SensorOpts) => GravityReader;
+const gravityCtor = (): GravityCtor | undefined => (globalThis as { GravitySensor?: GravityCtor }).GravitySensor;
+
+/**
+ * NAV-1127 N5: GravitySensor beside the orientation sensor, the up axis at a neutral (D8: the relative sensor's world
+ * need not be level). Optional: none, a constructor that throws, or its error leave `up` null and the orb on Z-up.
+ * Read in the DEVICE frame and turned into the screen's here, by the rule the orientation sensor's screen frame follows
+ * (toScreen): Chromium 151 turns GravitySensor's own 'screen' reading the other way at angles 90 and 270
+ * (evidence/probe/rot-frame-probe.out: upright landscape, the orientation upright but gravity pointing down the screen).
+ */
+function openGravity(): { up(): Vec3 | null; stop(): void } {
+  const none = { up: () => null, stop: () => {} };
+  const Gravity = gravityCtor();
+  if (!Gravity) return none;
+  let up: Vec3 | null = null;
+  let sensor: GravityReader;
+  try {
+    sensor = new Gravity({ frequency: TILT.hz, referenceFrame: 'device' });
+  } catch {
+    return none;
+  }
+  const onReading = () => {
+    const g = unit([sensor.x ?? Number.NaN, sensor.y ?? Number.NaN, sensor.z ?? Number.NaN]);
+    // v_screen = Rz(angle) v_device, as q_screen = q_device Rz(-angle)
+    const a = screenAngle() * RAD;
+    up = g === null ? null : [g[0] * Math.cos(a) - g[1] * Math.sin(a), g[0] * Math.sin(a) + g[1] * Math.cos(a), g[2]];
+  };
+  const onError = () => {
+    up = null;
+  };
+  sensor.addEventListener('reading', onReading);
+  sensor.addEventListener('error', onError);
+  sensor.start();
+  return {
+    up: () => up,
+    stop: () => {
+      sensor.removeEventListener('reading', onReading);
+      sensor.removeEventListener('error', onError);
+      sensor.stop();
+    },
+  };
+}
 /** iOS 13+ asks before deviceorientation reaches a page. */
 type PermissionAsker = { requestPermission?: () => Promise<string> };
 
@@ -99,7 +234,7 @@ const sensorCtor = (): OrientationSensorCtor | undefined => (globalThis as { Rel
 const eventCtor = (): PermissionAsker | undefined => (globalThis as { DeviceOrientationEvent?: PermissionAsker }).DeviceOrientationEvent;
 
 /** The screen's turn from upright (deg): screen.orientation, else the old window.orientation (iOS), else 0. */
-function screenAngle(): number {
+export function screenAngle(): number {
   const angle = (globalThis.screen as Screen | undefined)?.orientation?.angle;
   if (typeof angle === 'number') return angle;
   const old = (globalThis as { orientation?: number }).orientation;
@@ -124,13 +259,16 @@ export function openTilt(kind: TiltKind, heard: () => void, failed?: () => void)
     sensor.addEventListener('reading', onReading);
     sensor.addEventListener('error', onError);
     sensor.start();
+    const gravity = openGravity();
     return {
       kind,
       latest: () => latest,
+      up: gravity.up,
       stop: () => {
         sensor.removeEventListener('reading', onReading);
         sensor.removeEventListener('error', onError);
         sensor.stop();
+        gravity.stop();
       },
     };
   }
@@ -141,7 +279,7 @@ export function openTilt(kind: TiltKind, heard: () => void, failed?: () => void)
     heard();
   };
   window.addEventListener('deviceorientation', onEvent);
-  return { kind, latest: () => latest, stop: () => window.removeEventListener('deviceorientation', onEvent) };
+  return { kind, latest: () => latest, up: () => null, stop: () => window.removeEventListener('deviceorientation', onEvent) };
 }
 
 /** Whether the sensor's permissions are not denied (a query that cannot answer is no denial). */

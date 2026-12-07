@@ -41,6 +41,7 @@ import { diagIdsOn } from '../auth/diagIds';
 import { newTraceId } from '../auth/trace';
 import { IMAGES_OWNER_KEY, LEGACY_PREFS_CLAIM_KEY } from '../auth/store';
 import { decidePicks } from '../local/pickMap';
+import { LEGACY_FLOOR } from '../sync/legacyFloor';
 
 export { LocalWriteError } from './tx';
 export type { RemoteEvent } from '../sync/facetMerge';
@@ -107,12 +108,7 @@ const HELD_KEYS = new Set(['pref/recents', 'pref/case']);
 // Each write to one of these keys replaces the key's queued edit in place: only the latest value is worth sending.
 const COALESCED: ReadonlySet<string> = new Set<UserFacetFamily>(['pref/theme', 'pref/case', 'pref/recents', 'photo/pick']);
 
-/**
- * SC-MOBILE-PREFS PR-4 (P3): the instant every one-time push is minted at, before the preference and pick families were
- * accepted: every real account event outranks it, so the server answers STALE where the account holds any event, live or
- * tombstoned, even one that arrived after this device's Delta (proved against coordinator ae75d28).
- */
-export const LEGACY_FLOOR = '2026-11-21T00:00:00.000000Z';
+export { LEGACY_FLOOR };
 
 /** What the device kept before the account kept it, mapped to the contract (src/local/legacyPush.ts readLegacy). */
 export interface LegacyValues {
@@ -126,7 +122,8 @@ export interface LegacyValues {
   picks: ReadonlyMap<string, string>;
 }
 
-const LIVE_STATES: ReadonlySet<OutboxState> = new Set<OutboxState>(['PENDING', 'IN_FLIGHT']);
+// A one-time row in these states has not reached the account: the device keeps what it carried (REJECTED: S1, never).
+const KEEP_STATES: ReadonlySet<OutboxState> = new Set<OutboxState>(['PENDING', 'IN_FLIGHT', 'REJECTED']);
 
 // A held edit stamped in the future (the wall clock went back) is due: a wrong clock never strands it.
 export const isHeld = (e: OutboxEntry, now: number): boolean => HELD_KEYS.has(e.facet_key) && e.created_at <= now && now - e.created_at < PREF_HOLD_MS;
@@ -851,15 +848,15 @@ export class UserStore {
   }
 
   /**
-   * The one-time push is answered: every row it queued left PENDING and IN_FLIGHT (a row an edit replaced in place counts
-   * as that edit). Answers whether the kept recents were this account's; undefined while it is not answered, never queued,
-   * or done.
+   * The one-time push reached the account: every row it queued was answered APPLIED, STALE or DUPLICATE (a row an edit
+   * replaced in place counts as that edit). A REJECTED row never reached it (S1): the device keeps what it carried. Answers
+   * whether the kept recents were this account's; undefined while it is not answered, never queued, rejected, or done.
    */
   async legacyAnswered(): Promise<{ recents: boolean } | undefined> {
     const pushed = (await this.getMeta()).legacy_push;
     if (pushed === undefined || pushed.done === true) return undefined;
     const rows = await readTx(this.db, ['outbox'], (tx) => Promise.all(pushed.ids.map((id) => tx.objectStore('outbox').get(id))));
-    return rows.some((e) => e !== undefined && e.sub === this.sub && LIVE_STATES.has(e.state)) ? undefined : { recents: pushed.recents };
+    return rows.some((e) => e !== undefined && e.sub === this.sub && KEEP_STATES.has(e.state)) ? undefined : { recents: pushed.recents };
   }
 
   /** The device's records the one-time push carried are gone: it is done. */

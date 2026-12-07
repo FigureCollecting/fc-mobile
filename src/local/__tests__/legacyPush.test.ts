@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { ProductCardSchema, SyncOp, photoPickKey } from '@figurecollecting/fc-api-contract';
+import { ProductCardSchema, PushOutcome, PushResponseSchema, PushResultSchema, SyncOp, photoPickKey } from '@figurecollecting/fc-api-contract';
 import { MEDIA_PUBLIC_BASE_URL } from '../../media/address';
 import { PHOTO_CHOICES_KEY } from '../../media/photoChoice';
 import { CASE_PREFS_KEY } from '../../components/display/casePrefs';
@@ -386,6 +386,83 @@ describe('A6 the device records go only once the push is answered', () => {
     await r.engine.trigger('manual');
     expect(pushedKeys(server)).toEqual([]);
     expect(localStorage.getItem(PHOTO_CHOICES_KEY(SUB))).toBeNull();
+    r.engine.stop();
+  });
+});
+
+describe('PR-4 fix round 1 (challenger S1, S2, S3)', () => {
+  it('S1 (P2c) a floor pick the server REJECTS keeps the device record: the value reached no account', async () => {
+    legacy({ picks: { [H(1)]: at(id('a')) } });
+    const clock = new FakeClock(DECEMBER);
+    const server = new FakeCoordinator(clock.wall);
+    (server.sync as { push: FakeCoordinator['sync']['push'] }).push = async (req) => {
+      server.calls.push({ rpc: 'push', request: req, trace: undefined });
+      const events = (req as { events: Pushed[] }).events;
+      return create(PushResponseSchema, {
+        results: events.map((e) => create(PushResultSchema, { facetKey: e.facetKey, outcome: PushOutcome.REJECTED, reason: 'payload_invalid', version: '' })),
+      });
+    };
+    const r = await device(server, clock);
+    await r.engine.trigger('manual');
+    await r.engine.trigger('manual');
+    expect((await r.store.listOutbox()).map((e) => e.state)).toEqual(['REJECTED']);
+    expect(server.facets.has(photoPickKey(H(1)))).toBe(false);
+    expect(localStorage.getItem(PHOTO_CHOICES_KEY(SUB))).not.toBeNull();
+    expect((await r.store.getMeta()).legacy_push?.done).toBeUndefined();
+    r.engine.stop();
+  });
+
+  it('S2 (P2a) a floor pick answered STALE (another device picked after this Delta) raises no "replaced by another device" notice', async () => {
+    legacy({ picks: { [H(1)]: at(id('a')) } });
+    const clock = new FakeClock(DECEMBER);
+    const server = new FakeCoordinator(clock.wall);
+    const r = await rig({
+      server,
+      clock,
+      deps: {
+        afterPull: async (store) => {
+          const queued = await runLegacyPush(store);
+          // the race the floor closes: an explicit pick on another device lands between this Delta and this push
+          if (queued) server.write([up(photoPickKey(H(1)), { derivative_id: id('b') }, `2026-12-06T11:00:00.000000Z#0000000000#${OTHER_DEVICE}`)]);
+          return queued;
+        },
+      },
+    });
+    await r.engine.trigger('manual');
+    await r.engine.trigger('manual');
+    expect(JSON.parse(server.facets.get(photoPickKey(H(1)))!.payload).derivative_id).toBe(id('b'));
+    const rec = await r.store.getFacet(photoPickKey(H(1)));
+    expect(JSON.parse(rec!.value!.payload).derivative_id).toBe(id('b'));
+    expect(rec!.overwritten).toBeNull();
+    expect(r.engine.state.value.overwritten).toBe(0);
+    r.engine.stop();
+  });
+
+  it('S2: an explicit pick of this device replaced by another device\'s still raises the notice (the contract keeps it for picks)', async () => {
+    const clock = new FakeClock(DECEMBER);
+    const server = new FakeCoordinator(clock.wall);
+    const r = await device(server, clock);
+    await r.engine.write((s) => s.writeFacet(photoPickKey(H(1)), { derivative_id: id('a') }));
+    await r.engine.trigger('manual');
+    clock.advance(60_000);
+    server.now = clock.wall;
+    server.write([up(photoPickKey(H(1)), { derivative_id: id('b') }, `2026-12-06T12:01:00.000000Z#0000000000#${OTHER_DEVICE}`)]);
+    await r.engine.trigger('manual');
+    expect((await r.store.getFacet(photoPickKey(H(1))))!.overwritten).not.toBeNull();
+    r.engine.stop();
+  });
+
+  it('S3 (Q11) the kept recents stay on the device when they were another account\'s, after the push is done', async () => {
+    legacy({ recents: ['synthetic other account'], picks: { [H(1)]: at(id('a')) } });
+    const clock = new FakeClock(DECEMBER);
+    const server = new FakeCoordinator(clock.wall);
+    const r = await device(server, clock);
+    await ownImages(r, 'user-b');
+    await r.engine.trigger('manual');
+    expect((await r.store.getMeta()).legacy_push?.done).toBe(true);
+    expect(localStorage.getItem(PHOTO_CHOICES_KEY(SUB))).toBeNull();
+    expect(JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY)!)).toEqual(['synthetic other account']);
+    expect(pushedKeys(server)).toEqual([photoPickKey(H(1))]);
     r.engine.stop();
   });
 });

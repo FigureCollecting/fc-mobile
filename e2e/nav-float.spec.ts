@@ -610,7 +610,8 @@ for (const panel of FOLD8) {
  * fails the run. NAV-1127 N7 (Ross 11-27: the right set nudged left so a right drag reaches full speed; the hat 16 px
  * further in on the compact ring): open 11 of 122 (one more, reported to the orchestrator), sideways still within 29.
  * NAV-1127 N2 (Ross 11-27, the depth latch on the hat's lower-left shoulder, its hit area padded outward as the eye's):
- * sideways 32 of 139 (three more, reported to the orchestrator), open still 11.
+ * sideways 32 of 139 (four more than the 28 measured at the base, which unit A pinned at 29; reported to the
+ * orchestrator), open still 11.
  */
 const COVERED: Record<string, number> = { 'fold8-cover': 0, 'fold8-cover-sideways': 32, 'fold8-open': 11, 'fold8-open-rotated': 0 };
 for (const panel of FOLD8) {

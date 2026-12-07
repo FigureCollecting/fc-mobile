@@ -212,6 +212,33 @@ test('N2 acceptance 4: the Z rail held, the latch is refused with the cue (refus
   await fingers.up(1);
 });
 
+// chal SHOULD-1 (probe B1b): the latch's finger holds a slow approach still; a second finger dragged down on the hat never
+// takes the depth (a hijack would back the eye away at full rate)
+test('N2 acceptance 5: a second finger dragged down on the hat during a latch drive: the approach goes on, the knob still shows the latch finger', async ({ page }) => {
+  await openCase(page, COVER);
+  const l = await centreOf(latch(page));
+  const c = await centreOf(hat(page));
+  const fingers = await touchFingers(page);
+  await fingers.down(1, l.x, l.y);
+  await fingers.to(1, c.x, c.y, 8, 16);
+  await expect(hat(page)).toHaveAttribute('data-mode', 'depth');
+  // a slow approach: 8 px up, past the 3.6 px dead zone
+  await fingers.to(1, c.x, c.y - 8, 4, 16);
+  await settle(page, 300);
+  const z0 = (await cameraOf(page)).z;
+  await fingers.down(2, c.x + 24, c.y - 10);
+  await fingers.to(2, c.x + 24, c.y + 30, 8, 16);
+  await settle(page, 400);
+  const z1 = (await cameraOf(page)).z;
+  const knob = await hat(page).evaluate((h) => h.style.getPropertyValue('--hat-y'));
+  await fingers.up(2);
+  await fingers.up(1);
+  await settle(page);
+  expect(z1, 'still approaching: the second finger never drives the depth').toBeLessThan(z0);
+  expect(Number(knob), 'the knob still shows the latch finger (up)').toBeLessThan(0);
+  await expect(hat(page)).toHaveAttribute('data-mode', 'move');
+});
+
 test('N2 acceptance 5: a tap, and a still press, on the latch do nothing lasting', async ({ page }) => {
   await openCase(page, COVER);
   const start = await cameraOf(page);

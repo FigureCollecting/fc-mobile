@@ -374,6 +374,23 @@ describe('NAV-1127 N2 acceptance 5: no tap toggle', () => {
     expect(temp()).toBeNull();
   });
 
+  it('a second finger dragged on the hat during a latch drive never drives the depth (chal SHOULD-1, mutant C3)', () => {
+    const t = jogOf();
+    render(<NavHat jog={t} />);
+    place();
+    slideOn(2);
+    hatMove({ x: ON.x, y: ON.y - 12 }, 2);
+    expect(t.depth.start).toHaveBeenCalledWith(12 / DEPTH_FULL_PX);
+    const knob = hat().style.getPropertyValue('--hat-y');
+    // another finger (id 7) on the hat, dragged down: a hijack would back the eye away
+    hatMove({ x: ON.x + 20, y: ON.y + 30 }, 7);
+    hatMove({ x: ON.x + 20, y: ON.y + 60 }, 7);
+    for (const [r] of t.depth.rate.mock.calls as [number][]) expect(r).toBeGreaterThanOrEqual(0);
+    expect(t.depth.start).toHaveBeenCalledTimes(1);
+    expect(hat().style.getPropertyValue('--hat-y')).toBe(knob);
+    hatUp(ON, 2);
+  });
+
   it('a slide\'s press never counts as half of the hat\'s double tap', () => {
     const t = jogOf();
     render(<NavHat jog={t} />);

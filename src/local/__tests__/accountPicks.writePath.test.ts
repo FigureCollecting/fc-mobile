@@ -144,6 +144,37 @@ describe('S1 a pick made before the account\'s picks are read goes to the accoun
   });
 });
 
+describe('FU-5 a quick second pick after a first whose write fails', () => {
+  it('the second pick stays shown while its own write is still on its way', async () => {
+    const r = await withOlderPick();
+    publish(r);
+    await vi.waitFor(() => expect(accountPicks.value?.picks.get(HEAD)?.pick).toBe(id('a')));
+    const realWrite = r.engine.write.bind(r.engine);
+    let fail!: () => void;
+    let land!: () => void;
+    const failed = new Promise<void>((done) => (fail = done));
+    const landed = new Promise<void>((done) => (land = done));
+    vi.spyOn(r.engine, 'write')
+      .mockImplementationOnce(async () => {
+        await failed;
+        throw new Error('the store refused');
+      })
+      .mockImplementationOnce(async (fn) => {
+        await landed;
+        return realWrite(fn as never);
+      });
+    setPhotoChoice(SUB, OTHER, at(id('b')));
+    setPhotoChoice(SUB, HEAD, at(id('c')));
+    fail();
+    await settle();
+    expect(readPhotoChoices(SUB).get(HEAD)).toBe(at(id('c')));
+    land();
+    await vi.waitFor(() => expect(accountPicks.value?.picks.get(HEAD)?.version).toMatch(/^2026-12-/));
+    expect(readPhotoChoices(SUB).get(HEAD)).toBe(at(id('c')));
+    r.engine.stop();
+  });
+});
+
 describe('S2 the guards', () => {
   it('E4 (generation) a load that began before a pick and lands after it never shows the pre-pick state', async () => {
     const r = await withOlderPick();

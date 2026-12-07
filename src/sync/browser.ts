@@ -10,6 +10,7 @@ import type { AuthStatus } from '../auth/statusGate';
 import type { LocalDb } from '../storage/localDb';
 import { UserStore } from '../storage/userStore';
 import { SyncEngine, type CatalogCalls, type SyncCalls } from './engine';
+import { runLegacyPush } from '../local/legacyPush';
 
 /** What the engine needs of the auth session. */
 export interface SyncSession {
@@ -83,6 +84,8 @@ export function createBrowserSync(opts: BrowserSyncOptions): BrowserSync {
     pollMs: IDLE_POLL_MS,
     // a cold launch's first probe may time out while the radio warms (OFFLINE-BANNER-1)
     coldRetry: true,
+    // SC-MOBILE-PREFS PR-4: what the device kept before the account kept it goes once, after a complete pull
+    afterPull: (store) => runLegacyPush(store),
     ...(opts.window === undefined ? {} : { window: opts.window }),
     ...(opts.document === undefined ? {} : { document: opts.document }),
   });

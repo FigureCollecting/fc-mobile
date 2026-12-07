@@ -137,6 +137,12 @@ export interface SyncEngineDeps {
    */
   coldRetry?: boolean;
   document?: EventTarget & { visibilityState: DocumentVisibilityState };
+  /**
+   * Runs after every complete pull (Delta to has_more false, or the replay that replaced the replica), never after one cut
+   * off: SC-MOBILE-PREFS PR-4's one-time push (src/local/legacyPush.ts). When it queued anything, the pass pushes again,
+   * then runs it once more (the push answered, it removes what it carried).
+   */
+  afterPull?: (store: UserStore) => Promise<boolean>;
 }
 
 class ProtocolError extends Error {
@@ -474,6 +480,11 @@ export class SyncEngine {
       await this.probe(store);
       await this.drain(store, flush);
       await this.pull(store);
+      const after = this.deps.afterPull;
+      if (after !== undefined && (await after(store))) {
+        await this.drain(store, flush);
+        await after(store);
+      }
       await this.hydrateProducts(store);
       this.set({ lastSyncedAt: this.clock.wallMs(), lastError: null });
       return 'ok';

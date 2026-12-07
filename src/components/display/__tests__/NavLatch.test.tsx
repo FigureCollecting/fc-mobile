@@ -359,6 +359,21 @@ describe('NAV-1127 N2 acceptance 5: no tap toggle', () => {
     latchUp({ x: L.x + 12, y: L.y });
   });
 
+  it('one finger at a time: a second press on the latch, and another pointer\'s move, are not its slide', () => {
+    const t = jogOf();
+    render(<NavHat jog={t} />);
+    place();
+    latchDown(L, 2);
+    latchDown(L, 5);
+    latchMove(ON, 5);
+    expect(temp()).toBeNull();
+    latchMove(ON, 2);
+    expect(temp()).toBe('depth');
+    hatUp(ON, 2);
+    latchUp(L, 5);
+    expect(temp()).toBeNull();
+  });
+
   it('a slide\'s press never counts as half of the hat\'s double tap', () => {
     const t = jogOf();
     render(<NavHat jog={t} />);

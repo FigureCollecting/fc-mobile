@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/preact';
 import { useTiltLook } from '../useTiltLook';
-import { TILT, openTilt, quatOfEuler, shapeTilt, upOf, type Quat, type Vec3 } from '../relativeOrientation';
+import { TILT, openTilt, quatOfEuler, shapeTilt, toScreen, upOf, type Quat, type Vec3 } from '../relativeOrientation';
 import type { TiltDrive } from '../../stores/jog';
 import { handFrames } from '../../components/display/__tests__/freeDrivesScene';
 
@@ -110,13 +110,8 @@ beforeEach(() => {
   FakeGravity.made = [];
   FakeGravity.throws = null;
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
-  vi.stubGlobal('screen', {
-    orientation: Object.assign(new EventTarget(), {
-      get angle() {
-        return angle;
-      },
-    }),
-  });
+  // (a live getter: Object.assign would copy the getter's value once, freezing the angle at 0)
+  vi.stubGlobal('screen', { orientation: Object.defineProperty(new EventTarget(), 'angle', { get: () => angle }) });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -205,12 +200,30 @@ describe('the Generic Sensor path (Android): up from GravitySensor, in a sensor 
     FakeOrientation.made.at(-1)!.read(mul(W, q));
   };
 
-  it('the gravity sensor is opened beside it, in the screen frame at the same rate', () => {
+  it('the gravity sensor is opened beside it, in the DEVICE frame at the same rate', () => {
     sensor();
     mount('sensor');
     expect(FakeGravity.made).toHaveLength(1);
-    expect(FakeGravity.made[0].opts).toEqual({ frequency: TILT.hz, referenceFrame: 'screen' });
+    expect(FakeGravity.made[0].opts).toEqual({ frequency: TILT.hz, referenceFrame: 'device' });
     expect(FakeGravity.made[0].started).toBe(1);
+  });
+
+  it.each([
+    [0, [1, 0, 0]],
+    [90, [0, 1, 0]],
+    [180, [-1, 0, 0]],
+    [270, [0, -1, 0]],
+  ] as const)('gravity is turned into the screen frame by the orientation\'s own rule: at angle %i the device\'s +x is %j', (a, want) => {
+    angle = a;
+    sensor();
+    const src = openTilt('sensor', () => {});
+    FakeGravity.made[0].read([1, 0, 0]);
+    src.up()!.forEach((v, i) => expect(v).toBeCloseTo(want[i], 9));
+    // and it agrees with the orientation's frame: the screen-frame up of a device quaternion is the turned device up
+    const q = quatOfEuler(10, 50, 70);
+    FakeGravity.made[0].read(upOf(q));
+    src.up()!.forEach((v, i) => expect(v).toBeCloseTo(upOf(toScreen(q, a))[i], 1));
+    src.stop();
   });
 
   it.each([90, 45, 15])('items 1 and 3: held at %i deg in a tipped sensor world, a 20 deg body turn is 11.4 deg (+-0.5), no pitch', (beta) => {
@@ -273,12 +286,12 @@ describe('the Generic Sensor path (Android): up from GravitySensor, in a sensor 
     expect(openTilt('event', () => {}).up()).toBeNull();
   });
 
-  it('item 7: re-neutralised on rotation, the new up is gravity\'s THEN (an upright up kept would misread a 45 deg hold)', () => {
+  it('item 7: the Fold opened (a resize, no roll): folded and re-neutralised, the new up gravity\'s THEN (an upright up kept would misread a 45 deg hold)', () => {
     sensor();
     const m = mount('sensor');
     feed(m, reading(hold(90)), 66);
     act(() => {
-      (screen.orientation as unknown as EventTarget).dispatchEvent(new Event('change'));
+      window.dispatchEvent(new Event('resize'));
     });
     expect(m.drive.fold).toHaveBeenCalledTimes(1);
     feed(m, reading(hold(45)), 33);
@@ -357,5 +370,168 @@ describe('item 6: a still phone\'s heading drift never slides the view (the leak
     feed(m, () => window.dispatchEvent(orientation(bodyTurn(hold(45), 0.8))), 30_000);
     feed(m, () => window.dispatchEvent(orientation(hold(45))), 3000);
     expect(Math.abs(m.yaw())).toBe(0);
+  });
+});
+
+// --- challenge round 1 ------------------------------------------------------------------------------------------------
+
+/** The offset each fold kept in the pose (the drive's last set when fold was called), in camera degrees. */
+function foldsKept(m: ReturnType<typeof mount>): [number, number][] {
+  const kept: [number, number][] = [];
+  m.drive.fold.mockImplementation(() => {
+    const c = m.set.mock.calls.at(-1);
+    kept.push(c ? [c[0] / DEG, -c[1] / DEG] : [0, 0]);
+  });
+  return kept;
+}
+const rolled = (beta: number, roll: number): Quat => mul(hold(beta), about([0, 0, 1], roll));
+
+describe('B1: the hand turns the phone to landscape (a roll about the screen\'s normal), then the screen turns: nothing is kept', () => {
+  // the hand rolls 0 -> 90 over 0.6 s at 30 Hz, holds, then the OS turns the screen (angle 90): 'change', or 'resize' first
+  const roll = (m: ReturnType<typeof mount>, send: (q: Quat) => unknown, beta: number) => {
+    feed(m, () => send(hold(beta)), 66);
+    for (let r = 5; r <= 90; r += 5) feed(m, () => send(rolled(beta, r)), 33);
+    feed(m, () => send(rolled(beta, 90)), 500);
+  };
+  const screenTurns = (order: 'change' | 'resize-first') => {
+    act(() => {
+      if (order === 'resize-first') window.dispatchEvent(new Event('resize'));
+      angle = 90;
+      if (order === 'resize-first') window.dispatchEvent(new Event('resize'));
+      (screen.orientation as unknown as EventTarget).dispatchEvent(new Event('change'));
+    });
+  };
+
+  for (const order of ['change', 'resize-first'] as const) {
+    it.each([90, 45, 15])(`event path (iOS), ${order}, hold %i: no offset folded in; the view back to its pose; a body turn right then turns it right`, (beta) => {
+      const m = mount('event');
+      const kept = foldsKept(m);
+      const send = (q: Quat) => window.dispatchEvent(orientation(q));
+      roll(m, send, beta);
+      screenTurns(order);
+      for (const k of kept) expect(Math.hypot(k[0], k[1])).toBeLessThan(1e-9);
+      // the offset dropped: the drive's last word is zero
+      expect(m.set.mock.calls.at(-1)!.map(Math.abs)).toEqual([0, 0]);
+      feed(m, () => send(rolled(beta, 90)), 300);
+      expect(Math.abs(m.yaw()) + Math.abs(m.pitch())).toBe(0);
+      feed(m, () => send(bodyTurn(rolled(beta, 90), 20)), 1500);
+      expect(Math.abs(m.yaw() - WANT)).toBeLessThan(0.5);
+      expect(Math.abs(m.pitch())).toBeLessThan(0.5);
+    });
+  }
+
+  it.each([90, 45, 15])('sensor path (Android, screen-frame readings), hold %i: no offset folded in; then a body turn right turns it right', (beta) => {
+    vi.stubGlobal('RelativeOrientationSensor', FakeOrientation);
+    vi.stubGlobal('GravitySensor', FakeGravity);
+    const m = mount('sensor');
+    const kept = foldsKept(m);
+    // the orientation reads in the SCREEN's frame (the device's turn, less the screen's angle once it has turned);
+    // gravity in the device's
+    const send = (q: Quat) => {
+      FakeGravity.made[0].read(upOf(q));
+      FakeOrientation.made[0].read(toScreen(q, angle));
+    };
+    roll(m, send, beta);
+    screenTurns('resize-first');
+    for (const k of kept) expect(Math.hypot(k[0], k[1])).toBeLessThan(1e-9);
+    feed(m, () => send(rolled(beta, 90)), 300);
+    expect(Math.abs(m.yaw()) + Math.abs(m.pitch())).toBe(0);
+    feed(m, () => send(bodyTurn(rolled(beta, 90), 20)), 1500);
+    expect(Math.abs(m.yaw() - WANT)).toBeLessThan(0.5);
+  });
+
+  it('a real turn held, then the Fold opened (a resize, no roll, the angle unchanged): the turn is folded in and kept, as U8', () => {
+    const m = mount('event');
+    const kept = foldsKept(m);
+    feed(m, () => window.dispatchEvent(orientation(hold(45))), 66);
+    feed(m, () => window.dispatchEvent(orientation(bodyTurn(hold(45), 10))), 1500);
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(kept).toHaveLength(1);
+    expect(kept[0][0]).toBeCloseTo((10 - TILT.deadDeg) * TILT.gain, 4);
+  });
+});
+
+describe('S2: heading drift, against base and against a held turn (TILT.driftDegS, rate over TILT.driftRateTauMs)', () => {
+  /** The sensor's heading = the true heading + a creep of `rate` deg/s; returns every camera yaw sent. */
+  const trace = (beta: number, rate: number, truth: (t: number) => number, ms: number) => {
+    const m = mount('event');
+    let t = 0;
+    const yaws: number[] = [];
+    feed(
+      m,
+      () => {
+        window.dispatchEvent(orientation(bodyTurn(hold(beta), truth(t) + (rate * t) / 1000)));
+        t += 33;
+        const c = m.set.mock.calls.at(-1);
+        if (c) yaws.push(c[0] / DEG);
+      },
+      ms,
+    );
+    return { m, yaws };
+  };
+
+  it.each([90, 45, 15])('still 60 s at hold %i, creeping 0.2 deg/s (12 deg in all; base slid 4.46 at 45): the view never moves', (beta) => {
+    const { yaws } = trace(beta, 0.2, () => 0, 60_000);
+    expect(Math.max(...yaws.map(Math.abs))).toBe(0);
+  });
+
+  it('a 20 deg turn held 40 s while creeping 0.05 deg/s, then back to centre and still 30 s: no drift left (base 0.86)', () => {
+    const { yaws } = trace(45, 0.05, (t) => (t < 300 ? 0 : t < 40_300 ? Math.min(20, ((t - 300) / 300) * 20) : t < 40_600 ? 20 - ((t - 40_300) / 300) * 20 : 0), 70_600);
+    const atReturn = yaws.slice(-900);
+    expect(Math.max(...atReturn.map(Math.abs))).toBeLessThan(0.1);
+  });
+
+  it('a 15 deg turn held 30 s (no drift) stays put: the absorption never fights a held turn', () => {
+    const { yaws } = trace(45, 0, (t) => (t < 300 ? 0 : Math.min(15, ((t - 300) / 300) * 15)), 31_000);
+    const held = yaws.slice(-880);
+    const want = (15 - TILT.deadDeg) * TILT.gain;
+    expect(Math.min(...held)).toBeCloseTo(want, 6);
+    expect(Math.max(...held)).toBeCloseTo(want, 6);
+  });
+
+  it.each([0.5, 1, 2, 5])('a deliberate turn at %f deg/s to 15 deg loses under 0.5 deg of view', (rate) => {
+    const ms = (15 / rate) * 1000;
+    const { yaws } = trace(45, 0, (t) => Math.min(15, (rate * t) / 1000), ms + 2000);
+    const lost = (15 - TILT.deadDeg) * TILT.gain - yaws.at(-1)!;
+    expect(lost).toBeGreaterThanOrEqual(0);
+    expect(lost).toBeLessThan(0.5);
+  });
+});
+
+describe('S3: gravity\'s first reading after the orientation\'s (the two sensors start apart)', () => {
+  const W = about([1, 0, 0], 25);
+  it.each([90, 45, 15])('hold %i, the sensor world tipped 25 deg, gravity one frame late: a 20 deg body turn is still 11.4 (+-0.5)', (beta) => {
+    vi.stubGlobal('RelativeOrientationSensor', FakeOrientation);
+    vi.stubGlobal('GravitySensor', FakeGravity);
+    const m = mount('sensor');
+    feed(m, () => FakeOrientation.made[0].read(mul(W, hold(beta))), 33);
+    feed(
+      m,
+      () => {
+        FakeGravity.made[0].read(upOf(bodyTurn(hold(beta), 20)));
+        FakeOrientation.made[0].read(mul(W, bodyTurn(hold(beta), 20)));
+      },
+      1500,
+    );
+    expect(Math.abs(m.yaw() - WANT)).toBeLessThan(0.5);
+    expect(Math.abs(m.pitch())).toBeLessThan(0.5);
+  });
+});
+
+describe('S4: up is the NEUTRAL\'s, not gravity read live each frame', () => {
+  it('lean back 12 and turn 20 at hold 45 (gravity read live in the moved frame): yaw and pitch exact to 0.02', () => {
+    vi.stubGlobal('RelativeOrientationSensor', FakeOrientation);
+    vi.stubGlobal('GravitySensor', FakeGravity);
+    const m = mount('sensor');
+    const send = (q: Quat) => () => {
+      FakeGravity.made[0].read(upOf(q));
+      FakeOrientation.made[0].read(q);
+    };
+    feed(m, send(hold(45)), 66);
+    feed(m, send(bodyTurn(mul(about([1, 0, 0], 12), hold(45)), 20)), 1500);
+    expect(m.yaw()).toBeCloseTo(WANT, 2);
+    expect(m.pitch()).toBeCloseTo((12 - TILT.deadDeg) * TILT.gain, 2);
   });
 });

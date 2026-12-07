@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import fc from 'fast-check';
-import { TILT, leakHeading, quatOfEuler, relativeLook, shapeTilt, toScreen, upOf, type Quat, type Vec3 } from '../relativeOrientation';
+import { TILT, leakHeading, quatOfEuler, relativeLook, screenRoll, shapeTilt, toScreen, upAtNeutral, upOf, type Quat, type Vec3 } from '../relativeOrientation';
 import { propertySeed } from '../../test/propertySeed';
 
 // NAV-1127 N5 (R8 a): a body turn (about gravity) turns the view the same as a sideways tilt, at ANY hold of the phone.
@@ -170,6 +170,61 @@ describe('the up axis: gravity\'s, not the sensor world\'s Z (D8: the relative s
     const now = bodyTurn(n, 20);
     const neg = now.map((v) => -v) as unknown as Quat;
     expect(relativeLook(n, neg).yaw).toBeCloseTo(20, 6);
+  });
+});
+
+describe('S1: the screen\'s top toward the floor (up -> minus the screen\'s vertical): no singularity, no flip', () => {
+  /** The phone at `beta`, rolled `roll` about the screen's normal in the hand. */
+  const rolled = (beta: number, roll: number): Quat => mul(hold(beta), about([0, 0, 1], roll));
+  it('a slow hand roll (0 -> 10 deg in 0.1 steps) at every hold from -60 through -90 to -120: no camera step over 1 deg', () => {
+    let worst = 0;
+    for (let beta = -60; beta >= -120; beta -= 0.5) {
+      let prev = 0;
+      for (let r = 0.1; r <= 10.001; r += 0.1) {
+        const y = shapeTilt(relativeLook(hold(beta), rolled(beta, r))).yaw;
+        worst = Math.max(worst, Math.abs(y - prev));
+        prev = y;
+      }
+    }
+    expect(worst).toBeLessThan(1);
+  });
+
+  it('a 5 deg sideways tilt with a 2 deg hand roll, swept across the holds -60 -> -120 in 0.25 steps: no camera step over 1 deg (no flip at -90)', () => {
+    let worst = 0;
+    let prev: number | null = null;
+    for (let beta = -60; beta >= -120; beta -= 0.25) {
+      const y = shapeTilt(relativeLook(hold(beta), mul(rolled(beta, 2), about([0, 1, 0], -5)))).yaw;
+      if (prev !== null) worst = Math.max(worst, Math.abs(y - prev));
+      prev = y;
+    }
+    expect(worst).toBeLessThan(1);
+  });
+
+  it('a body turn there is still exact (it is all twist): 20 deg at holds -60, -85, -90, -120', () => {
+    for (const beta of [-60, -85, -90, -120]) {
+      const look = relativeLook(hold(beta), bodyTurn(hold(beta), 20));
+      expect(look.yaw).toBeCloseTo(20, 6);
+      expect(Math.abs(look.pitch)).toBeLessThan(1e-6);
+    }
+  });
+});
+
+describe('screenRoll: the hand turning the phone about the screen\'s normal (the start of a portrait-to-landscape turn)', () => {
+  it('a 90 deg roll reads 90 at any hold; a body turn upright and a lean read 0', () => {
+    for (const beta of [90, 45, 15]) {
+      expect(screenRoll(hold(beta), mul(hold(beta), about([0, 0, 1], 90)))).toBeCloseTo(90, 6);
+      expect(screenRoll(hold(beta), mul(hold(beta), about([0, 0, 1], -35)))).toBeCloseTo(-35, 6);
+      expect(screenRoll(hold(beta), lean(hold(beta), 10))).toBeCloseTo(0, 6);
+    }
+    expect(screenRoll(hold(90), bodyTurn(hold(90), 20))).toBeCloseTo(0, 6);
+  });
+});
+
+describe('upAtNeutral: gravity read now, carried into the neutral\'s frame (gravity late to start)', () => {
+  it('a reading taken after a lean and a turn gives the neutral\'s own up', () => {
+    const n = hold(45);
+    const now = bodyTurn(lean(n, 12), 17);
+    upAtNeutral(n, now, upOf(now)).forEach((v, i) => expect(v).toBeCloseTo(upOf(n)[i], 9));
   });
 });
 

@@ -440,6 +440,20 @@ describe('B1: the hand turns the phone to landscape (a roll about the screen\'s 
     expect(Math.abs(m.yaw() - WANT)).toBeLessThan(0.5);
   });
 
+  it('the screen\'s angle changed after a roll short of TILT.rotateRollDeg (20 deg): still dropped, never folded in', () => {
+    const m = mount('event');
+    const kept = foldsKept(m);
+    feed(m, () => window.dispatchEvent(orientation(hold(45))), 66);
+    feed(m, () => window.dispatchEvent(orientation(rolled(45, 20))), 1500);
+    expect(Math.abs(m.yaw())).toBeGreaterThan(1);
+    act(() => {
+      angle = 90;
+      (screen.orientation as unknown as EventTarget).dispatchEvent(new Event('change'));
+    });
+    expect(kept).toHaveLength(0);
+    expect(m.set.mock.calls.at(-1)!.map(Math.abs)).toEqual([0, 0]);
+  });
+
   it('a real turn held, then the Fold opened (a resize, no roll, the angle unchanged): the turn is folded in and kept, as U8', () => {
     const m = mount('event');
     const kept = foldsKept(m);

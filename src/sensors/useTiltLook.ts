@@ -22,7 +22,6 @@ import {
   screenAngle,
   screenRoll,
   shapeTilt,
-  shiftHeading,
   smoothToward,
   upAtNeutral,
   upOf,
@@ -52,10 +51,8 @@ export function useTiltLook(drive: TiltDrive, active: boolean, kind: TiltKind | 
     // the world's up in the neutral's screen frame, taken with it (measured: gravity's, else Z-up until gravity reads)
     let up: Vec3 = [0, 0, 1];
     let measured = false;
-    // the screen's angle at the neutral (B1), and the heading's last value and smoothed rate (deg/s; S2 drift)
+    // the screen's angle at the neutral (B1)
     let angleAt = 0;
-    let heading: number | null = null;
-    let rate = 0;
     let shown: TiltShown = ZERO;
     let last = 0;
     let frame: number | undefined;
@@ -72,8 +69,6 @@ export function useTiltLook(drive: TiltDrive, active: boolean, kind: TiltKind | 
       up = g ?? upOf(q);
       measured = g !== null;
       angleAt = screenAngle();
-      heading = null;
-      rate = 0;
     };
     const tick = (now: number) => {
       frame = undefined;
@@ -89,25 +84,11 @@ export function useTiltLook(drive: TiltDrive, active: boolean, kind: TiltKind | 
         const g = gravity();
         if (g) [up, measured] = [upAtNeutral(neutral, q, g), true];
       }
-      const dt = now - last;
-      let look = relativeLook(neutral, q, up);
-      if (heading !== null && dt > 0) {
-        // S2: a heading changing slower than TILT.driftDegS is drift: the neutral moves with it (a held turn, rate 0, never)
-        const dh = look.heading - heading;
-        rate += ((dh * 1000) / dt - rate) * (1 - Math.exp(-dt / TILT.driftRateTauMs));
-        if (Math.abs(rate) < TILT.driftDegS) {
-          neutral = shiftHeading(neutral, up, dh);
-          look = relativeLook(neutral, q, up);
-        }
-      }
-      // N5: inside the dead zone the neutral's heading eases to the phone's too; neither ever moves the view
-      if (Math.abs(look.yaw) < TILT.deadDeg) {
-        neutral = leakHeading(neutral, up, look.heading, dt);
-        look = relativeLook(neutral, q, up);
-      }
-      heading = look.heading;
+      const look = relativeLook(neutral, q, up);
+      // N5: inside the dead zone the neutral's heading eases to the phone's (drift); it never moves the view
+      if (Math.abs(look.yaw) < TILT.deadDeg) neutral = leakHeading(neutral, up, look.heading, now - last);
       const target = shapeTilt(look);
-      shown = smoothToward(shown, target, dt);
+      shown = smoothToward(shown, target, now - last);
       last = now;
       // the pose's pitch is + down; the device's look up is +
       if (!drive.set(shown.yaw * RAD, -shown.pitch * RAD)) {

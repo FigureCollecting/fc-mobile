@@ -485,7 +485,7 @@ describe('B1: the hand turns the phone to landscape (a roll about the screen\'s 
   });
 });
 
-describe('S2: heading drift, against base and against a held turn (TILT.driftDegS, rate over TILT.driftRateTauMs)', () => {
+describe('hand wobble never slides the view (recheck R1: zero-mean motion must stay zero-mean), hold 45, 60 s', () => {
   /** The sensor's heading = the true heading + a creep of `rate` deg/s; returns every camera yaw sent. */
   const trace = (beta: number, rate: number, truth: (t: number) => number, ms: number) => {
     const m = mount('event');
@@ -504,18 +504,21 @@ describe('S2: heading drift, against base and against a held turn (TILT.driftDeg
     return { m, yaws };
   };
 
-  it.each([90, 45, 15])('still 60 s at hold %i, creeping 0.2 deg/s (12 deg in all; base slid 4.46 at 45): the view never moves', (beta) => {
-    const { yaws } = trace(beta, 0.2, () => 0, 60_000);
-    expect(Math.max(...yaws.map(Math.abs))).toBe(0);
+  /** The view's mean over the last second (the wobble itself averages out; a slide does not). */
+  const lastSecond = (yaws: number[]) => yaws.slice(-30).reduce((a, b) => a + b, 0) / 30;
+
+  it('a still phone wobbling 1 deg at 2 Hz: at 60 s the view is within 0.1 deg of where it started (and never past 0.2)', () => {
+    const { yaws } = trace(45, 0, (t) => Math.sin((2 * Math.PI * 2 * t) / 1000), 60_000);
+    expect(Math.abs(lastSecond(yaws))).toBeLessThan(0.1);
+    expect(Math.max(...yaws.map(Math.abs))).toBeLessThan(0.2);
   });
 
-  it('a 20 deg turn held 40 s while creeping 0.05 deg/s, then back to centre and still 30 s: no drift left (base 0.86)', () => {
-    const { yaws } = trace(45, 0.05, (t) => (t < 300 ? 0 : t < 40_300 ? Math.min(20, ((t - 300) / 300) * 20) : t < 40_600 ? 20 - ((t - 40_300) / 300) * 20 : 0), 70_600);
-    const atReturn = yaws.slice(-900);
-    expect(Math.max(...atReturn.map(Math.abs))).toBeLessThan(0.1);
+  it('a 15 deg turn held with a 0.2 deg tremor at 10 Hz: at 60 s the view is within 0.1 deg of the held turn\'s', () => {
+    const { yaws } = trace(45, 0, (t) => (t < 300 ? (15 * t) / 300 : 15) + 0.2 * Math.sin((2 * Math.PI * 10 * t) / 1000), 60_000);
+    expect(Math.abs(lastSecond(yaws) - (15 - TILT.deadDeg) * TILT.gain)).toBeLessThan(0.1);
   });
 
-  it('a 15 deg turn held 30 s (no drift) stays put: the absorption never fights a held turn', () => {
+  it('a 15 deg turn held 30 s (no drift) stays put: the leak never fights a held turn', () => {
     const { yaws } = trace(45, 0, (t) => (t < 300 ? 0 : Math.min(15, ((t - 300) / 300) * 15)), 31_000);
     const held = yaws.slice(-880);
     const want = (15 - TILT.deadDeg) * TILT.gain;

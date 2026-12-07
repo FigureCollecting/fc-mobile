@@ -21,11 +21,8 @@ export type Quat = readonly [number, number, number, number];
  * - yawCapDeg: the ONE place the yaw cap lives (NAV-YAW-RANGE, open with Ross: his answer is this number).
  * - leakTauMs (NAV-1127 N5): the heading drift leak's time constant. Inside the dead zone the neutral's heading eases to
  *   the phone's, so a still phone's drift of d deg/s settles at d x tau (10 s: 0.05 deg/s settles at 0.5 deg, inside the
- *   1 deg dead zone; drift up to deadDeg / tau = 0.1 deg/s never moves the view). Retune from H0 (D9).
- * - driftDegS, driftRateTauMs (N5 S2): a heading that changes slower than driftDegS (its rate smoothed over
- *   driftRateTauMs) is drift, wherever the view is: the neutral moves with it, so a still phone's drift of up to 0.3 deg/s
- *   never shows, nor drift picked up while a turn is held; a held turn (rate 0) is never touched. A deliberate turn
- *   loses the part made before its smoothed rate passes driftDegS (about 0.1 to 0.3 deg). Retune from H0 (D9).
+ *   1 deg dead zone; drift up to deadDeg / tau = 0.1 deg/s never moves the view). Retune from H0 (D9). Faster drift is
+ *   its own unit after H0 (NAV-DRIFT).
  * - rotateRollDeg (N5 B1): a hand roll about the screen's normal past this is the phone being turned to the other
  *   orientation: at the screen's turn its offset is dropped, never folded in.
  */
@@ -38,8 +35,6 @@ export const TILT = {
   hz: 30,
   firstSampleMs: 1000,
   leakTauMs: 10_000,
-  driftDegS: 0.3,
-  driftRateTauMs: 500,
   rotateRollDeg: 30,
 } as const;
 
@@ -124,13 +119,9 @@ export function relativeLook(neutral: Quat, now: Quat, up?: Vec3): { yaw: number
  */
 export function leakHeading(neutral: Quat, up: Vec3, heading: number, dtMs: number): Quat {
   if (!(dtMs > 0)) return neutral;
-  return shiftHeading(neutral, up, heading * (1 - Math.exp(-dtMs / TILT.leakTauMs)));
-}
-
-/** The neutral turned about `up` by `deg` of heading (relativeLook's sign): the heading read from it drops by `deg`. */
-export function shiftHeading(neutral: Quat, up: Vec3, deg: number): Quat {
   const u = unit(up) ?? unit(upOf(neutral))!;
-  return mul(neutral, turnAbout(u, -deg * RAD));
+  const k = 1 - Math.exp(-dtMs / TILT.leakTauMs);
+  return mul(neutral, turnAbout(u, -heading * RAD * k));
 }
 
 /** `g` (a direction in `now`'s screen frame, e.g. gravity read late) in the neutral's frame. */

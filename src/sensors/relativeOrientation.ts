@@ -16,8 +16,12 @@ export type Quat = readonly [number, number, number, number];
  * Plan section 3 (starting values, to tune on the Fold): 1 deg of the device is 0.6 deg of the camera past a 1 deg dead
  * zone, capped at 12 deg of yaw and 8 of pitch; smoothed exponentially (tau, ms); the sensor's rate; the first sample's
  * wait. The camera's own cone still bounds the sum.
+ * - yawCapDeg: the ONE place the yaw cap lives (NAV-YAW-RANGE, open with Ross: his answer is this number).
+ * - leakTauMs (NAV-1127 N5): the heading drift leak's time constant. Inside the dead zone the neutral's heading eases to
+ *   the phone's, so a still phone's drift of d deg/s settles at d x tau (10 s: 0.05 deg/s settles at 0.5 deg, inside the
+ *   1 deg dead zone; drift up to deadDeg / tau = 0.1 deg/s never moves the view). Retune from H0 (D9).
  */
-export const TILT = { gain: 0.6, deadDeg: 1, yawCapDeg: 12, pitchCapDeg: 8, tauMs: 80, hz: 30, firstSampleMs: 1000 } as const;
+export const TILT = { gain: 0.6, deadDeg: 1, yawCapDeg: 12, pitchCapDeg: 8, tauMs: 80, hz: 30, firstSampleMs: 1000, leakTauMs: 10_000 } as const;
 
 const RAD = Math.PI / 180;
 
@@ -43,19 +47,64 @@ export function toScreen(q: Quat, angleDeg: number): Quat {
   return mul(q, [0, 0, Math.sin(h), Math.cos(h)]);
 }
 
+/** A 3-vector in the screen's frame (x right, y up the screen, z out of it toward the face). */
+export type Vec3 = readonly [number, number, number];
+
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const scaled = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
+/** `a` at length 1, or null when it is no direction (zero, NaN). */
+const unit = (a: Vec3): Vec3 | null => {
+  const n = Math.hypot(a[0], a[1], a[2]);
+  return n > 1e-9 ? scaled(a, 1 / n) : null;
+};
+/** The part of `a` square to the unit `n`, at length 1 (null when `a` lies along `n`). */
+const square = (a: Vec3, n: Vec3) => unit([a[0] - n[0] * dot(a, n), a[1] - n[1] * dot(a, n), a[2] - n[2] * dot(a, n)]);
+/** The rotation by `rad` about the unit `axis`. */
+const turnAbout = (axis: Vec3, rad: number): Quat => [...scaled(axis, Math.sin(rad / 2)), Math.cos(rad / 2)] as unknown as Quat;
+
+/** The world's up (its +Z) in the frame of `q` (Z-up worlds: deviceorientation's by spec, Android's relative sensor in practice). */
+export function upOf(q: Quat): Vec3 {
+  const [x, y, z, w] = q;
+  // conj(q) applied to (0, 0, 1): the rotation matrix's third row
+  return [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
+}
+
 /**
- * The turn from `neutral` to `now` (deg): where the line out of the back of the screen points now, in the neutral's
- * frame. Yaw + is turned right, pitch + is looking up; a roll about that line moves neither.
+ * NAV-1127 N5 (R8 a): the turn from `neutral` to `now` (deg), measured against `up`, the world's up in the neutral's
+ * screen frame (gravity's at the neutral; else the neutral's Z-up). Yaw + is turned right, pitch + is looking up.
+ * The relative turn is split (swing-twist) into a twist about up, the body's turn (`heading`), and a swing square to up:
+ * - yaw = the heading + the swing about the screen's vertical, the latter weighted 1 / (1 + up . vertical): a body turn
+ *   and a sideways tilt then turn the view the same at ANY hold, and upright (up = the vertical) the turn counts once;
+ * - pitch = the swing about the screen's level horizontal, so a body turn leaks no pitch and leaning back is pitch.
  */
-export function relativeLook(neutral: Quat, now: Quat): { yaw: number; pitch: number } {
-  const r = mul(conj(neutral), now);
-  // r applied to (0, 0, -1): minus the rotation matrix's third column
-  const [x, y, z, w] = r;
-  const vx = -2 * (x * z + w * y);
-  const vy = -2 * (y * z - w * x);
-  const vz = -(1 - 2 * (x * x + y * y));
+export function relativeLook(neutral: Quat, now: Quat, up?: Vec3): { yaw: number; pitch: number; heading: number } {
+  let r = mul(conj(neutral), now);
+  if (r[3] < 0) r = [-r[0], -r[1], -r[2], -r[3]];
+  const u = (up && unit(up)) ?? unit(upOf(neutral))!;
+  const twist = 2 * Math.atan2(dot(r as unknown as Vec3, u), r[3]);
+  const s = mul(conj(turnAbout(u, twist)), r);
+  // the swing as a rotation vector (its axis is square to up)
+  const sin = Math.hypot(s[0], s[1], s[2]);
+  const swing = sin < 1e-12 ? ([0, 0, 0] as Vec3) : scaled([s[0], s[1], s[2]], (2 * Math.atan2(sin, s[3])) / sin);
+  // the screen's level horizontal, and its vertical square to that (the phone on its side: the screen's y stands in)
+  const across = square([1, 0, 0], u) ?? square([0, 1, 0], u)!;
+  const vertical = square([0, 1, 0], across) ?? u;
+  const lean = 1 + dot(u, vertical);
+  const lateral = twist + (lean > 1e-6 ? dot(swing, vertical) / lean : 0);
   const deg = (v: number) => (Math.abs(v) < 1e-12 ? 0 : v / RAD);
-  return { yaw: deg(Math.atan2(vx, -vz)), pitch: deg(Math.atan2(vy, Math.hypot(vx, vz))) };
+  return { yaw: deg(-lateral), pitch: deg(dot(swing, across)), heading: deg(-twist) };
+}
+
+/**
+ * Against the relative sensor's heading drift (it has no compass): the neutral turned about `up` toward the current
+ * `heading` (deg, relativeLook's), closing 1 - e^(-dt / TILT.leakTauMs) of it. The orb leaks only while the turn is inside
+ * the dead zone, so the leak never moves the view.
+ */
+export function leakHeading(neutral: Quat, up: Vec3, heading: number, dtMs: number): Quat {
+  if (!(dtMs > 0)) return neutral;
+  const u = unit(up) ?? unit(upOf(neutral))!;
+  const k = 1 - Math.exp(-dtMs / TILT.leakTauMs);
+  return mul(neutral, turnAbout(u, -heading * RAD * k));
 }
 
 /** The device's turn (deg) as the camera's offset (deg): the dead zone taken off its edge, the gain, the caps. */

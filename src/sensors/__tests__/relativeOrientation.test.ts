@@ -46,18 +46,22 @@ describe('relativeLook: the turn from the neutral, in the screen frame', () => {
     const up = relativeLook(ID, about([1, 0, 0], 7));
     expect(up.pitch).toBeCloseTo(7, 6);
     expect(up.yaw).toBeCloseTo(0, 6);
-    // a roll about the line of sight (z) moves neither
-    const roll = relativeLook(ID, about([0, 0, 1], 30));
+    // held upright, a roll about the line of sight (z) moves neither
+    const upright = quatOfEuler(0, 90, 0);
+    const roll = relativeLook(upright, mul(upright, about([0, 0, 1], 30)));
     expect(roll.yaw).toBeCloseTo(0, 6);
     expect(roll.pitch).toBeCloseTo(0, 6);
+    // NAV-1127 N5: held flat, the same turn about z IS the body's turn about gravity: 30 deg left
+    expect(relativeLook(ID, about([0, 0, 1], 30)).yaw).toBeCloseTo(-30, 6);
   });
 
   it('relative to the neutral, wherever that was: the same turn from a phone held tipped and turned reads the same', () => {
     const neutral = mul(about([0, 0, 1], 40), about([1, 0, 0], 60));
     const r = relativeLook(neutral, mul(neutral, about([0, 1, 0], -5)));
-    expect(r.yaw).toBeCloseTo(5, 6);
-    expect(r.pitch).toBeCloseTo(0, 6);
-    expect(relativeLook(neutral, neutral)).toEqual({ yaw: 0, pitch: 0 });
+    // (N5: a sideways tilt off upright is split into twist and swing; it sums back to the tilt within 0.001 deg at 5 deg)
+    expect(r.yaw).toBeCloseTo(5, 3);
+    expect(Math.abs(r.pitch)).toBeLessThan(0.1);
+    expect(relativeLook(neutral, neutral)).toEqual({ yaw: 0, pitch: 0, heading: 0 });
   });
 
   it('no gimbal lock: held upright (beta 90) a small turn is a small yaw, never a 180 flip', () => {

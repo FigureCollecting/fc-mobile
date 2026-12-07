@@ -30,6 +30,8 @@ export function useTiltLook(drive: TiltDrive, active: boolean, kind: TiltKind | 
   useEffect(() => {
     if (!active || kind === null) return;
     let src: TiltSource | null = null;
+    // the running source's gravity (its up now, or null: Z-up)
+    let gravity: () => Vec3 | null = () => null;
     let neutral: Quat | null = null;
     // the world's up in the neutral's screen frame, taken with it
     let up: Vec3 = [0, 0, 1];
@@ -45,12 +47,11 @@ export function useTiltLook(drive: TiltDrive, active: boolean, kind: TiltKind | 
     };
     const tick = (now: number) => {
       frame = undefined;
-      const from = src;
-      const q = from?.latest();
-      if (!from || !q) return;
+      const q = src?.latest();
+      if (!q) return;
       if (neutral === null) {
         neutral = q;
-        up = from.up() ?? upOf(q);
+        up = gravity() ?? upOf(q);
         last = now;
         return;
       }
@@ -64,7 +65,7 @@ export function useTiltLook(drive: TiltDrive, active: boolean, kind: TiltKind | 
       if (!drive.set(shown.yaw * RAD, -shown.pitch * RAD)) {
         // a finger, a drive or an ease has the view, or a fold since: this orientation is the new neutral
         neutral = q;
-        up = from.up() ?? upOf(q);
+        up = gravity() ?? upOf(q);
         shown = ZERO;
         out.current.show(ZERO);
         return;
@@ -80,6 +81,7 @@ export function useTiltLook(drive: TiltDrive, active: boolean, kind: TiltKind | 
       if (src !== null || document.visibilityState === 'hidden') return;
       renew();
       src = openTilt(kind, heard, () => out.current.unavailable());
+      gravity = src.up;
       first = setTimeout(() => {
         if (src?.latest() == null) out.current.unavailable();
       }, TILT.firstSampleMs);

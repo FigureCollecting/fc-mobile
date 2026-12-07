@@ -156,6 +156,14 @@ describe('the up axis: gravity\'s, not the sensor world\'s Z (D8: the relative s
     expect(Math.abs(look.yaw)).toBeCloseTo(15, 6);
   });
 
+  it('held upside down (the screen\'s top straight down): the swing has no vertical to weigh; the twist alone, no NaN', () => {
+    const n = hold(-90);
+    upOf(n).forEach((v, i) => expect(v).toBeCloseTo([0, -1, 0][i], 9));
+    const look = relativeLook(n, bodyTurn(n, 15));
+    expect(Number.isFinite(look.yaw) && Number.isFinite(look.pitch)).toBe(true);
+    expect(Math.abs(look.yaw)).toBeCloseTo(15, 6);
+  });
+
   it('the same orientation is no turn; the quaternion\'s sign does not matter', () => {
     const n = hold(45);
     expect(relativeLook(n, n)).toEqual({ yaw: 0, pitch: 0, heading: 0 });
@@ -175,6 +183,13 @@ describe('leakHeading: the neutral eases toward the current heading (drift), nev
     const after = relativeLook(leaked, now, up);
     expect(after.heading).toBeCloseTo(before.heading * Math.exp(-1), 6);
     expect(after.pitch).toBeCloseTo(before.pitch, 6);
+  });
+
+  it('an up of no direction leaks about the neutral\'s Z-up', () => {
+    const n = hold(45);
+    const now = bodyTurn(n, 0.8);
+    const leaked = leakHeading(n, [0, 0, 0], relativeLook(n, now).heading, TILT.leakTauMs);
+    expect(relativeLook(leaked, now).heading).toBeCloseTo(0.8 * Math.exp(-1), 6);
   });
 
   it('no time (or a clock stepped back) leaks nothing', () => {

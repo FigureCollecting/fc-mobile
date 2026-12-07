@@ -261,6 +261,13 @@ describe('the Generic Sensor path (Android): up from GravitySensor, in a sensor 
     expect(src.up()).toBeNull();
     FakeGravity.made[0].read([0, 1, 0]);
     expect(src.up()).toEqual([0, 1, 0]);
+    // a reading with no values (a stopped sensor's nulls) is none too
+    for (const axis of ['x', 'y', 'z'] as const) {
+      FakeGravity.made[0].read([0, 1, 0]);
+      FakeGravity.made[0][axis] = null;
+      FakeGravity.made[0].dispatchEvent(new Event('reading'));
+      expect(src.up()).toBeNull();
+    }
     src.stop();
     expect(FakeGravity.made[0].stopped).toBe(1);
     expect(openTilt('event', () => {}).up()).toBeNull();

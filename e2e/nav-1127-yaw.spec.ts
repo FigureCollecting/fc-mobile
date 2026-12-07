@@ -19,6 +19,7 @@ test.beforeEach(({}, testInfo) => {
 test.use({ hasTouch: true, isMobile: true, deviceScaleFactor: FOLD8_DPR });
 
 const COVER = CASE_VIEWPORTS.find((v) => v.name === 'fold8-cover')!;
+const SIDE = CASE_VIEWPORTS.find((v) => v.name === 'fold8-cover-sideways')!;
 const DEG = Math.PI / 180;
 /** The camera's turn for a body turn of `deg` (past the dead zone at the gain, below the cap). */
 const viewTurn = (deg: number) => Math.min(TILT.yawCapDeg, (deg - TILT.deadDeg) * TILT.gain);
@@ -40,8 +41,9 @@ const upIn = ([x, y, z, w]: Quat) => [2 * (x * z - w * y), 2 * (y * z + w * x), 
  * The phone held `beta` deg back from flat with the body turned `right` deg, in a sensor world tipped `tip` deg from level
  * (the relative sensor's world need not be level: gravity says where up is).
  */
-async function pose(cdp: CDPSession, beta: number, right: number, tip = 0) {
-  const truth = quatOfEuler(-right, beta, 0);
+async function pose(cdp: CDPSession, beta: number, right: number, tip = 0, roll = 0) {
+  // (`roll`: the hand turning the phone about the screen's normal, counterclockwise +)
+  const truth = mul(quatOfEuler(-right, beta, 0), [0, 0, Math.sin((roll * DEG) / 2), Math.cos((roll * DEG) / 2)]);
   const [x, y, z, w] = mul(aboutX(tip), truth);
   await cdp.send('Emulation.setSensorOverrideReadings', { type: 'relative-orientation', reading: { quaternion: { x, y, z, w } } });
   const [ux, uy, uz] = upIn(truth);
@@ -88,12 +90,23 @@ async function openWithSensors(page: Page, beta: number, tip = 0): Promise<CDPSe
     }
   });
   await page.setViewportSize({ width: COVER.width, height: COVER.height });
+  // a real sensor streams: readings keep coming (a hair apart) until the probe has seen one, however loaded the box is
+  let streaming = true;
+  const stream = (async () => {
+    for (let i = 0; streaming; i++) {
+      await pose(cdp, beta, i % 2 ? 1e-4 : 0, tip);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  })();
   await page.goto('/?layout=case&fx=40');
   await page.waitForSelector('button.cab-figure');
   await expect(page.locator('#pre-splash')).toHaveCount(0, { timeout: 30_000 });
   await expect(hat(page)).toHaveCount(1);
   // the probe found the sensor (the orb shows only then) and stopped it
-  await expect(orb(page)).toHaveCount(1);
+  await expect(orb(page)).toHaveCount(1, { timeout: 15_000 });
+  streaming = false;
+  await stream;
+  await pose(cdp, beta, 0, tip);
   await expect.poll(async () => (await running(page)).RelativeOrientationSensorRunning).toBe(0);
   await settle(page, 300);
   return cdp;
@@ -157,24 +170,73 @@ test('N5 (D8): in a sensor world tipped 25 deg, gravity gives up: a 20 deg body 
   await bothRunning(page);
 });
 
-test('N5 items 6 and 9: 60 s still at hold 45, the heading creeping 0.05 deg/s (3 deg in all): the view never slides', async ({ page }) => {
-  test.setTimeout(150_000);
-  const cdp = await openWithSensors(page, 45);
-  await switchOn(page);
-  const c0 = await cameraOf(page);
-  const t0 = Date.now();
-  let worst = 0;
-  let creep = 0;
-  while (Date.now() - t0 < 60_000) {
-    creep = 0.05 * ((Date.now() - t0) / 1000);
-    await pose(cdp, 45, creep);
-    await page.waitForTimeout(100);
-    worst = Math.max(worst, Math.abs(((await cameraOf(page)).yaw - c0.yaw) / DEG));
-  }
-  expect(creep).toBeGreaterThan(2.9);
-  expect(worst).toBe(0);
-  await bothRunning(page);
-});
+for (const rate of [0.05, 0.2]) {
+  test(`N5 items 6 and 9: 60 s still at hold 45, the heading creeping ${rate} deg/s (${rate * 60} deg in all): the view never slides`, async ({ page }) => {
+    test.setTimeout(150_000);
+    const cdp = await openWithSensors(page, 45);
+    await switchOn(page);
+    const c0 = await cameraOf(page);
+    const t0 = Date.now();
+    let worst = 0;
+    let creep = 0;
+    while (Date.now() - t0 < 60_000) {
+      creep = rate * ((Date.now() - t0) / 1000);
+      await pose(cdp, 45, creep);
+      await page.waitForTimeout(100);
+      worst = Math.max(worst, Math.abs(((await cameraOf(page)).yaw - c0.yaw) / DEG));
+    }
+    expect(creep).toBeGreaterThan(rate * 58);
+    expect(worst).toBe(0);
+    await bothRunning(page);
+  });
+}
+
+// B1 (challenge round 1): the hand turns the phone a quarter counterclockwise at 30 Hz (a roll about the screen's normal,
+// which off upright reads partly as turn and pitch), then the screen turns to landscape (angle 90). Nothing it made is kept.
+for (const beta of [90, 45, 15]) {
+  test(`N5 item 7 (B1): held at ${beta} deg, the phone turned to landscape, then the screen: no offset kept; a body turn right then turns right`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const cdp = await openWithSensors(page, beta);
+    await switchOn(page);
+    const c0 = await cameraOf(page);
+    for (let r = 5; r <= 90; r += 5) {
+      await pose(cdp, beta, 0, 0, r);
+      await page.waitForTimeout(33);
+    }
+    // a real sensor keeps reading while the OS turns the screen
+    let feeding = true;
+    const feeder = (async () => {
+      while (feeding) {
+        await pose(cdp, beta, 0, 0, 90);
+        await page.waitForTimeout(33);
+      }
+    })();
+    await page.waitForTimeout(150);
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: SIDE.width, height: SIDE.height, deviceScaleFactor: FOLD8_DPR, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+    let worst = 0;
+    for (let i = 0; i < 20; i++) {
+      await page.waitForTimeout(100);
+      const c = await cameraOf(page);
+      worst = Math.max(worst, Math.abs((c.yaw - c0.yaw) / DEG), Math.abs((c.pitch - c0.pitch) / DEG));
+    }
+    feeding = false;
+    await feeder;
+    expect(await page.evaluate(() => screen.orientation.angle)).toBe(90);
+    // 2 s after the screen turned: the view is back on its pose, and stays there
+    const c1 = await cameraOf(page);
+    expect(Math.abs((c1.yaw - c0.yaw) / DEG)).toBeLessThan(0.05);
+    expect(Math.abs((c1.pitch - c0.pitch) / DEG)).toBeLessThan(0.05);
+    for (let i = 0; i < 20; i++) {
+      await pose(cdp, beta, 20, 0, 90);
+      await page.waitForTimeout(33);
+    }
+    await settle(page, 600);
+    const c2 = await cameraOf(page);
+    expect(Math.abs((c2.yaw - c1.yaw) / DEG - viewTurn(20))).toBeLessThan(0.5);
+    expect(Math.abs((c2.pitch - c1.pitch) / DEG)).toBeLessThan(0.5);
+    await bothRunning(page);
+  });
+}
 
 test('N5 item 7: OFF, no sensor runs (orientation or gravity); ON, both; OFF again, both stopped and the view kept', async ({ page }) => {
   test.setTimeout(90_000);

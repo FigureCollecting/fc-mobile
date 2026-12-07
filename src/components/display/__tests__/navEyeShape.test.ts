@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { BUBBLE, EYE, EYE_GLYPH_BOX, EYE_HIT, EYE_PAD, FUSED_PATH, RING, RING_PATH, SEAM_PATH, eyeTakes } from '../navEyeShape';
-import { EYE_HIT_PX, EYE_SLOT_DEG, HAT_RING_PX, NAV_MOUSE_SCALE } from '../navTuning';
+import { BUBBLE, EYE, EYE_GLYPH_BOX, EYE_HIT, EYE_PAD, FUSED_PATH, LATCH, LATCH_ARC_PATH, LATCH_FILL_PATH, LATCH_HIT, LATCH_OVERHANG, LATCH_PAD, RING, RING_PATH, SEAM_PATH, eyeTakes, latchTakes } from '../navEyeShape';
+import { EYE_HIT_PX, EYE_SLOT_DEG, HAT_RING_PX, LATCH_SLOT_DEG, NAV_MOUSE_SCALE } from '../navTuning';
 
 // NAV-EYE shape (Ross 11-22, "fused"): the eye sits wholly OUTSIDE the hat's ring, in a bubble at the ring's upper-left,
 // inboard shoulder; the bubble's arc (more than a semicircle) runs into the ring's outer perimeter on both sides, so the
@@ -290,5 +290,81 @@ describe('NAV-EYE hit: the seam is the boundary; the eye takes only what lies ou
     // the clip-path is the polygon in percentages of its box (3 decimals)
     const pct = (n: number) => `${n.toFixed(3)}%`;
     expect(clip).toBe(`polygon(${points.map((p) => `${pct((100 * (p.x - box.x)) / box.w)} ${pct((100 * (p.y - box.y)) / box.h)}`).join(', ')})`);
+  });
+});
+
+// NAV-1127 N2 (Ross 11-27): the temporary depth latch, the eye's bubble on the hat's lower-left shoulder (F10: "with the
+// same thumb"), drawn and hit-tested by the same rules; its fill and arc drawn apart from the ring's outline, so the
+// ring's own stroke through it is its seam.
+describe('NAV-1127 N2 latch shape: the eye\'s bubble on the lower-left shoulder', () => {
+  const grid = (): P[] => {
+    const out: P[] = [];
+    for (let x = -50; x <= 100; x += 0.25) for (let y = 0; y <= 150; y += 0.25) out.push({ x, y });
+    return out;
+  };
+  const takes = (p: P) => latchTakes(p.x, p.y);
+
+  it('sits at LATCH_SLOT_DEG (lower-left: below the hat\'s centre, left of it), beyond the ring, the eye\'s size, and fused (the circles cross)', () => {
+    expect(LATCH_SLOT_DEG).toBeGreaterThan(180);
+    expect(LATCH_SLOT_DEG).toBeLessThan(270);
+    expect((Math.atan2(C.y - LATCH.y, LATCH.x - C.x) * 180) / Math.PI + 360).toBeCloseTo(LATCH_SLOT_DEG, 6);
+    expect(LATCH.r).toBe(EYE.r);
+    expect(dist(LATCH, C)).toBeCloseTo(dist(EYE, C), 9);
+    expect(dist(LATCH, C)).toBeGreaterThan(OUTER);
+    expect(dist(LATCH, C) - (LATCH.r - (EYE.r - BUBBLE.r))).toBeLessThan(RING.r);
+  });
+
+  it('its arc is the bubble\'s part outside the ring, join to join round its far side; its fill is that part closed along the ring', () => {
+    const a = parse(LATCH_ARC_PATH);
+    expect(a.moves).toBe(1);
+    expect(a.closed, 'an open line').toBe(false);
+    expect(a.arcs).toHaveLength(1);
+    const [arc] = a.arcs;
+    expect(arc.large).toBe(true);
+    expect(arc.r).toBeCloseTo(BUBBLE.r, 2);
+    expect(dist(centreOf(arc), LATCH)).toBeLessThanOrEqual(0.01);
+    for (const j of [arc.from, arc.to]) expect(Math.abs(dist(j, RING) - RING.r)).toBeLessThanOrEqual(0.005);
+    const f = parse(LATCH_FILL_PATH);
+    expect(f.closed).toBe(true);
+    expect(f.arcs).toHaveLength(2);
+    const [out, back] = f.arcs;
+    expect(out).toEqual(arc);
+    // back along the ring the short way: the seam, the ring's own stroke draws it
+    expect(back.large).toBe(false);
+    expect(back.r).toBeCloseTo(RING.r, 2);
+    expect(dist(centreOf(back), RING)).toBeLessThanOrEqual(0.01);
+    expect(dist(back.to, arc.from)).toBeLessThanOrEqual(0.005);
+  });
+
+  it('takes nothing inside the ring and every point of the bubble outside it; padded outward only; never the eye\'s', () => {
+    const g = grid();
+    expect(g.filter((p) => dist(p, RING) <= RING.r).filter(takes)).toEqual([]);
+    expect(g.filter((p) => dist(p, RING) > RING.r && dist(p, LATCH) <= LATCH.r).filter((p) => !takes(p))).toEqual([]);
+    const k = dist(LATCH, C);
+    const u = { x: (LATCH.x - C.x) / k, y: (LATCH.y - C.y) / k };
+    expect(LATCH_PAD).toBeCloseTo(EYE_PAD, 9);
+    for (const p of g.filter((q) => takes(q) && dist(q, LATCH) > LATCH.r)) expect((p.x - LATCH.x) * u.x + (p.y - LATCH.y) * u.y).toBeGreaterThan(0);
+    expect(g.filter((p) => takes(p) && eyeTakes(p.x, p.y))).toEqual([]);
+  });
+
+  it('LATCH_HIT is that area as a polygon in its own box; LATCH_OVERHANG how far it reaches left of the hat\'s box', () => {
+    const { box, points } = LATCH_HIT;
+    expect(Math.min(...points.map((p) => p.x))).toBeCloseTo(box.x, 9);
+    expect(Math.max(...points.map((p) => p.y))).toBeCloseTo(box.y + box.h, 9);
+    expect(LATCH_OVERHANG).toBeCloseTo(-box.x, 9);
+    expect(LATCH_OVERHANG).toBeGreaterThan(0);
+    const inside = (q: P) => {
+      let c = false;
+      for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+        const a = points[i];
+        const b = points[j];
+        if (a.y > q.y !== b.y > q.y && q.x < ((b.x - a.x) * (q.y - a.y)) / (b.y - a.y) + a.x) c = !c;
+      }
+      return c;
+    };
+    // well inside and well outside agree (the eye's own test pins the edge to a hair; here the same builder)
+    const sure = grid().filter((q) => Math.abs(dist(q, LATCH) - LATCH.r) > 1 && Math.abs(dist(q, RING) - RING.r) > 1);
+    expect(sure.filter((q) => takes(q) && !inside(q) && dist(q, LATCH) < LATCH.r)).toEqual([]);
+    expect(sure.filter((q) => !takes(q) && inside(q) && dist(q, RING) > RING.r + 1 && dist(q, LATCH) > LATCH.r + LATCH_PAD + 1)).toEqual([]);
   });
 });

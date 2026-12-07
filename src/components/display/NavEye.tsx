@@ -30,12 +30,13 @@ interface NavEyeProps {
 }
 
 /**
- * Is (x, y) on the hat's disc and clear of the eye's whole bubble: where a slide from the eye becomes the hat's. Past the
- * bubble, not just past the seam, so a tap that jitters across the seam is still a tap.
+ * Is (x, y) on the hat's disc and clear of a bubble's whole circle (the eye's, or NAV-1127 N2's depth latch's): where a
+ * slide from it becomes the hat's. Past the bubble, not just past the seam, so a tap that jitters across the seam is
+ * still a tap.
  */
-function onHat(eye: HTMLElement, x: number, y: number): boolean {
-  const h = eye.parentElement!.getBoundingClientRect();
-  const e = eye.getBoundingClientRect();
+export function onHat(bubble: HTMLElement, x: number, y: number): boolean {
+  const h = bubble.parentElement!.getBoundingClientRect();
+  const e = bubble.getBoundingClientRect();
   const inHat = Math.hypot(x - (h.left + h.width / 2), y - (h.top + h.height / 2)) <= h.width / 2;
   const inEye = Math.hypot(x - (e.left + e.width / 2), y - (e.top + e.height / 2)) <= e.width / 2;
   return inHat && !inEye;

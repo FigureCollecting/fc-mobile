@@ -207,6 +207,57 @@ describe('the read rule: the account when the figure holds any event, else the d
     r.engine.stop();
   });
 
+  it('the choices list the account\'s picks oldest first, a pick not read back yet after every other (the newest)', () => {
+    const v = (s: number) => `2026-11-2${s}T10:00:00.000000Z#0000000000#${OTHER_DEVICE}`;
+    const [w, x, y, z] = [uuid(1, 'e'), uuid(2, 'e'), uuid(3, 'e'), uuid(4, 'e')];
+    localSession.value = undefined;
+    accountPicks.value = {
+      sub: SUB,
+      picks: new Map([
+        [z, { pick: id('d'), target: z, version: '' }],
+        [y, { pick: id('c'), target: y, version: '' }],
+        [x, { pick: id('b'), target: x, version: v(2) }],
+        [w, { pick: id('a'), target: w, version: v(1) }],
+        [HEAD, { pick: null, target: HEAD, version: v(3) }],
+      ]),
+      covered: new Set([w, x, y, z, HEAD]),
+    };
+    expect([...readPhotoChoices(SUB)]).toEqual([
+      [w, at(id('a'))],
+      [x, at(id('b'))],
+      [z, at(id('d'))],
+      [y, at(id('c'))],
+    ]);
+    accountPicks.value = undefined;
+  });
+
+  it('a store that cannot be read leaves the picks as they were', async () => {
+    const clock = new FakeClock();
+    const r = await device(new FakeCoordinator(clock.wall), clock);
+    setPhotoChoice(SUB, HEAD, at(id('a')));
+    await vi.waitFor(() => expect(accountPicks.value?.picks.get(HEAD)?.version).toMatch(/^2026-/));
+    const loaded = accountPicks.value;
+    vi.spyOn(r.engine, 'read').mockRejectedValue(new Error('the store closed'));
+    await r.engine.write((s) => s.writeFacet(`uf/${HEAD}/score`, { score: 3 }));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(accountPicks.value).toBe(loaded);
+    expect(readPhotoChoices(SUB).get(HEAD)).toBe(at(id('a')));
+    r.engine.stop();
+  });
+
+  it('a write that fails after the page changed account reads nothing back for the old one', async () => {
+    const clock = new FakeClock();
+    const a = await device(new FakeCoordinator(clock.wall), clock);
+    const read = vi.spyOn(a.engine, 'read');
+    setPhotoChoice(SUB, 'not-a-head', at(id('a')));
+    const reads = read.mock.calls.length;
+    publish(a, null, 'signed-out');
+    await new Promise((done) => setTimeout(done, 20));
+    expect(read.mock.calls.length).toBe(reads);
+    expect(accountPicks.value).toBeUndefined();
+    a.engine.stop();
+  });
+
   it('the choices keep their identity across a reload that changes no pick (the case reruns its image sync on a new map)', async () => {
     const clock = new FakeClock();
     const r = await device(new FakeCoordinator(clock.wall), clock);

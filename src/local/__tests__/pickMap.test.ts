@@ -90,6 +90,15 @@ describe('the reader rule (READERS): an event this client cannot read decides, a
     expect(decided.picks.get(head)).toEqual({ pick: null, target: other, version: odd.value.version });
   });
 
+  it('a card ref that names no head (an MFC id) groups nothing under it', () => {
+    const head = '5b0c7c7e-2f1d-4c1e-9a1b-3c4d5e6f7a8b';
+    const card = cardOf({ head_id: head, requested_as: [] });
+    (card.card.requestedAs as unknown[]).push({ ref: { case: 'mfcId', value: '1b0c7c7e-2f1d-4c1e-9a1b-3c4d5e6f7a8b' } });
+    const decided = decidePicks([card], []);
+    expect(decided.displayOf('1b0c7c7e-2f1d-4c1e-9a1b-3c4d5e6f7a8b')).toBe('1b0c7c7e-2f1d-4c1e-9a1b-3c4d5e6f7a8b');
+    expect(decided.displayOf(head)).toBe(head);
+  });
+
   it('rows of other families, a row holding nothing and a key with no head are not picks', () => {
     const head = '5b0c7c7e-2f1d-4c1e-9a1b-3c4d5e6f7a8b';
     const pick = rowOf({ key: photoPickKey(head), op: 'UPSERT', version: '2026-11-20T10:00:00.000000Z#0000000000#0f3a5c7e9b1d2f4a6c8e0b2d4f6a8c0e', derivative_id: ID });

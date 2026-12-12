@@ -54,6 +54,7 @@ import {
 } from './caseCamera';
 import { surfaceSlots, type WallLayout, type WallSlot } from './packCabinets';
 import { DRAWN_CABINETS_LIMIT, MAX_DRAWN_CABINETS, NEAR_MM, boxFaces, clipConvex, cullRect, faceInView } from './caseCull';
+import { NAV_KEEP_BELOW_PX } from './navTuning';
 
 /** TOP1 (Ross 10-18): the most the top step shows above a top surface. Ross gave 72 to 96 in; this is the one value to tune. */
 export const TOP_BAND_MAX_MM = 84 * IN_MM;
@@ -79,6 +80,33 @@ export interface FramingInput {
   readonly lensMm?: number;
   /** NAV-1A (rulings R0.3): Free camera's openings are level: the wall framing stands at the wall's half height, not tilted down at it. */
   readonly level?: boolean;
+  /** NAVCOVER: the floating controls' columns at the scene's sides, as measured (keepOf: in force on a short scene only). */
+  readonly keep?: KeepOut;
+}
+
+/** NAVCOVER: the px at the scene's left and right that the floating controls stand over. */
+export interface KeepOut {
+  readonly left: number;
+  readonly right: number;
+}
+
+export const NO_KEEP: KeepOut = { left: 0, right: 0 };
+
+/** NAVCOVER (option A): the keep-out in force for a scene `frame`: the columns as measured below NAV_KEEP_BELOW_PX of height, none from it up. */
+export function keepOf(frame: Frame, keep: KeepOut | undefined): KeepOut {
+  return keep !== undefined && frame.height < NAV_KEEP_BELOW_PX ? keep : NO_KEEP;
+}
+
+/** NAVCOVER: the camera's frame `width` px wide, no wider than the room between the columns in force (whole px, at least 1), its height kept. */
+function keptFrame(input: FramingInput, width: number): Frame {
+  const keep = keepOf(input.frame, input.keep);
+  return { width: Math.max(1, Math.min(width, Math.floor(input.frame.width - keep.left - keep.right))), height: input.frame.height };
+}
+
+/** Where the camera's frame `width` px wide stands in the scene `frame` (its left, px): centred between the columns in force (the whole scene with none). */
+export function frameLeftPx(frame: Frame, width: number, keep: KeepOut | undefined): number {
+  const k = keepOf(frame, keep);
+  return k.left + (frame.width - k.left - k.right - width) / 2;
 }
 
 /** NAV-SCOPE: what a framing frames: the wall (the case's one view) or one shelf level (where Go to stands the eye). */
@@ -319,13 +347,14 @@ export function deepestFrontMm(camera: Camera): number {
  * from a FLOOR_STRIP_MM strip of floor in front of its feet to the wall's top. CF1 (a): the case draws as many
  * cabinets as that frame shows fronts, at any height the camera may be raised to (the least cap, from
  * MAX_DRAWN_CABINETS, whose capSpanMm it spans no more of), up to DRAWN_CABINETS_LIMIT; past the limit the frame is
- * cropped to the width that spans no more (whole px), its height and the lens kept.
+ * cropped to the width that spans no more (whole px), its height and the lens kept. NAVCOVER: on a short scene, also
+ * to the room between the controls' columns (keepOf), the narrower of the two.
  */
 export function wallCamera(input: FramingInput): WallCamera {
   const { camera, lookY, needs } = fullHeightFrame(input);
   const drawCap = Math.min(DRAWN_CABINETS_LIMIT, capFor(input.wall, needs));
-  const width = Math.floor((capSpanMm(input.wall, drawCap) * camera.focalPx) / deepestFrontMm(camera));
-  return { camera: width < input.frame.width ? { ...camera, frame: { width, height: input.frame.height } } : camera, lookY, drawCap };
+  const frame = keptFrame(input, Math.floor((capSpanMm(input.wall, drawCap) * camera.focalPx) / deepestFrontMm(camera)));
+  return { camera: frame.width < input.frame.width ? { ...camera, frame } : camera, lookY, drawCap };
 }
 
 /**
@@ -477,7 +506,10 @@ function frameShelf(input: FramingInput, focus: number, cap: WallCap): Framing {
   const heightFit = (focalPx * (hi - lo)) / 2 / (input.frame.height / 2 - m.y);
   const widthFit = (focalPx * Math.max(...input.wall.cabinets.map((slot) => slot.profile.outer.widthMm))) / 2 / (input.frame.width / 2 - m.x);
   const at = (d: number): Camera => ({ x: look[0], y: look[1], z: look[2] + d, pitch: 0, focalPx, frame: input.frame });
-  return { camera: at(capDistance(at, Math.max(widthFit, heightFit), cap)), look, page: [focus], drawCap: cap.cap };
+  const camera = at(capDistance(at, Math.max(widthFit, heightFit), cap));
+  // NAVCOVER: on a short scene its frame stands between the controls' columns too (keptFrame), at the same lens and distance
+  const frame = keptFrame(input, input.frame.width);
+  return { camera: frame.width < input.frame.width ? { ...camera, frame } : camera, look, page: [focus], drawCap: cap.cap };
 }
 
 /** The camera for the wall's page holding the focus cabinet, or (the shelf framing) its shelf level. */

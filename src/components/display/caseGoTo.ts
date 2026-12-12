@@ -7,7 +7,7 @@
  * Pure maths: no DOM.
  */
 import { frameMargins, type Frame } from './caseCamera';
-import { atX, frameCase, shelfSteps, type Framing, type FramingInput } from './caseFraming';
+import { atX, frameCase, shelfSteps, type Framing, type FramingInput, type KeepOut } from './caseFraming';
 import { surfaceSlots, type PackedCabinet, type WallLayout } from './packCabinets';
 
 /** What the case stands now: the inputs of its framing, and where the packer put every figure. */
@@ -19,6 +19,8 @@ export interface GoToScene {
   readonly headroomMm: readonly number[];
   readonly ceilingMm: number;
   readonly lensMm?: number;
+  /** NAVCOVER: the controls' columns (FramingInput's keep): on a short scene the shelf's frame stands between them. */
+  readonly keep?: KeepOut;
 }
 
 /** Where the case goes: the cabinet in focus, the shelf view's step, and the camera's walk along the wall (null: none). */
@@ -69,6 +71,7 @@ export function goToFigure(figureId: string, scene: GoToScene): GoToFraming | nu
     shelf: place.level,
     ceilingMm: scene.ceilingMm,
     lensMm: scene.lensMm,
+    keep: scene.keep,
   };
   const shelf = Math.min(place.level, shelfSteps(input) - 1);
   const top1 = frameCase({ ...input, shelf });

@@ -13,14 +13,13 @@ import { useLayoutEffect, useRef } from 'preact/hooks';
 import type { RefObject } from 'preact';
 import { useJogStore } from '../../stores/jog';
 import { Style } from '../../styles/Style';
-import { CASE_TABS_HEIGHT_PX } from './CaseTabs';
 import { NavDepth } from './NavDepth';
 import { NavHat } from './NavHat';
 import { NavHint } from './NavHint';
 import { NavOrb } from './NavOrb';
 import { EYE, EYE_GLYPH_BOX, EYE_HIT, LATCH, LATCH_HIT, LATCH_OVERHANG } from './navEyeShape';
-import { DEPTH_RAIL_PX, HAT_KNOB_PX, HAT_RING_PX, LATCH_CLEAR_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_LIFT_PX, NAV_MOUSE_SCALE, NAV_OPACITY, NAV_REFUSED, NAV_TEAL, THUMB_EDGE_PX } from './navTuning';
-import { JOG_FULL_PX } from './casePose';
+import { DEPTH_RAIL_PX, HAT_KNOB_PX, HAT_RING_PX, LATCH_CLEAR_PX, NAV_BLUE, NAV_CHIP_GAP_PX, NAV_EDGE_PX, NAV_GLYPH, NAV_OPACITY, NAV_REFUSED, NAV_TEAL } from './navTuning';
+import { NAV_ROOT_CSS } from './navVars';
 
 interface FloatingNavProps {
   /** The column the case is drawn in: the controls keep inside its left and right edges. Absent: the window's. */
@@ -72,6 +71,7 @@ export function FloatingNav({ within, hidden = false }: FloatingNavProps) {
       {target.depth && <NavDepth depth={target.depth} />}
       <NavHat jog={target} />
       {target.reset && <NavHint />}
+      <Style css={NAV_ROOT_CSS} />
       <Style css={styles} />
     </div>,
     document.body,
@@ -93,17 +93,6 @@ const latchPct = (units: number) => pct((100 * units) / (2 * LATCH.r));
 const CHIP_PAD_PX = 4;
 
 const styles = `
-  :root {
-    --nav-k: 1;
-    --hat-size: calc(var(--hat-ring, ${HAT_RING_PX.compact}px) * var(--nav-k));
-    --hat-reach: calc((var(--hat-size) - ${HAT_KNOB_PX}px * var(--nav-k)) / 2);
-    --nav-base: calc(var(--bottom-nav-height) + var(--safe-area-bottom, 0px) + ${CASE_TABS_HEIGHT_PX}px + ${NAV_LIFT_PX}px);
-    /* NAV-1127 N7: the hat's right edge in from the safe area's: its centre a full-speed drag plus a thumb's edge loss in */
-    --hat-right: max(${NAV_EDGE_PX}px, ${JOG_FULL_PX + THUMB_EDGE_PX}px - var(--hat-size) / 2);
-  }
-  @media (hover: hover) and (pointer: fine) {
-    :root { --nav-k: ${NAV_MOUSE_SCALE}; }
-  }
   /* no box of its own: each control is fixed by itself, so nothing lies across the scene between them (a box over the
      whole scene changed what Chromium drew of the 3D scene under it: e2e/case-depth-occl) and no touch can land on it */
   .floating-nav {

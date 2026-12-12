@@ -598,56 +598,309 @@ for (const panel of FOLD8) {
   });
 }
 
-// chal1 item 4 / S3: no figure in view at the opening is under the controls alone. An 8 x 8 grid over each figure's visible
-// box: a figure none of whose points is its own while some are a control's (or the tabs') cannot be tapped. Base: 0 on
-// every panel; with the 120 px ring by width alone the cover held sideways had 30 of 139 and the open panel 12 of 122.
+// chal1 item 4 / S3: no figure in view is under the controls alone. An 8 x 8 grid over each figure's visible box: a figure
+// none of whose points is its own while some are a control's (or the tabs') cannot be tapped.
 /**
- * NAV-FLOAT-COVERS (a decision for the desk): on a short scene the controls lie wholly over some figures at the opening
- * view, and no ring size clears them (fix1, ring forced on ad1a3fb: sideways 25 at 104 px, 11 at 80; open 8 at 104, 3 at
- * 80). With the eye (chal1 SHOULD-3): 299682e (no eye) open 8 of 122, sideways 25 of 139; deadccd (eye on the ring) 10
- * and 29; the fused eye outside the ring 11 and 29; the seam as the boundary with the hit area padded outward (chal2
- * SHOULD-1) 10 and 29 (EYE_SLOT_DEG 130 tried: 11 and 28, kept 135). Pinned at those: one more figure under the controls
- * fails the run. NAV-1127 N7 (Ross 11-27: the right set nudged left so a right drag reaches full speed; the hat 16 px
- * further in on the compact ring): open 11 of 122 (one more, reported to the orchestrator), sideways still within 29.
- * NAV-1127 N2 (Ross 11-27, the depth latch on the hat's lower-left shoulder, its hit area padded outward as the eye's):
- * sideways 32 of 139 (four more than the 28 measured at the base, which unit A pinned at 29; reported to the
- * orchestrator), open still 11.
+ * NAVCOVER (option A; was NAV-FLOAT-COVERS, pinned at sideways 32 of 139 and open 11 of 122): on a short scene the camera's
+ * frame stands between the controls' columns, so none on any panel. "In view" is the figure's box inside the scene AND
+ * the camera's frame (the picture as drawn: the frame clips what lies outside it, so a figure there is not in view and
+ * cannot be counted under a control), and each panel keeps at least FIGURES_IN_VIEW of them, so 0 never comes from
+ * showing nothing. The short-landscape phones are the class's other sizes (the base had 8 and 13 under the controls).
  */
-const COVERED: Record<string, number> = { 'fold8-cover': 0, 'fold8-cover-sideways': 32, 'fold8-open': 11, 'fold8-open-rotated': 0 };
-for (const panel of FOLD8) {
-  test(`NAV-FLOAT ${panel.name}: at the opening view every figure in view can still be tapped somewhere (none lies wholly under the controls)`, async ({ page }) => {
+const STRESS = [
+  { name: 'phone-844x390', width: 844, height: 390 },
+  { name: 'phone-740x360', width: 740, height: 360 },
+];
+const TOUCH_SIZES = [...CASE_VIEWPORTS, ...SHOT_VIEWPORTS.filter((v) => v.mobile), ...STRESS];
+const DESKTOP = SHOT_VIEWPORTS.find((v) => !v.mobile)!;
+/** The fewest figures in view at the opening: on a short scene (cropped) 70; on a tall one the base's less 15 %. */
+const FIGURES_IN_VIEW: Record<string, number> = {
+  'fold8-cover': 51,
+  'fold8-cover-sideways': 70,
+  'fold8-open': 70,
+  'fold8-open-rotated': 55,
+  android: 42,
+  'fold8-cover-full': 46,
+  'fold8-open-full': 63,
+  'fold8-open-rotated-full': 46,
+  desktop: 103,
+  'phone-844x390': 70,
+  'phone-740x360': 70,
+};
+
+/** The figures in view (inside the scene and the camera's frame) and those of them that cannot be tapped anywhere. */
+const untappableNow = (page: Page) =>
+  page.evaluate(() => {
+    const scene = document.querySelector('.cabinet-scene')!.getBoundingClientRect();
+    const frame = document.querySelector('.cabinet-scene__frame')!.getBoundingClientRect();
+    let inView = 0;
+    const untappable: string[] = [];
+    for (const fig of document.querySelectorAll<HTMLElement>('button.cab-figure')) {
+      const b = fig.getBoundingClientRect();
+      const x0 = Math.max(b.left, scene.left, frame.left, 0);
+      const x1 = Math.min(b.right, scene.right, frame.right, innerWidth);
+      const y0 = Math.max(b.top, scene.top, frame.top, 0);
+      const y1 = Math.min(b.bottom, scene.bottom, frame.bottom, innerHeight);
+      if (x1 - x0 < 2 || y1 - y0 < 2) continue;
+      inView++;
+      let own = 0;
+      let covered = 0;
+      for (let i = 0; i < 8; i++)
+        for (let j = 0; j < 8; j++) {
+          const el = document.elementFromPoint(x0 + ((i + 0.5) * (x1 - x0)) / 8, y0 + ((j + 0.5) * (y1 - y0)) / 8);
+          if (el?.closest('button.cab-figure') === fig) own++;
+          else if (el && !el.closest('.cabinet-scene')) covered++;
+        }
+      if (own === 0 && covered > 0) untappable.push(fig.getAttribute('aria-label') ?? '?');
+    }
+    return { inView, untappable };
+  });
+
+const openingTest = (panel: { name: string; width: number; height: number }) =>
+  test(`NAVCOVER ${panel.name}: at the opening view every figure in view can still be tapped somewhere (none lies wholly under the controls)`, async ({ page }) => {
     await openFree(page, panel);
     await expect(navControls(page)).toHaveCount(NAV_PARTS);
-    const { inView, untappable } = await page.evaluate(() => {
-      const scene = document.querySelector('.cabinet-scene')!.getBoundingClientRect();
-      let inView = 0;
-      const untappable: string[] = [];
-      for (const fig of document.querySelectorAll<HTMLElement>('button.cab-figure')) {
-        const b = fig.getBoundingClientRect();
-        const x0 = Math.max(b.left, scene.left, 0);
-        const x1 = Math.min(b.right, scene.right, innerWidth);
-        const y0 = Math.max(b.top, scene.top, 0);
-        const y1 = Math.min(b.bottom, scene.bottom, innerHeight);
-        if (x1 - x0 < 2 || y1 - y0 < 2) continue;
-        inView++;
-        let own = 0;
-        let covered = 0;
-        for (let i = 0; i < 8; i++)
-          for (let j = 0; j < 8; j++) {
-            const el = document.elementFromPoint(x0 + ((i + 0.5) * (x1 - x0)) / 8, y0 + ((j + 0.5) * (y1 - y0)) / 8);
-            if (el?.closest('button.cab-figure') === fig) own++;
-            else if (el && !el.closest('.cabinet-scene')) covered++;
-          }
-        if (own === 0 && covered > 0) untappable.push(fig.getAttribute('aria-label') ?? '?');
-      }
-      return { inView, untappable };
-    });
+    const { inView, untappable } = await untappableNow(page);
     console.log(`NAV-UNTAPPABLE ${panel.name}: ${untappable.length} of ${inView} in view`);
-    expect(inView, 'figures in view').toBeGreaterThan(20);
-    // none on the tall panels; on the short ones (NAV-FLOAT-COVERS) no more than the pinned count
-    expect(untappable.length, `${untappable.join(', ')} of ${inView} in view`).toBeLessThanOrEqual(COVERED[panel.name]);
+    expect(inView, 'figures in view').toBeGreaterThanOrEqual(FIGURES_IN_VIEW[panel.name]);
+    expect(untappable, `${untappable.length} of ${inView} in view under the controls`).toEqual([]);
+  });
+
+for (const panel of TOUCH_SIZES) openingTest(panel);
+test.describe('a mouse-only desktop', () => {
+  test.use({ hasTouch: false, isMobile: false, deviceScaleFactor: 1 });
+  openingTest(DESKTOP);
+});
+
+const SIDEWAYS = CASE_VIEWPORTS.find((v) => v.name === 'fold8-cover-sideways')!;
+const SHORT = [SIDEWAYS, OPEN];
+/** The scene, the camera's frame and the two keep-out columns (CSS px), and the opening camera. */
+const framing = (page: Page) =>
+  page.evaluate(() => {
+    const r = (sel: string) => {
+      const b = document.querySelector(sel)!.getBoundingClientRect();
+      return { x: b.x, y: b.y, width: b.width, height: b.height };
+    };
+    return {
+      scene: r('.cabinet-scene'),
+      frame: r('.cabinet-scene__frame'),
+      left: r('.cabinet-scene__keep-l').width,
+      right: r('.cabinet-scene__keep-r').width,
+      camera: document.querySelector('.cabinet-scene')!.getAttribute('data-camera'),
+    };
+  });
+/** No floating control's box meets the camera's frame. */
+const frameClearOfControls = async (page: Page) => {
+  const frame = (await page.locator('.cabinet-scene__frame').boundingBox())!;
+  const parts = await boxesOf(page, '[data-nav]');
+  expect(parts.length, 'the controls are there').toBeGreaterThan(0);
+  for (const p of parts) expect(overlaps(frame, p), `a control at ${JSON.stringify(p)} over the frame ${JSON.stringify(frame)}`).toBe(false);
+};
+
+// NAVCOVER AC5: the controls never lie over the picture, so at every pose they reach none is under them: the hat driven to
+// its limit in each of 8 directions, the Z rail pushed in and pulled out
+for (const panel of SHORT) {
+  test(`NAVCOVER ${panel.name}: at every pose the hat and the Z rail reach, no figure in view lies wholly under the controls`, async ({ page }) => {
+    test.setTimeout(240_000);
+    await openFree(page, panel);
+    const drive = async (dx: number, dy: number) => {
+      const at = await centreOf(hat(page));
+      const f = await touchFingers(page);
+      await f.down(1, at.x, at.y);
+      await f.to(1, at.x + dx, at.y + dy, 6);
+      await hold(page, 2500);
+      await f.up(1);
+      await settle(page, 500);
+    };
+    const rail = async (dy: number) => {
+      const at = await centreOf(depth(page));
+      const f = await touchFingers(page);
+      await f.down(1, at.x, at.y);
+      await f.to(1, at.x, at.y + dy, 6);
+      await hold(page, 1500);
+      await f.up(1);
+      await settle(page, 500);
+    };
+    const poses: [string, () => Promise<void>][] = [
+      ...([['R', 90, 0], ['L', -90, 0], ['U', 0, -90], ['D', 0, 90], ['RU', 70, -70], ['LD', -70, 70], ['RD', 70, 70], ['LU', -70, -70]] as const).map(
+        ([name, dx, dy]) => [`hat ${name}`, () => drive(dx, dy)] as [string, () => Promise<void>],
+      ),
+      ['rail in', () => rail(-40)],
+      ['rail out', () => rail(40)],
+    ];
+    const seen = new Set<string>();
+    for (const [name, move] of poses) {
+      await move();
+      seen.add(JSON.stringify(await cameraOf(page)));
+      const { inView, untappable } = await untappableNow(page);
+      console.log(`NAVCOVER-POSE ${panel.name} ${name}: ${untappable.length} of ${inView} in view`);
+      expect(untappable, `${name}: ${untappable.length} of ${inView} in view under the controls`).toEqual([]);
+      await frameClearOfControls(page);
+    }
+    expect(seen.size, 'the poses moved the camera').toBeGreaterThanOrEqual(8);
   });
 }
+
+// NAVCOVER AC6 / F2: the keep-out turns on below NAV_KEEP_BELOW_PX (400) of scene height, off from it up; a resize or a
+// turn of the phone across it re-frames to what a fresh open at that size frames, with no error
+test('NAVCOVER: the keep-out at a 399 px scene and none at 400; across them and on turning the phone, the frame is the fresh one at each size', async ({ page }) => {
+  test.setTimeout(240_000);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await openFree(page, SIDEWAYS);
+  const sideways = await framing(page);
+  // the page's chrome takes the same height at every size: a scene `h` tall is a window `h + chrome`
+  const chrome = SIDEWAYS.height - sideways.scene.height;
+  const at399 = { width: SIDEWAYS.width, height: 399 + chrome };
+  const at400 = { width: SIDEWAYS.width, height: 400 + chrome };
+  const fresh: Record<string, Awaited<ReturnType<typeof framing>>> = {};
+  for (const [name, size] of [['399', at399], ['400', at400], ['cover', COVER], ['sideways', SIDEWAYS], ['open', OPEN], ['open-full', SHOT_VIEWPORTS.find((v) => v.name === 'fold8-open-full')!]] as const) {
+    await openFree(page, size);
+    fresh[name] = await framing(page);
+  }
+  expect(fresh['399'].scene.height).toBe(399);
+  expect(fresh['400'].scene.height).toBe(400);
+  // 399: the columns are measured and the frame stands between them
+  expect(fresh['399'].left).toBeGreaterThan(40);
+  expect(fresh['399'].right).toBeGreaterThan(100);
+  expect(fresh['399'].frame.x - fresh['399'].scene.x).toBeGreaterThanOrEqual(fresh['399'].left);
+  expect(fresh['399'].frame.x + fresh['399'].frame.width).toBeLessThanOrEqual(fresh['399'].scene.x + fresh['399'].scene.width - fresh['399'].right);
+  // 400: none; the frame centred in the whole scene, as before NAVCOVER
+  expect([fresh['400'].left, fresh['400'].right]).toEqual([0, 0]);
+  const f400 = fresh['400'];
+  expect(f400.frame.x - f400.scene.x).toBeCloseTo((f400.scene.width - f400.frame.width) / 2, 3);
+  expect(f400.frame.width, 'wider than the room between the columns at 399').toBeGreaterThan(fresh['399'].scene.width - fresh['399'].left - fresh['399'].right);
+  // a resize across the line and back, and the phone turned: each lands on the fresh framing's frame
+  await openFree(page, at399);
+  for (const [name, size] of [['400', at400], ['399', at399], ['400', at400], ['cover', COVER], ['sideways', SIDEWAYS], ['cover', COVER], ['open', OPEN], ['open-full', SHOT_VIEWPORTS.find((v) => v.name === 'fold8-open-full')!], ['open', OPEN]] as const) {
+    await page.setViewportSize(size);
+    await settle(page, 600);
+    const now = await framing(page);
+    expect({ frame: now.frame, left: now.left, right: now.right }, `resized to ${name}`).toEqual({ frame: fresh[name].frame, left: fresh[name].left, right: fresh[name].right });
+  }
+  expect(errors).toEqual([]);
+});
+
+// NAVCOVER AC7: beside the Info pane the case's column is narrower; the frame still stands clear of the controls
+test('NAVCOVER fold8-open: beside the Info pane the frame stands between the controls and no figure in view lies under them', async ({ page }) => {
+  await openFree(page, OPEN);
+  const figure = await page.evaluate(() => {
+    for (const b of document.querySelectorAll<HTMLElement>('button.cab-figure')) {
+      const box = b.getBoundingClientRect();
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      if (document.elementFromPoint(x, y)?.closest('button.cab-figure') === b) return { x, y };
+    }
+    return null;
+  });
+  await touchTap(page, figure!.x, figure!.y);
+  await expect(page.locator('.detail-pane')).toBeVisible();
+  await settle(page, 600);
+  const now = await framing(page);
+  const pane = (await page.locator('.detail-pane').boundingBox())!;
+  expect(now.scene.x + now.scene.width, 'the pane took part of the width').toBeLessThanOrEqual(pane.x + 1);
+  expect(now.left, 'the keep-out holds on the narrower case').toBeGreaterThan(40);
+  await frameClearOfControls(page);
+  const { inView, untappable } = await untappableNow(page);
+  console.log(`NAV-UNTAPPABLE fold8-open beside the pane: ${untappable.length} of ${inView} in view`);
+  expect(inView).toBeGreaterThan(20);
+  expect(untappable).toEqual([]);
+});
+
+// NAVCOVER AC8 / F7: the keep-out is the controls' columns whether they show or not: a card or the do-not-fit list over the
+// case (the controls away) moves neither the camera nor its frame
+test('NAVCOVER fold8-cover-sideways: opening and closing the View card and the do-not-fit list leave the camera and its frame as they were', async ({ page }) => {
+  await openFree(page, SIDEWAYS, { query: 'fx=40&fxmisfit=4' });
+  const before = await framing(page);
+  expect(before.left).toBeGreaterThan(40);
+  await page.getByRole('button', { name: 'View', exact: true }).click();
+  await expect(page.locator('.bottom-sheet')).toHaveCount(1);
+  await expect(navControls(page)).toHaveCount(0);
+  await settle(page, 400);
+  expect(await framing(page), 'the View card open').toEqual(before);
+  await page.locator('.bottom-sheet__backdrop').click({ position: { x: 5, y: 5 } });
+  await expect(page.locator('.bottom-sheet')).toHaveCount(0);
+  await settle(page, 400);
+  expect(await framing(page), 'closed').toEqual(before);
+  await page.locator('.cabinet-scene__misfit').tap();
+  await expect(page.locator('.cabinet-scene__fit')).toBeVisible();
+  await expect(navControls(page)).toHaveCount(0);
+  await settle(page, 400);
+  expect(await framing(page), 'the list open').toEqual(before);
+  await page.locator('.cabinet-scene__misfit').tap();
+  await expect(page.locator('.cabinet-scene__fit')).toHaveCount(0);
+  await settle(page, 400);
+  expect(await framing(page), 'closed').toEqual(before);
+});
+
+// NAVCOVER AC9: Go to a figure on the bottom shelf: it stands in the cropped frame, tappable (the top element at some point)
+for (const panel of SHORT) {
+  test(`NAVCOVER ${panel.name}: Go to a bottom-shelf figure stands it in the frame between the controls, tappable`, async ({ page }) => {
+    await openFree(page, panel);
+    const host = page.locator('.cabinet-scene');
+    const order = JSON.parse((await host.getAttribute('data-order'))!) as string[][];
+    // a cabinet's figures in reading order: the last is on its lowest shelf
+    const id = order[1].at(-1)!;
+    const opened = await host.getAttribute('data-camera');
+    await host.locator(`button.cab-figure[data-figure-id="${id}"]`).first().dispatchEvent('click');
+    await page.getByRole('button', { name: 'Go to' }).first().click();
+    const pane = page.locator('.detail-pane');
+    if (await pane.count()) await pane.getByRole('button', { name: /close detail/i }).click();
+    await expect(page.locator('.figure-viewer-sheet, .detail-pane')).toHaveCount(0);
+    await expect.poll(async () => host.getAttribute('data-camera')).not.toBe(opened);
+    await settle(page, 500);
+    await frameClearOfControls(page);
+    const own = await page.evaluate((id) => {
+      const fig = document.querySelector<HTMLElement>(`button.cab-figure[data-figure-id="${id}"]`)!;
+      const b = fig.getBoundingClientRect();
+      const f = document.querySelector('.cabinet-scene__frame')!.getBoundingClientRect();
+      let n = 0;
+      for (let i = 0; i < 8; i++)
+        for (let j = 0; j < 8; j++) {
+          const x = b.left + ((i + 0.5) * b.width) / 8;
+          const y = b.top + ((j + 0.5) * b.height) / 8;
+          if (x > f.left && x < f.right && document.elementFromPoint(x, y)?.closest('button.cab-figure') === fig) n++;
+        }
+      return n;
+    }, id);
+    expect(own, 'points of the figure that are its own, inside the frame').toBeGreaterThan(0);
+  });
+}
+
+// NAVCOVER AC10 / F4: the frame stands off the scene's centre: a tap on a figure at either edge of it opens that figure,
+// and a pinch magnifies about the fingers
+test('NAVCOVER fold8-cover-sideways: a figure at the frame\'s left and right edges opens on a tap; a pinch keeps the figure between the fingers there', async ({ page }) => {
+  test.setTimeout(120_000);
+  const edgesNow = () => page.evaluate(() => {
+    const f = document.querySelector('.cabinet-scene__frame')!.getBoundingClientRect();
+    const own: { x: number; y: number; id: string; name: string }[] = [];
+    for (const b of document.querySelectorAll<HTMLElement>('button.cab-figure')) {
+      const box = b.getBoundingClientRect();
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      if (x > f.left && x < f.right && document.elementFromPoint(x, y)?.closest('button.cab-figure') === b) own.push({ x, y, id: b.dataset.figureId!, name: b.getAttribute('aria-label')! });
+    }
+    own.sort((a, b) => a.x - b.x);
+    return { first: own[0], last: own[own.length - 1], frame: { left: f.left, right: f.right } };
+  });
+  for (const end of ['first', 'last'] as const) {
+    await openFree(page, SIDEWAYS);
+    const edges = await edgesNow();
+    expect(edges.frame.left, 'the frame stands off the scene\'s left').toBeGreaterThan(40);
+    // the outermost figure each side (the frame's own margin and the room's wall stand between it and the edge)
+    expect(end === 'first' ? edges.first.x - edges.frame.left : edges.frame.right - edges.last.x, `a figure in the frame's outer ${end === 'first' ? 'left' : 'right'} quarter`).toBeLessThan((edges.frame.right - edges.frame.left) / 4);
+    const at = edges[end];
+    await touchTap(page, at.x, at.y);
+    await expect(info(page)).toHaveCount(1);
+    await expect(page.locator('.figure-viewer-sheet')).toContainText(at.name);
+  }
+  // pinched open about the leftmost figure: it is still the figure between the fingers
+  await openFree(page, SIDEWAYS);
+  const m = (await edgesNow()).first;
+  await touchPinch(page, { x: m.x - 15, y: m.y }, { x: m.x + 15, y: m.y }, { x: m.x - 45, y: m.y }, { x: m.x + 45, y: m.y });
+  await settle(page, 400);
+  expect(await zoomOf(page), 'pinched').toBeGreaterThan(1);
+  const under = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest<HTMLElement>('button.cab-figure')?.dataset.figureId ?? null, m);
+  expect(under, 'the figure between the fingers').toBe(m.id);
+});
 
 // chal1 S5 (plan U3 Screenshots): the scene shots mask the controls, so this pins their own look, unmasked: the rail and
 // the hat at rest over the opening view, one shot per Fold8 panel, clipped to the box round both

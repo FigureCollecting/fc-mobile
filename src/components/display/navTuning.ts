@@ -108,3 +108,11 @@ export const NAV_LIFT_PX = 16;
 export const NAV_CHIP_GAP_PX = 12;
 /** A mouse-only desktop draws both controls this much smaller (the thumb's travel is the same px). */
 export const NAV_MOUSE_SCALE = 0.85;
+/**
+ * NAVCOVER (option A): a scene shorter than this (px) keeps the camera's frame out of the controls' columns (the controls
+ * take a fixed band of about 133 px at its bottom: on a short scene they lay wholly over figures; measured: every scene
+ * 335 px tall or less had some, every one 418 px or taller none).
+ */
+export const NAV_KEEP_BELOW_PX = 400;
+/** NAVCOVER: the gap (px) the camera's frame keeps from each control's column (its hit area's edge). */
+export const NAV_KEEP_GAP_PX = 8;

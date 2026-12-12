@@ -45,7 +45,8 @@ import {
   type WallSlot,
 } from './packCabinets';
 import { boxCorners, cssSceneTransform, type Vec3 } from './caseCamera';
-import { cabinetBox, centreCabinet, frameCap, frameCase, frontsOf, roomBox } from './caseFraming';
+import { NO_KEEP, cabinetBox, centreCabinet, frameCap, frameCase, frameLeftPx, frontsOf, roomBox, type KeepOut } from './caseFraming';
+import { NAV_KEEP_CSS, NAV_ROOT_CSS } from './navVars';
 import {
   FIGURE_BUDGET_VIEWPORTS,
   FLAT_GRID,
@@ -853,31 +854,45 @@ interface PackBasis {
 }
 
 
-/** The host's frame (the fallback until it is measured), and whether it has been measured yet. */
-function useFrame(ref: { current: HTMLElement | null }, fallback: { width: number; height: number }) {
+type HostRef = { current: HTMLElement | null };
+
+/**
+ * The host's frame (the fallback until it is measured), whether it has been measured yet, and (NAVCOVER) the controls'
+ * columns its keep-out boxes measure (navVars' NAV_KEEP_CSS: 0 on a tall scene), read with the frame, so the two agree.
+ */
+function useFrame(ref: HostRef, fallback: { width: number; height: number }, keepRefs: { left: HostRef; right: HostRef }) {
   const [frame, setFrame] = useState(fallback);
+  const [keep, setKeep] = useState<KeepOut>(NO_KEEP);
   const [measured, setMeasured] = useState(false);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const l = keepRefs.left.current;
+    const r = keepRefs.right.current;
     const measure = () => {
       const width = el.clientWidth;
       const height = el.clientHeight;
       if (width > 0 && height > 0) {
         setFrame((f) => (f.width === width && f.height === height ? f : { width, height }));
+        const left = l?.getBoundingClientRect().width ?? 0;
+        const right = r?.getBoundingClientRect().width ?? 0;
+        setKeep((k) => (k.left === left && k.right === right ? k : { left, right }));
         setMeasured(true);
       }
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    // a column's width changes by itself too (the controls' sizes, a scene crossing NAV_KEEP_BELOW_PX)
+    if (l) ro.observe(l);
+    if (r) ro.observe(r);
     window.addEventListener('resize', measure);
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [ref]);
-  return { frame, measured };
+  }, [ref, keepRefs]);
+  return { frame, keep, measured };
 }
 
 /**
@@ -974,7 +989,10 @@ export function CabinetScene({
   onViewOrder,
 }: CabinetSceneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const { frame, measured: frameMeasured } = useFrame(hostRef, frameFallback);
+  const keepLeftRef = useRef<HTMLDivElement>(null);
+  const keepRightRef = useRef<HTMLDivElement>(null);
+  const keepRefs = useMemo(() => ({ left: keepLeftRef, right: keepRightRef }), []);
+  const { frame, keep, measured: frameMeasured } = useFrame(hostRef, frameFallback, keepRefs);
   const ceilingMm = prefs.ceilingMm;
   // CLEAR-1: every cabinet keeps the clearance above a figure that the case prefs set
   const pattern = useMemo(() => wallPatternProfiles(prefs.pattern).map((p) => withClearance(p, prefs.clearanceMm)), [prefs.pattern, prefs.clearanceMm]);
@@ -1152,8 +1170,9 @@ export function CabinetScene({
   // NAV-SCOPE (Ross 11-18): the case's one view is the wall's (no one cabinet, no one shelf)
   const framingInput = useMemo(
     // NAV-1A (rulings R0.3): the openings are level
-    () => ({ frame, wall, headroomMm, view: 'wall' as const, focus: focusIdx, ceilingMm, level: true }),
-    [frame, wall, headroomMm, focusIdx, ceilingMm],
+    // NAVCOVER: on a short scene the frame stands between the controls' columns
+    () => ({ frame, wall, headroomMm, view: 'wall' as const, focus: focusIdx, ceilingMm, level: true, keep }),
+    [frame, wall, headroomMm, focusIdx, ceilingMm, keep],
   );
   const base = useMemo(() => frameCase(framingInput), [framingInput]);
   const culled = useRef<CullView | null>(null);
@@ -1334,7 +1353,7 @@ export function CabinetScene({
 
   // CARD-VIEW-1: Go to. The wall is laid out (every figure in the place it keeps); a request is taken up once, after the resets
   // above (a layout effect declared after them: a new wall's reset never undoes it), to the framing goToFigure gives
-  const goToScene = useMemo<GoToScene>(() => ({ frame, wall, cabinets, headroomMm, ceilingMm }), [frame, wall, cabinets, headroomMm, ceilingMm]);
+  const goToScene = useMemo<GoToScene>(() => ({ frame, wall, cabinets, headroomMm, ceilingMm, keep }), [frame, wall, cabinets, headroomMm, ceilingMm, keep]);
   const wentTo = useRef<number | null>(null);
   const wentOut = useRef(onWentTo);
   wentOut.current = onWentTo;
@@ -1735,8 +1754,9 @@ export function CabinetScene({
 
   // NAV-DEPTH-OCCL: the room's corners, which the root's transform puts the CSS z = 0 plane past (cssSceneTransform)
   const roomCorners = useMemo(() => boxCorners(room.x0, room.x1, 0, room.y1, room.zBack, room.zFront), [room.x0, room.x1, room.y1, room.zBack, room.zFront]);
-  // the camera's frame is centred in the scene: on a wide panel, these px of the scene on each side are outside it
-  const side = (frame.width - camera.frame.width) / 2;
+  // the camera's frame is centred in the scene (NAVCOVER: on a short one, between the controls' columns): on a wide
+  // panel, the px of the scene either side are outside it
+  const side = frameLeftPx(frame, camera.frame.width, keep);
   // NAV-1A: what the Free camera's gestures move through, for this render
   const boxes = useMemo(() => wall.cabinets.map((slot, i) => cabinetBox(slot, headroomMm[i])), [wall, headroomMm]);
   freeScene.current = {
@@ -1814,6 +1834,11 @@ export function CabinetScene({
         e.currentTarget.scrollTop = 0;
       }}
     >
+      {/* NAVCOVER: the controls' columns, measured (NAV_KEEP_CSS); first, under the picture, and drawn nowhere */}
+      <div class="cabinet-scene__keep" aria-hidden="true">
+        <div ref={keepLeftRef} class="cabinet-scene__keep-l" />
+        <div ref={keepRightRef} class="cabinet-scene__keep-r" />
+      </div>
       <div
         ref={frameRef}
         class="cabinet-scene__frame"
@@ -1902,6 +1927,8 @@ export function CabinetScene({
       )}
       <Style css={styles} />
       <Style css={freeStyles} />
+      <Style css={NAV_ROOT_CSS} />
+      <Style css={NAV_KEEP_CSS} />
     </div>
   );
 }

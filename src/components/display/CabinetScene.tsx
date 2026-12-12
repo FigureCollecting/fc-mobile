@@ -867,15 +867,16 @@ function useFrame(ref: HostRef, fallback: { width: number; height: number }, kee
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const l = keepRefs.left.current;
-    const r = keepRefs.right.current;
+    // the columns' boxes are the host's own children: there whenever it is
+    const l = keepRefs.left.current!;
+    const r = keepRefs.right.current!;
     const measure = () => {
       const width = el.clientWidth;
       const height = el.clientHeight;
       if (width > 0 && height > 0) {
         setFrame((f) => (f.width === width && f.height === height ? f : { width, height }));
-        const left = l?.getBoundingClientRect().width ?? 0;
-        const right = r?.getBoundingClientRect().width ?? 0;
+        const left = l.getBoundingClientRect().width;
+        const right = r.getBoundingClientRect().width;
         setKeep((k) => (k.left === left && k.right === right ? k : { left, right }));
         setMeasured(true);
       }
@@ -884,8 +885,8 @@ function useFrame(ref: HostRef, fallback: { width: number; height: number }, kee
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     // a column's width changes by itself too (the controls' sizes, a scene crossing NAV_KEEP_BELOW_PX)
-    if (l) ro.observe(l);
-    if (r) ro.observe(r);
+    ro.observe(l);
+    ro.observe(r);
     window.addEventListener('resize', measure);
     return () => {
       ro.disconnect();

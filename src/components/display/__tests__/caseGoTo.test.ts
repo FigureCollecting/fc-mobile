@@ -144,4 +144,20 @@ describe('goToFigure', () => {
     const scene = wallOf(twice);
     expect(goToFigure('s0', scene)!.focus).toBe(placeOf(scene, 's0').ci);
   });
+
+  it('NAVCOVER: on a short scene it frames the shelf between the controls\' columns: the cropped frame, the figure inside it', () => {
+    const SIDEWAYS = { width: 616, height: 217 };
+    const keep = { left: 70, right: 191 };
+    const plain = wallOf(FORTY, 'ikea-detolf', SIDEWAYS);
+    const scene = { ...plain, keep };
+    for (const id of ['s0', 's9', 's23', 's39']) {
+      const target = goToFigure(id, scene)!;
+      expect(target.framing.camera.frame, id).toEqual({ width: SIDEWAYS.width - keep.left - keep.right, height: SIDEWAYS.height });
+      // the lens and the distance are the whole scene's
+      expect(target.framing.camera.focalPx).toBe(goToFigure(id, plain)!.framing.camera.focalPx);
+      expect(target.framing.camera.z).toBe(goToFigure(id, plain)!.framing.camera.z);
+      // the figure stands inside what the cropped frame shows of its shelf
+      expect(Math.abs(placeOf(scene, id).cx - target.framing.camera.x), id).toBeLessThanOrEqual(halfSeenMm(target) + 1e-6);
+    }
+  });
 });

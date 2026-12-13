@@ -30,6 +30,7 @@
     { "note": "#<id>", "input": "#1144", "intents": [{ "kind": "mfc", "nativeId": "1144" }] },
     { "note": "an unknown URL is a URL, never fetched", "input": "https://example.com/products/abc?x=1", "intents": [{ "kind": "url", "url": "https://example.com/products/abc?x=1" }] },
     { "note": "an unknown URL with no scheme", "input": "example.com/products/abc", "intents": [{ "kind": "url", "url": "https://example.com/products/abc" }] },
+    { "note": "a scheme with no host does not parse as a URL: text", "input": "https://", "intents": [{ "kind": "text", "query": "https://" }] },
     { "note": "free text", "input": "miku taito", "intents": [{ "kind": "text", "query": "miku taito" }] },
     { "note": "free text with a scale and a year stays one query", "input": "miku 1/7 2023", "intents": [{ "kind": "text", "query": "miku 1/7 2023" }] },
     { "note": "edge white space is trimmed (Unicode White_Space)", "input": "　 miku  ", "intents": [{ "kind": "text", "query": "miku" }] },

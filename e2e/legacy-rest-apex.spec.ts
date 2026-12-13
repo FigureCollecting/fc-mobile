@@ -104,7 +104,7 @@ test('a full session in fixture mode at the apex sends nothing to /api and never
 
   // Search (fixture mode has no local catalogue to find anything in).
   await page.goto(`${APEX}/discover`);
-  await page.getByPlaceholder('Search your figures...').fill('Rem');
+  await page.getByPlaceholder('Name, character, maker, barcode or MFC link').fill('Rem');
   await expect(page.getByRole('button', { name: 'Clear search' })).toBeVisible();
   await page.waitForTimeout(1_000);
 

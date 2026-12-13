@@ -875,8 +875,9 @@ function useFrame(ref: HostRef, fallback: { width: number; height: number }, kee
       const height = el.clientHeight;
       if (width > 0 && height > 0) {
         setFrame((f) => (f.width === width && f.height === height ? f : { width, height }));
-        const left = l.getBoundingClientRect().width;
-        const right = r.getBoundingClientRect().width;
+        // whole px (the mouse scale makes them fractional): the frame then stands on a whole px, as its width does
+        const left = Math.ceil(l.getBoundingClientRect().width);
+        const right = Math.ceil(r.getBoundingClientRect().width);
         setKeep((k) => (k.left === left && k.right === right ? k : { left, right }));
         setMeasured(true);
       }

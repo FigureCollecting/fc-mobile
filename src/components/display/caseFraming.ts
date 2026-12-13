@@ -352,7 +352,9 @@ export function deepestFrontMm(camera: Camera): number {
  */
 export function wallCamera(input: FramingInput): WallCamera {
   const { camera, lookY, needs } = fullHeightFrame(input);
-  const drawCap = Math.min(DRAWN_CABINETS_LIMIT, capFor(input.wall, needs));
+  // NAVCOVER: the cap is the kept frame's: as many cabinets as the room between the columns shows fronts (its share of `needs`)
+  const room = keptFrame(input, input.frame.width).width;
+  const drawCap = Math.min(DRAWN_CABINETS_LIMIT, capFor(input.wall, room < input.frame.width ? (needs * room) / input.frame.width : needs));
   const frame = keptFrame(input, Math.floor((capSpanMm(input.wall, drawCap) * camera.focalPx) / deepestFrontMm(camera)));
   return { camera: frame.width < input.frame.width ? { ...camera, frame } : camera, lookY, drawCap };
 }

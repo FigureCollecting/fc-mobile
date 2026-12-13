@@ -3,7 +3,8 @@ import { IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from '../cabinetPresets';
 import { lensFocalPx } from '../caseCamera';
 import { wallLayout } from '../packCabinets';
 import { NAV_KEEP_BELOW_PX } from '../navTuning';
-import { NO_KEEP, frameCase, frameLeftPx, keepOf, wallCamera, type FramingInput } from '../caseFraming';
+import { MAX_DRAWN_CABINETS } from '../caseCull';
+import { NO_KEEP, capSpanMm, deepestFrontMm, frameCase, frameLeftPx, keepOf, wallCamera, type FramingInput } from '../caseFraming';
 
 /**
  * NAVCOVER (option A): on a short scene the camera's frame stands between the floating controls' columns (the Z rail's
@@ -41,7 +42,18 @@ describe('wallCamera: the frame cropped between the columns on a short scene (NA
     expect(kept.camera.focalPx).toBe(plain.camera.focalPx);
     expect({ ...kept.camera, frame: plain.camera.frame }).toEqual(plain.camera);
     expect(kept.lookY).toBe(plain.lookY);
-    expect(kept.drawCap).toBe(plain.drawCap);
+  });
+
+  it('the cabinets drawn are as many as the cropped frame shows fronts (CF1 on its width), never the whole scene\'s', () => {
+    const plain = wallCamera(input());
+    const kept = wallCamera(input({ keep: COLUMNS }));
+    expect(plain.drawCap).toBeGreaterThan(MAX_DRAWN_CABINETS);
+    expect(kept.drawCap).toBeLessThan(plain.drawCap);
+    expect(kept.drawCap).toBeGreaterThanOrEqual(MAX_DRAWN_CABINETS);
+    // the least cap whose span covers what the cropped frame spans at its deepest
+    const needs = (kept.camera.frame.width * deepestFrontMm(kept.camera)) / kept.camera.focalPx;
+    expect(capSpanMm(KLINGSBOS, kept.drawCap)).toBeGreaterThanOrEqual(needs);
+    if (kept.drawCap > MAX_DRAWN_CABINETS) expect(capSpanMm(KLINGSBOS, kept.drawCap - 1)).toBeLessThan(needs);
   });
 
   it('a fractional column crops to whole px, never wider than the space between them', () => {

@@ -116,6 +116,14 @@ describe('NAVCOVER: the scene measures the controls\' columns and stands its fra
     expect([cam().x, cam().y, cam().z]).toEqual([opened.x, opened.y, opened.z]);
   });
 
+  it('a fractional column (the mouse scale) is read up to whole px: the frame stands on a whole px', () => {
+    size = { width: 616, height: 217 };
+    columns = { left: 63.7, right: 171.5 };
+    scene();
+    expect(frameBox().style.left).toBe('64px');
+    expect(cam().width).toBe(616 - 64 - 172);
+  });
+
   it('a column that changes by itself (the controls\' sizes) is read again; the same widths again re-render nothing new', () => {
     size = { width: 616, height: 217 };
     columns = { left: 70, right: 191 };

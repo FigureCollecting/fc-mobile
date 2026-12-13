@@ -33,12 +33,15 @@ export async function readSnapshot(store: UserStore, stale: boolean): Promise<Sn
   return { ...inputs, meta, figures: buildFigures(inputs, view), collections: view.collections, view };
 }
 
-/** The snapshot, narrowed by `select` (keep it stable: useCallback), re-read on every engine change. */
+/**
+ * The snapshot, narrowed by `select` (keep it stable: useCallback), re-read when the engine says the screens' data changed
+ * (shownChanges, SC-PASS-QUIET: not on an idle pass) or the stale flag flips.
+ */
 export function useSnapshot<T>(select: (snapshot: Snapshot) => T, enabled = true): UseQueryResult<T> {
   const session = localSession.value;
   const phase = useAuthPhase();
   const engine = session?.engine;
-  const rev = engine?.changes.value ?? 0;
+  const rev = engine?.shownChanges.value ?? 0;
   const state = engine?.state.value;
   const stale = state?.reachability === 'unreachable' || state?.phase === 'paused';
   return useQuery({
@@ -54,7 +57,12 @@ export function useSnapshot<T>(select: (snapshot: Snapshot) => T, enabled = true
 
 const lastSynced = (s: Snapshot): number | null => s.meta.status_at ?? null;
 
-/** When this device last heard from the server (sync_meta's last Status), or null. */
+/**
+ * When this device last heard from the server, or null: sync_meta's last Status, or the engine's last completed pass when
+ * newer (SC-PASS-QUIET: an idle pass does not re-read the snapshot, and the browser can say offline while the server answers).
+ */
 export function useLastSynced(): number | null {
-  return useSnapshot(useCallback(lastSynced, [])).data ?? null;
+  const stored = useSnapshot(useCallback(lastSynced, [])).data ?? null;
+  const passed = localSession.value?.engine.state.value.lastSyncedAt ?? null;
+  return stored === null || (passed !== null && passed > stored) ? passed : stored;
 }

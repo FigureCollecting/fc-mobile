@@ -16,6 +16,7 @@ import {
   BACKOFF_MIN_MS,
   FORCE_REFRESH_MIN_MS,
   PRODUCT_BATCH,
+  PRODUCT_TTL_JITTER_MS,
   PUSH_BATCH,
   SyncEngine,
   backoffDelay,
@@ -96,7 +97,7 @@ describe('hydrate: Delta to has_more=false in pages of 500, then GetProducts in 
     expect(stuck).toHaveBeenCalledTimes(1);
   });
 
-  it('fetches products for occ/*/head and uf/* heads only, when missing or older than 24 h', async () => {
+  it('fetches products for occ/*/head and uf/* heads only, when missing or past their TTL (24 h plus a jitter under 12 h)', async () => {
     const clock = new FakeClock();
     const r = await rig({ clock });
     seedCopies(r.server, 3);
@@ -111,7 +112,7 @@ describe('hydrate: Delta to has_more=false in pages of 500, then GetProducts in 
     clock.advance(24 * 60 * 60 * 1000 - 1);
     await r.engine.trigger('manual');
     expect(asked()).toHaveLength(4);
-    clock.advance(1);
+    clock.advance(PRODUCT_TTL_JITTER_MS + 1);
     await r.engine.trigger('manual');
     expect(asked()).toHaveLength(8);
   });

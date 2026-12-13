@@ -111,7 +111,9 @@ export const NAV_MOUSE_SCALE = 0.85;
 /**
  * NAVCOVER (option A): a scene shorter than this (px) keeps the camera's frame out of the controls' columns (the controls
  * take a fixed band of about 133 px at its bottom: on a short scene they lay wholly over figures; measured: every scene
- * 335 px tall or less had some, every one 418 px or taller none).
+ * 335 px tall or less had some, every one 418 px or taller none). The rule holds at the Fold8's widths (443 to 870 px)
+ * and on landscape phones; a wider touch panel with a 400 to 500 px scene (a 1024 x 600 tablet: 2 of 106) still has
+ * some, as at develop: a width-aware rule is the follow-up NAVCOVER-WIDE.
  */
 export const NAV_KEEP_BELOW_PX = 400;
 /** NAVCOVER: the gap (px) the camera's frame keeps from each control's column (its hit area's edge). */

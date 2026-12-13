@@ -217,6 +217,11 @@ async function drawn(page: Page) {
       const r = b.getBoundingClientRect();
       return r.right > f.left && r.left < f.right && r.bottom > f.top && r.top < f.bottom;
     }).length;
+    // the figures drawn whose box meets the frame (the picture as it is seen, not its cull margin)
+    const inFrame = Array.from(host.querySelectorAll<HTMLElement>('button.cab-figure')).filter((b) => {
+      const r = b.getBoundingClientRect();
+      return r.right > f.left && r.left < f.right && r.bottom > f.top && r.top < f.bottom;
+    }).length;
     // each figure's layer in the world (its tap box and its clipped picture) and its px per mm, for SHOULD 28
     const layers = Array.from(host.querySelectorAll<HTMLElement>('button.cab-figure')).map((b) => {
       const art = b.querySelector<HTMLElement>('.cab-figure__box')!;
@@ -258,6 +263,7 @@ async function drawn(page: Page) {
       pan: 0,
       coarse: coarse.length,
       coarseInFrame,
+      inFrame,
       layers,
     };
   }, [MARGIN, Math.max(FLAT_GRID.u * FLAT_GRID.v, GRADIENT_GRID.u * GRADIENT_GRID.v)] as const);
@@ -434,8 +440,12 @@ async function settled(page: Page, size: { width: number; height: number }, stat
   await page.waitForTimeout(500);
   const scene = await drawn(page);
   const frame = frameCheck(scene);
-  // and still on the wall: the frame shows some cabinet's front (never bare room that passes or fails on the cull margin)
-  if (short && state.swipes > 0) expect(frame.framed.length, 'cabinet fronts in the frame after the walk').toBeGreaterThan(0);
+  // and still on the wall: the frame shows some cabinet's front and figures inside it (never bare room, nor a sliver of
+  // an end cabinet, that passes or fails on the cull margin)
+  if (short && state.swipes > 0) {
+    expect(frame.framed.length, 'cabinet fronts in the frame after the walk').toBeGreaterThan(0);
+    expect(scene.inFrame, 'figures inside the frame after the walk').toBeGreaterThan(0);
+  }
   return { scene, frame, drawnSet: scene.spans.map((x) => x.i).sort((a, b) => a - b), loadMs };
 }
 

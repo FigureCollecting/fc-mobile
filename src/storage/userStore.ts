@@ -16,6 +16,7 @@ import {
   parseCollectionRef,
   parseUserFacetKey,
   tagNameKey,
+  ufFacetKey,
   ufKindTagKey,
   ufTagKey,
   type CollectionKind,
@@ -32,7 +33,9 @@ import type { LocalDb } from './localDb';
 import { RECENTS_KEY, eraseRecents } from './accountRecents';
 import { CARD_SCHEMA_VERSION, type FacetRecord, type FacetValue, type OutboxEntry, type OutboxState, type ProductRecord, type SyncMeta } from './records';
 import { readTx, runTx, type WriteTx } from './tx';
-import { buildPayload, deviceTimeZone } from '../sync/payload';
+import { buildPayload, deviceTimeZone, readPayload } from '../sync/payload';
+import { ENTRY_LIMITS, checkEntry, entryCopyId, labelHeadId } from './labelledFigure';
+import type { FigureLabel } from '../local/figures';
 import { emptyFacet, floorOf, isNewer, mergeRemote, show, toFacetValue, type RemoteEvent } from '../sync/facetMerge';
 import { indexFacet } from '../sync/facetIndex';
 import { ZERO_HLC, isPast, maxHlc, toHlcRecord, toHlcState } from '../sync/hlcState';
@@ -133,7 +136,26 @@ export interface StatusReport {
   reminted: number;
 }
 
-export type IntentErrorCode = 'no_copy' | 'kind_mismatch' | 'no_collection' | 'no_tag';
+export type IntentErrorCode = 'no_copy' | 'kind_mismatch' | 'no_collection' | 'no_tag' | 'invalid_entry';
+
+/** ADD-SEARCH U2: a figure no store lists, as its owner creates it (sync.proto rule 6 LABELS, REFERENCES). */
+export interface LabelledFigureInput {
+  label: FigureLabel;
+  /** Web links as typed: kept, never fetched; merged after the links the figure already has. */
+  refs?: readonly string[];
+  /** Added to the figure's note (a barcode the field read, say). */
+  note?: string;
+  status: OccurrenceStatus;
+  /** The form this create came from: a second submit of it names the same copy and writes nothing. */
+  draftId: string;
+}
+
+export interface LabelledFigureResult {
+  headId: string;
+  occId: string;
+  /** False when this form's copy already existed: nothing was written. */
+  created: boolean;
+}
 
 /** An intent this store's view cannot carry out; nothing of it was written. */
 export class IntentError extends Error {
@@ -296,6 +318,47 @@ export class UserStore {
     return occ;
   }
 
+  /**
+   * ADD-SEARCH U2: a figure no store lists, with one copy, as ONE group: its label, its links (merged after
+   * the ones it has) and note when given, then the copy's head and status. The head is minted from the
+   * folded label (labelledFigure.ts), the copy from the form, so a re-run of a form writes nothing. Anything
+   * over the contract's limits is refused before a write (invalid_entry). The links are never fetched.
+   */
+  async createLabelledFigure(input: LabelledFigureInput): Promise<LabelledFigureResult> {
+    const { entry } = checkEntry({ ...input.label, links: input.refs ?? [], ...(input.note !== undefined && { note: input.note }) });
+    if (entry === undefined) throw new IntentError('invalid_entry', 'the entry is over a limit or has no name');
+    // Minted before the transaction: an IndexedDB transaction closes across a non-IDB await.
+    const headId = await labelHeadId(this.sub, entry.label);
+    const occId = await entryCopyId(this.sub, input.draftId);
+    let created = false;
+    await this.mutate((view, rows) => {
+      if (view.copies.some((c) => c.occ_id === occId)) return [];
+      created = true;
+      const live = (field: 'refs' | 'note') => {
+        const rec = rows.find((r) => r.facet_key === ufFacetKey(headId, field));
+        return rec?.value?.op === 'upsert' ? readPayload(`uf/${field}`, rec.value.payload) : undefined;
+      };
+      const writes: FacetWrite[] = [{ key: ufFacetKey(headId, 'label'), fields: { ...entry.label } }];
+      if (entry.links.length > 0) {
+        const had = (live('refs')?.links ?? []) as { url: string }[];
+        const links = [...had, ...entry.links.filter((l) => !had.some((h) => h.url === l.url))];
+        if (links.length > ENTRY_LIMITS.links) throw new IntentError('invalid_entry', `the figure would have ${links.length} links`);
+        writes.push({ key: ufFacetKey(headId, 'refs'), fields: { links } });
+      }
+      if (entry.note !== undefined) {
+        const had = live('note')?.note as string | undefined;
+        if (had === undefined || !had.includes(entry.note)) {
+          const note = had === undefined ? entry.note : `${had}\n${entry.note}`;
+          if ([...note].length > ENTRY_LIMITS.note) throw new IntentError('invalid_entry', 'the note would be over its limit');
+          writes.push({ key: ufFacetKey(headId, 'note'), fields: { note } });
+        }
+      }
+      writes.push({ key: occFacetKey(occId, 'head'), fields: { head_id: headId } }, { key: occFacetKey(occId, 'status'), fields: { status: input.status } });
+      return writes;
+    });
+    return { headId, occId, created };
+  }
+
   /** Remove a copy (soft: its status is tombstoned; head and filing stay for an undo). The highest of N. */
   async removeCopy(target: CopyTarget): Promise<string | undefined> {
     let picked: string | undefined;
@@ -445,7 +508,7 @@ export class UserStore {
   // The facets, their outbox entries (one group) and the HLC state commit together:
   // a reload never sees one without the others, and a failure (quota, a refused
   // payload or intent included) leaves no edit that looks applied.
-  private async mutate(plan: (view: LocalView) => FacetWrite[]): Promise<WriteResult[]> {
+  private async mutate(plan: (view: LocalView, rows: FacetRecord[]) => FacetWrite[]): Promise<WriteResult[]> {
     const at = new Date(this.clock.wallMs());
     const tz = deviceTimeZone(this.timeZone);
     return runTx(this.db, ['facets', 'outbox', 'sync_meta'], async (tx) => {
@@ -454,61 +517,88 @@ export class UserStore {
       const meta = await this.readMeta(tx);
       // A plain write needs no view; an intent reads every row of this user.
       const rows = plan.length === 0 ? [] : await tx.objectStore('facets').getAll(this.subRange());
-      const writes = plan(buildView(rows));
-      const out: WriteResult[] = [];
-      let group: number | undefined;
-      for (const { key, fields } of writes) {
-        const parsed = parseUserFacetKey(key);
-        if (parsed === undefined) throw new TypeError(`not a user-owned facet key: ${JSON.stringify(key)}`);
-        const op = fields === null ? 'delete' : 'upsert';
-        const payload = fields === null ? '' : buildPayload(parsed.family, fields, at, tz);
-        const rec = await this.facet(tx, key);
-        const base = floorOf(rec);
-        // The facet floor: the edit lands above every version this device holds for it.
-        const version = this.hlc.tick(base);
-        const queued = writes.length === 1 && COALESCED.has(parsed.family) ? await this.coalescable(tx, rec) : undefined;
-        if (queued !== undefined) {
-          // Replaced in place: same id, group and created_at (the hold runs from the first unsent write). The
-          // replaced edit never left the device, so its base_version (local only, never sent) stands; basis is
-          // this new mint's cursor. A frozen batch is never touched (coalescable).
-          const { origin_trace: _old, ...kept } = queued;
-          await tx.objectStore('outbox').put({ ...kept, op, payload, edit_version: version, basis: meta.cursor, ...(trace !== undefined && { origin_trace: trace }) });
-          rec.value = { version, op, payload };
-          rec.overwritten = null;
-          forgetClearedList(rec);
-          await tx.objectStore('facets').put(indexFacet(rec));
-          out.push({ facet_key: key, version, outbox_id: queued.id! });
-          continue;
-        }
-        const entry: OutboxEntry = {
-          sub: this.sub,
-          facet_key: key,
-          op,
-          payload,
-          edit_version: version,
-          base_version: base ?? null,
-          basis: meta.cursor,
-          state: 'PENDING',
-          attempts: 0,
-          created_at: at.getTime(),
-          ...(trace !== undefined && { origin_trace: trace }),
-          ...(group !== undefined && { group }),
-        };
-        const id = await tx.objectStore('outbox').add(entry);
-        if (group === undefined) {
-          group = id;
-          await tx.objectStore('outbox').put({ ...entry, id, group });
-        }
-        rec.value = { version, op, payload };
-        rec.pending_id = id;
-        rec.overwritten = null;
-        forgetClearedList(rec);
-        await tx.objectStore('facets').put(indexFacet(rec));
-        out.push({ facet_key: key, version, outbox_id: id });
-      }
+      const out = await this.writeAll(tx, meta, plan(buildView(rows), rows), at, tz, trace);
       await this.saveClock(tx, meta);
       return out;
     });
+  }
+
+  // One group of writes inside a transaction the caller commits with the clock (mutate, recordPush).
+  private async writeAll(tx: Stores, meta: SyncMeta, writes: FacetWrite[], at: Date, tz: string, trace: string | undefined): Promise<WriteResult[]> {
+    const out: WriteResult[] = [];
+    let group: number | undefined;
+    for (const { key, fields } of writes) {
+      const parsed = parseUserFacetKey(key);
+      if (parsed === undefined) throw new TypeError(`not a user-owned facet key: ${JSON.stringify(key)}`);
+      const op = fields === null ? 'delete' : 'upsert';
+      const payload = fields === null ? '' : buildPayload(parsed.family, fields, at, tz);
+      const rec = await this.facet(tx, key);
+      const base = floorOf(rec);
+      // The facet floor: the edit lands above every version this device holds for it.
+      const version = this.hlc.tick(base);
+      const queued = writes.length === 1 && COALESCED.has(parsed.family) ? await this.coalescable(tx, rec) : undefined;
+      if (queued !== undefined) {
+        // Replaced in place: same id, group and created_at (the hold runs from the first unsent write). The
+        // replaced edit never left the device, so its base_version (local only, never sent) stands; basis is
+        // this new mint's cursor. A frozen batch is never touched (coalescable).
+        const { origin_trace: _old, ...kept } = queued;
+        await tx.objectStore('outbox').put({ ...kept, op, payload, edit_version: version, basis: meta.cursor, ...(trace !== undefined && { origin_trace: trace }) });
+        rec.value = { version, op, payload };
+        rec.overwritten = null;
+        forgetClearedList(rec);
+        await tx.objectStore('facets').put(indexFacet(rec));
+        out.push({ facet_key: key, version, outbox_id: queued.id! });
+        continue;
+      }
+      const entry: OutboxEntry = {
+        sub: this.sub,
+        facet_key: key,
+        op,
+        payload,
+        edit_version: version,
+        base_version: base ?? null,
+        basis: meta.cursor,
+        state: 'PENDING',
+        attempts: 0,
+        created_at: at.getTime(),
+        ...(trace !== undefined && { origin_trace: trace }),
+        ...(group !== undefined && { group }),
+      };
+      const id = await tx.objectStore('outbox').add(entry);
+      if (group === undefined) {
+        group = id;
+        await tx.objectStore('outbox').put({ ...entry, id, group });
+      }
+      rec.value = { version, op, payload };
+      rec.pending_id = id;
+      rec.overwritten = null;
+      forgetClearedList(rec);
+      await tx.objectStore('facets').put(indexFacet(rec));
+      out.push({ facet_key: key, version, outbox_id: id });
+    }
+    return out;
+  }
+
+  /**
+   * ADD-SEARCH U2: a created figure's label the server refused for good leaves its copy with no name to show, so
+   * each copy its group wrote for that head and still holds live is withdrawn (soft: its status tombstoned, an
+   * undoable removal) in the same transaction as the answer. The refusal itself stays a REJECTED edit the user sees.
+   */
+  private async withdrawUnlabelled(tx: Stores, meta: SyncMeta, entries: OutboxEntry[]): Promise<void> {
+    const writes: FacetWrite[] = [];
+    for (const label of entries) {
+      const key = parseUserFacetKey(label.facet_key);
+      if (label.state !== 'REJECTED' || label.remint === 'awaiting' || key?.family !== 'uf/label' || label.group === undefined) continue;
+      for (const e of entries) {
+        if (e.group !== label.group || e.op !== 'upsert') continue;
+        const head = parseUserFacetKey(e.facet_key);
+        if (head?.family !== 'occ/head' || (JSON.parse(e.payload) as { head_id: string }).head_id !== key.headId) continue;
+        const status = occFacetKey(head.occId, 'status');
+        if ((await this.facet(tx, status)).value?.op === 'upsert') writes.push({ key: status, fields: null });
+      }
+    }
+    if (writes.length === 0) return;
+    await this.writeAll(tx, meta, writes, new Date(this.clock.wallMs()), deviceTimeZone(this.timeZone), diagIdsOn() ? newTraceId() : undefined);
   }
 
   /** Apply a Delta page and, when given, its cursor in one transaction. */
@@ -657,6 +747,7 @@ export class UserStore {
       for (const [i, entry] of entries.entries()) {
         await this.answer(tx, meta, entry, results[i], currents[i]);
       }
+      await this.withdrawUnlabelled(tx, meta, entries);
       await this.saveClock(tx, meta);
       return entries;
     });

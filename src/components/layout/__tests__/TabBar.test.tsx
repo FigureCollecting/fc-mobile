@@ -17,7 +17,7 @@ import { setFixtureMode } from '../../../dev-fixtures/fixtures';
 beforeEach(() => {
   useChromeStore.setState({ hidden: false });
   useJogStore.setState({ target: null });
-  useAddStore.setState({ open: false, inHeader: 0 });
+  useAddStore.setState({ open: false, inHeader: 0, focusFind: false });
   // Add is for account holders (SIGNED-OUT-ADD): the bar's own tests run signed in.
   stubSessionStatus('signed-in');
 });
@@ -118,7 +118,7 @@ describe('TabBar', () => {
     expect(currentPath()).toBe('/stats');
   });
 
-  it('opens the Add sheet with the import and the barcode lookup', async () => {
+  it('opens the Add sheet with the import and the one find-or-add field', async () => {
     const user = userEvent.setup();
     const { currentPath } = renderWithProviders(<TabBar />);
     await user.click(screen.getByRole('button', { name: /add figures/i }));
@@ -127,8 +127,11 @@ describe('TabBar', () => {
     await user.click(screen.getByText(/import your mfc export/i));
     expect(currentPath()).toBe('/import');
     await user.click(screen.getByRole('button', { name: /add figures/i }));
-    await user.click(screen.getByText(/look up a barcode/i));
+    expect(screen.queryByText(/look up a barcode/i)).toBeNull();
+    // ADD-SEARCH: one field finds or adds a figure by name, barcode or MFC link, and opens in focus.
+    await user.click(screen.getByText('Find or add a figure'));
     expect(currentPath()).toBe('/discover');
+    expect(useAddStore.getState().focusFind).toBe(true);
   });
 
   it('carries no notification badge: notifications have no backend', () => {
@@ -207,7 +210,7 @@ describe('TabBar: the Add button after the jog (NAV-FLOAT)', () => {
       hostAddInHeader();
       openAdd();
     });
-    await user.click(screen.getByText(/look up a barcode/i));
+    await user.click(screen.getByText('Find or add a figure'));
     expect(currentPath()).toBe('/discover');
     expect(useAddStore.getState().open).toBe(false);
   });

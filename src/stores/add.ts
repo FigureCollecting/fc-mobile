@@ -12,9 +12,21 @@ interface AddState {
   open: boolean;
   /** How many header buttons show: above none, the tab bar's raised + is away. */
   inHeader: number;
+  /** ADD-SEARCH: the sheet's "Find or add a figure" was chosen, so the Search page opens with its field in focus. */
+  focusFind: boolean;
 }
 
-export const useAddStore = create<AddState>(() => ({ open: false, inHeader: 0 }));
+export const useAddStore = create<AddState>(() => ({ open: false, inHeader: 0, focusFind: false }));
+
+/** ADD-SEARCH: the Search page's field takes the focus the next time the page opens. */
+export const requestFindFocus = () => useAddStore.setState({ focusFind: true });
+
+/** ADD-SEARCH: whether the field should take the focus now; asking clears it, so it happens once. */
+export function takeFindFocus(): boolean {
+  const wanted = useAddStore.getState().focusFind;
+  if (wanted) useAddStore.setState({ focusFind: false });
+  return wanted;
+}
 
 /**
  * SIGNED-OUT-ADD (Ross 11-23): adding figures needs an account, so no Add shows and the sheet never opens while signed

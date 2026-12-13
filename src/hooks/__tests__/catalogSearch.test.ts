@@ -225,17 +225,48 @@ describe('CatalogSearch', () => {
     expect(heads(t.search.view)).toEqual([headOf(3)]);
   });
 
-  it.each([Code.Unavailable, Code.Unimplemented, Code.Unauthenticated, Code.FailedPrecondition, Code.DeadlineExceeded])(
-    'hides the section quietly when the catalog cannot answer (code %s)',
+  it.each([Code.Unavailable, Code.Unimplemented, Code.DeadlineExceeded])(
+    'ADD-SEARCH: says the catalog is unavailable, never silently, when it cannot answer (code %s)',
     async (code) => {
       const t = setup();
       t.search.set('miku', true);
       t.fire(CATALOG_DEBOUNCE_MS);
       (await t.reached(1)).fail(new ConnectError('no', code));
       await t.settle();
-      expect(t.search.view).toEqual({ kind: 'hidden', reason: 'unavailable' });
+      expect(t.search.view).toEqual({ kind: 'unavailable', query: 'miku' });
     },
   );
+
+  it('ADD-SEARCH: asks the user to sign in when the catalog refuses the session (Unauthenticated)', async () => {
+    const t = setup();
+    t.search.set('miku', true);
+    t.fire(CATALOG_DEBOUNCE_MS);
+    (await t.reached(1)).fail(new ConnectError('no', Code.Unauthenticated));
+    await t.settle();
+    expect(t.search.view).toEqual({ kind: 'signin', query: 'miku' });
+  });
+
+  it('hides the section quietly when the local store needs a reload (FailedPrecondition: the app asks for that)', async () => {
+    const t = setup();
+    t.search.set('miku', true);
+    t.fire(CATALOG_DEBOUNCE_MS);
+    (await t.reached(1)).fail(new ConnectError('no', Code.FailedPrecondition));
+    await t.settle();
+    expect(t.search.view).toEqual({ kind: 'hidden', reason: 'reload' });
+  });
+
+  it('ADD-SEARCH: tries again after the catalog was unavailable', async () => {
+    const t = setup();
+    t.search.set('miku', true);
+    t.fire(CATALOG_DEBOUNCE_MS);
+    (await t.reached(1)).fail(new ConnectError('down', Code.Unavailable));
+    await t.settle();
+    t.search.retry();
+    expect(t.search.view).toEqual({ kind: 'searching', query: 'miku' });
+    (await t.reached(2)).answer(page([card(5)]));
+    await t.settle();
+    expect(heads(t.search.view)).toEqual([headOf(5)]);
+  });
 
   it('says a search failed for any other error, and retries it', async () => {
     const t = setup();
@@ -282,10 +313,10 @@ describe('CatalogSearch', () => {
     expect(timers.delays()).toEqual([CATALOG_TIMEOUT_MS]);
     timers.fireAll();
     await new Promise((r) => setTimeout(r, 0));
-    expect(search.view).toEqual({ kind: 'hidden', reason: 'unavailable' });
+    expect(search.view).toEqual({ kind: 'unavailable', query: 'miku' });
   });
 
-  it('gives up on a search that does not answer in time, quietly', async () => {
+  it('gives up on a search that does not answer in time, and says the catalog is unavailable', async () => {
     const t = setup();
     t.search.set('miku', true);
     t.fire(CATALOG_DEBOUNCE_MS);
@@ -294,7 +325,7 @@ describe('CatalogSearch', () => {
     t.fire(CATALOG_TIMEOUT_MS);
     expect(p.signal.aborted).toBe(true);
     await t.settle();
-    expect(t.search.view).toEqual({ kind: 'hidden', reason: 'unavailable' });
+    expect(t.search.view).toEqual({ kind: 'unavailable', query: 'miku' });
   });
 
   it('restarts from page one when the page token is stale, replacing the hits', async () => {
@@ -343,7 +374,7 @@ describe('CatalogSearch', () => {
     expect(t.search.view).toEqual({ kind: 'failed', query: 'miku' });
   });
 
-  it('hides the section quietly when the restart from page one meets a catalog that cannot answer', async () => {
+  it('says the catalog is unavailable when the restart from page one meets a catalog that cannot answer', async () => {
     const t = setup();
     t.search.set('miku', true);
     t.fire(CATALOG_DEBOUNCE_MS);
@@ -353,10 +384,10 @@ describe('CatalogSearch', () => {
     (await t.reached(2)).fail(new ConnectError('stale', Code.InvalidArgument));
     (await t.reached(3)).fail(new ConnectError('spine down', Code.Unavailable));
     await t.settle();
-    expect(t.search.view).toEqual({ kind: 'hidden', reason: 'unavailable' });
+    expect(t.search.view).toEqual({ kind: 'unavailable', query: 'miku' });
   });
 
-  it('hides the section quietly when the restart from page one does not answer in time', async () => {
+  it('says the catalog is unavailable when the restart from page one does not answer in time', async () => {
     const t = setup();
     t.search.set('miku', true);
     t.fire(CATALOG_DEBOUNCE_MS);
@@ -368,7 +399,7 @@ describe('CatalogSearch', () => {
     t.fire(CATALOG_TIMEOUT_MS);
     expect(restart.signal.aborted).toBe(true);
     await t.settle();
-    expect(t.search.view).toEqual({ kind: 'hidden', reason: 'unavailable' });
+    expect(t.search.view).toEqual({ kind: 'unavailable', query: 'miku' });
   });
 
   it('says a search failed when page one is refused too', async () => {

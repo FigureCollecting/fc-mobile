@@ -1,8 +1,8 @@
 // The on-device search index (WK-15), in the manner of pg_bigm: Latin and digit runs cut into
 // trigrams, CJK runs (Han, kana, Hangul) into bigrams. A query's grams narrow the candidates to
-// the documents holding all of them; a candidate is a hit only when one of its fields holds the
-// normalised query as a substring, which is what LIKE '%query%' answers. A query too short for a
-// gram scans every document. Text is normalised the same way on both sides: NFKC (full- and
+// the documents holding all of them; a candidate is a hit only when each word of the normalised
+// query is a substring of some field (ADD-SEARCH: "miku taito" = name + maker), LIKE '%word%' per
+// word. A query too short for a gram scans every document. Text is normalised the same way on both sides: NFKC (full- and
 // half-width forms), lower case, katakana folded to hiragana, white space collapsed.
 
 export interface SearchDoc {
@@ -88,16 +88,37 @@ export class NgramIndex {
     return this.docs.length;
   }
 
-  /** Ids of the documents holding the query, a hit in an earlier field first, then in build order. */
+  /**
+   * ADD-SEARCH: ids of the documents holding each word of the query in some field ("miku taito":
+   * the name and the maker). The whole query inside one field ranks first, a hit in an earlier field
+   * first; then words spread over fields, those found in earlier fields first; then build order.
+   */
   search(query: string): string[] {
     const q = normalize(query);
     if (q === '') return [];
-    const hits: Array<{ i: number; field: number }> = [];
-    for (const i of this.candidates(grams(q))) {
-      const field = this.docs[i]!.fields.findIndex((f) => f.includes(q));
-      if (field >= 0) hits.push({ i, field });
+    const words = [...new Set(q.split(' '))];
+    const qGrams = new Set<string>();
+    for (const w of words) for (const g of grams(w)) qGrams.add(g);
+    const hits: Array<{ i: number; spread: number; field: number }> = [];
+    for (const i of this.candidates(qGrams)) {
+      const fields = this.docs[i]!.fields;
+      const phrase = fields.findIndex((f) => f.includes(q));
+      if (phrase >= 0) {
+        hits.push({ i, spread: 0, field: phrase });
+        continue;
+      }
+      let field = 0;
+      for (const w of words) {
+        const at = fields.findIndex((f) => f.includes(w));
+        if (at < 0) {
+          field = -1;
+          break;
+        }
+        field += at;
+      }
+      if (field >= 0) hits.push({ i, spread: 1, field });
     }
-    return hits.sort((a, b) => a.field - b.field || a.i - b.i).map((h) => this.docs[h.i]!.id);
+    return hits.sort((a, b) => a.spread - b.spread || a.field - b.field || a.i - b.i).map((h) => this.docs[h.i]!.id);
   }
 
   private candidates(qGrams: Set<string>): Iterable<number> {

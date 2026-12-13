@@ -5,7 +5,7 @@ import { touchFingers, touchPinch, touchTap } from './touch';
 import { NAV_PARTS, centreOf, depth, eye, hat, hatCircle, navControls } from './navControls';
 import { DEPTH_FULL_PX } from '../src/components/display/caseDepth';
 import { JOG_FULL_PX, JOG_MAX_STEP_MS } from '../src/components/display/casePose';
-import { DEPTH_RAIL_PX, EYE_HIT_PX, EYE_SLOT_DEG, HAT_RING_PX, NAV_EDGE_PX, NAV_LIFT_PX, NAV_MOUSE_SCALE, THUMB_EDGE_PX } from '../src/components/display/navTuning';
+import { DEPTH_RAIL_PX, EYE_HIT_PX, EYE_SLOT_DEG, HAT_RING_PX, NAV_EDGE_PX, NAV_KEEP_BELOW_PX, NAV_LIFT_PX, NAV_MOUSE_SCALE, THUMB_EDGE_PX } from '../src/components/display/navTuning';
 import { EYE } from '../src/components/display/navEyeShape';
 
 /** NAV-1127 N7: how far the hat's right edge stands in from the safe area's (FloatingNav's --hat-right), for a ring drawn `size` px across. */
@@ -307,6 +307,13 @@ for (const panel of TWO_THUMBS) {
       await f.up(1);
       await settle(page, 300);
       found = await figureAtHatEdge(page);
+    }
+    // NAVCOVER: on a scene under NAV_KEEP_BELOW_PX the picture stands clear of the controls' columns, so no figure ever
+    // lies under the ring (the case this test needs is gone by design); the hit shape is still tested on the taller cover
+    const sceneH = (await page.locator('.cabinet-scene').boundingBox())!.height;
+    if (sceneH < NAV_KEEP_BELOW_PX) {
+      expect(found, 'no figure under the ring\'s edge at any of the walks').toBeNull();
+      return;
     }
     expect(found, 'a figure under the ring\'s edge').not.toBeNull();
     console.log(`NAV-TAP ${panel.name} ${JSON.stringify(found)}`);

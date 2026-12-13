@@ -358,7 +358,8 @@ for (const [from, to] of [
  * draws nothing.
  */
 async function drawnFigures(page: Page) {
-  const scene = (await page.locator('.cabinet-scene').boundingBox())!;
+  // in the camera's frame, where project() puts a point: the scene's box but for the NAVCOVER keep-out on a short scene
+  const scene = (await page.locator('.cabinet-scene__frame').boundingBox())!;
   const rows = await page.locator('button.cab-figure').evaluateAll(async (els) => {
     const out: { name: string; kind: string; world: string; art: string; left: number; width: number; top: number; height: number; clear: { above: number; below: number; left: number; right: number } }[] = [];
     for (const b of els as HTMLElement[]) {

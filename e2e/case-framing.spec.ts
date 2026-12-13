@@ -5,6 +5,7 @@ import { goToFirstFigure } from './goTo';
 import { project, unprojectToPlaneZ, type Camera, type Vec3 } from '../src/components/display/caseCamera';
 import { IKEA_KLINGSBO } from '../src/components/display/cabinetPresets';
 import * as caseCull from '../src/components/display/caseCull';
+import { NAV_KEEP_BELOW_PX } from '../src/components/display/navTuning';
 
 /**
  * CASE-FB1 (Ross's first Fold8 session, 10-14): the case is framed full height, from a strip of floor in front of the
@@ -265,7 +266,12 @@ for (const size of FOLD8) {
     test(`fills the panel: the drawn frame as wide as the scene, every front it shows drawn${pattern ? `, ${pattern}` : ''}: ${size.name}`, async ({ page }) => {
       await openCase(page, size, pattern ? { pattern } : {});
       const host = page.locator('.cabinet-scene');
-      const widths = await host.evaluate((h) => ({ scene: h.getBoundingClientRect().width, frame: h.querySelector('.cabinet-scene__frame')!.getBoundingClientRect().width }));
+      const widths = await host.evaluate((h) => {
+        const scene = h.getBoundingClientRect();
+        const frame = h.querySelector('.cabinet-scene__frame')!.getBoundingClientRect();
+        const col = (sel: string) => h.querySelector(sel)!.getBoundingClientRect().width;
+        return { scene: scene.width, sceneHeight: scene.height, frame: frame.width, frameLeft: frame.left - scene.left, keepLeft: col('.cabinet-scene__keep-l'), keepRight: col('.cabinet-scene__keep-r') };
+      });
       const cap = Number(await host.getAttribute('data-drawn-cap'));
       const drawn = Number(await host.getAttribute('data-drawn-cabinets'));
       console.log(`case-fb1 fill ${JSON.stringify({ panel: size.name, pattern: pattern ?? 'default', cap, drawn, scenePx: widths.scene, framePx: widths.frame })}`);
@@ -273,8 +279,17 @@ for (const size of FOLD8) {
       expect(cap, 'and the limit at the most').toBeLessThanOrEqual(DRAWN_CABINETS_LIMIT);
       expect(drawn, 'drawn cabinets').toBeLessThanOrEqual(cap);
       // G2: the limit is what the Fold8's panels need (caseFraming.test), so the frame is the whole scene on every
-      // one of them: no band at either side
-      expect(Math.abs(widths.frame - widths.scene), 'the frame against the scene (px)').toBeLessThanOrEqual(1);
+      // one of them: no band at either side. NAVCOVER: on a scene under NAV_KEEP_BELOW_PX (the cover held sideways, the
+      // open panel) the bands are the controls' columns, no wider: the frame fills the whole room between them
+      if (widths.sceneHeight < NAV_KEEP_BELOW_PX) {
+        expect(widths.keepLeft, 'the left column').toBeGreaterThan(40);
+        expect(widths.keepRight, 'the right column').toBeGreaterThan(100);
+        expect(Math.abs(widths.frame - (widths.scene - widths.keepLeft - widths.keepRight)), 'the frame against the room between the columns (px)').toBeLessThanOrEqual(1);
+        expect(Math.abs(widths.frameLeft - widths.keepLeft), 'standing at the left column (px)').toBeLessThanOrEqual(1);
+      } else {
+        expect([widths.keepLeft, widths.keepRight], 'no columns on a tall scene').toEqual([0, 0]);
+        expect(Math.abs(widths.frame - widths.scene), 'the frame against the scene (px)').toBeLessThanOrEqual(1);
+      }
     });
   }
 }

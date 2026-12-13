@@ -390,6 +390,8 @@ function wallCover(scene: Awaited<ReturnType<typeof drawn>>) {
 }
 
 /** Open the case at `size` in fixture mode, swipe it into `state`, and let it settle: what it draws, against its frame. */
+const SIDEWAYS_SIZE = CASE_VIEWPORTS.find((v) => v.name === 'fold8-cover-sideways')!;
+
 async function settled(page: Page, size: { width: number; height: number }, state: State, wall: Wall = SPARSE) {
   await page.addInitScript((prefs) => {
     localStorage.setItem('onboarding_complete', '1');
@@ -415,11 +417,14 @@ async function settled(page: Page, size: { width: number; height: number }, stat
   const host = page.locator('.cabinet-scene');
   const last = (JSON.parse((await host.getAttribute('data-wall'))!) as unknown[]).length - 1;
   const toEnd = state.swipes >= 40;
+  // NAVCOVER: on the sideways cover two 400 px swipes walk the camera off the dense walls' end (about 5.9 m past it,
+  // at develop too), where the frame shows bare room and measures nothing: there a swipe in the wall is half as long
+  const short = size.width === SIDEWAYS_SIZE.width && size.height === SIDEWAYS_SIZE.height && !toEnd;
   for (let i = 0; i < (toEnd ? 6 * state.swipes : state.swipes); i++) {
     const focus = Number(await host.getAttribute('data-focus'));
     if (toEnd && focus === last) break;
     // the last dozen cabinets in short steps, so the walk comes to the end cabinet and not past it
-    await swipe(page, (toEnd && focus >= last - 12 ? -40 : -400) / DRAG_WALK_GAIN_X);
+    await swipe(page, (toEnd && focus >= last - 12 ? -40 : short ? -200 : -400) / DRAG_WALK_GAIN_X);
     if (toEnd) await page.waitForTimeout(60);
   }
   if (state.swipes > 0) {
@@ -428,7 +433,10 @@ async function settled(page: Page, size: { width: number; height: number }, stat
   }
   await page.waitForTimeout(500);
   const scene = await drawn(page);
-  return { scene, frame: frameCheck(scene), drawnSet: scene.spans.map((x) => x.i).sort((a, b) => a - b), loadMs };
+  const frame = frameCheck(scene);
+  // and still on the wall: the frame shows some cabinet's front (never bare room that passes or fails on the cull margin)
+  if (short && state.swipes > 0) expect(frame.framed.length, 'cabinet fronts in the frame after the walk').toBeGreaterThan(0);
+  return { scene, frame, drawnSet: scene.spans.map((x) => x.i).sort((a, b) => a - b), loadMs };
 }
 
 /** What the scene draws and the layers it costs, logged and attached to the test. */
@@ -582,7 +590,12 @@ for (const size of CASE_VIEWPORTS.filter((v) => v.name.startsWith('fold8'))) {
       const wall: Wall = { name: 'densest wall, labels on', query: 'fx=250&fxonly=spike&fxwidth=narrow&fxbranch=framed&labels=1' };
       const { scene, layers, viewport, filled } = await measured(page, size, { name: `densest ${view}`, swipes: 0, ...(view === 'Go to' ? { goTo: true as const } : {}) }, wall, testInfo);
       figureChecks(scene);
-      if (size.name === 'fold8-cover-sideways' && view === 'wall') expect.soft(scene.figureCap, 'the sideways cover\'s fifteen KLINGSBOs hold the limit').toBe(DRAWN_FIGURES_LIMIT);
+      // NAVCOVER: the sideways cover's frame now stands between the controls' columns, so it draws the KLINGSBOs that
+      // narrower frame shows fronts of (its drawCap), each full: 96 figures each, as fifteen held the limit (1,440)
+      if (size.name === 'fold8-cover-sideways' && view === 'wall') {
+        expect.soft(scene.cabinets, 'fewer than fifteen KLINGSBOs drawn in the cropped frame').toBeLessThan(15);
+        expect.soft(scene.figureCap, 'the drawn KLINGSBOs, every slot held').toBe((scene.cabinets * DRAWN_FIGURES_LIMIT) / 15);
+      }
       expect.soft(filled.empty, `cabinets wholly inside the frame drawn with no figure (counts ${filled.counts.join(',')})`).toEqual([]);
       expect(layers.sceneArea / viewport, 'the scene layers, in viewports of pixels').toBeLessThanOrEqual(CEILING_VIEWPORTS);
     });

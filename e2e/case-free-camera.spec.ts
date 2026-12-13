@@ -883,7 +883,9 @@ for (const panel of FOLD8) {
     expect(worstLookDeg, 'a look off the finger within the soft limit, deg').toBeLessThanOrEqual(0.1);
     // 8: shown never past the hard limit; short of it where the hard limit is past the soft one
     expect(maxShown).toBeLessThanOrEqual(cone.hard + 1e-4);
-    if (cone.hard > cone.soft) expect(maxShown).toBeLessThan(cone.hard);
+    // (to data-camera's precision: its yaw is published in radians to 1e-6, up to 2.9e-5 deg off. NAVCOVER: the open panel's
+    // cropped frame has a 1.2 deg band, which a full sweep runs to within that rounding of the hard limit)
+    if (cone.hard > cone.soft) expect(maxShown).toBeLessThan(cone.hard + (0.5e-6 * 180) / Math.PI);
     expect(maxShown, 'the sweep reached the cone').toBeGreaterThanOrEqual(cone.soft - 0.01);
     for (const s of shot) {
       expect(Math.abs(s.yaw)).toBeLessThanOrEqual(cone.hard + 1e-4);

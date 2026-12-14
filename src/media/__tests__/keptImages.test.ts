@@ -2704,6 +2704,45 @@ describe('the record of the last completed sync (IMG-FRESH-PERSIST)', () => {
     }
   });
 
+  it('CHAL1 SHOULD-7: the record\'s delete refused once, at the first early write: a later change deletes it, so no old record stands over changed caches', async () => {
+    let failC = false;
+    const storage = device(async (req) => (req.url === url('c') && failC ? Promise.reject(new TypeError('network')) : new Response('img')));
+    // lists told batch by batch, so a figure kept no list for is written early (keepEarly)
+    const batched = (m: Record<string, ProductImage[]>) => async (heads: readonly string[], onBatch?: (b: Map<string, ProductImage[]>) => void) => {
+      const out = new Map(heads.filter((h) => h in m).map((h) => [h, m[h]!] as [string, ProductImage[]]));
+      onBatch?.(out);
+      return out;
+    };
+    // the last completed sync kept h1 and h9; its record rewritten as one for [h1, h2] over the lists it left
+    await syncKeptImages(['h1', 'h9'], batched({ h1: [img('a', { primary: true })], h9: [img('e', { primary: true })] }), { storage, mark: await syncMark('user-a', ['h1', 'h9'], '') });
+    const m = await syncMark('user-a', ['h1', 'h2'], '');
+    const key = new URL('/__fc/image-sync', self.location.href).href;
+    const was = (await record(storage))!;
+    await (await storage.open(IMAGE_SYNC_CACHE)).put(key, new Response(JSON.stringify({ ...was, heads: m.heads, choices: m.choices })));
+    expect(await lastSync(m, storage)).toBeTypeOf('number');
+    // the next sync: h2 new (written early), h9 no longer kept; the record's first delete is refused; c's bytes fail
+    failC = true;
+    const open = storage.open.bind(storage);
+    let refuseOnce = true;
+    storage.open = async (name: string) => {
+      const cache = await open(name);
+      if (name !== IMAGE_SYNC_CACHE) return cache;
+      return Object.assign(Object.create(cache) as Cache, {
+        delete: async (...a: Parameters<Cache['delete']>) => {
+          if (refuseOnce) {
+            refuseOnce = false;
+            throw new DOMException('storage', 'UnknownError');
+          }
+          return cache.delete(...a);
+        },
+      });
+    };
+    await syncKeptImages(['h1', 'h2'], batched({ h1: [img('a', { primary: true })], h2: [img('c', { primary: true })] }), { storage, mark: m }).catch(() => undefined);
+    expect(refuseOnce).toBe(false);
+    storage.open = open;
+    expect(await lastSync(m, storage)).toBeUndefined();
+  });
+
   it('a record the device refuses to write fails nothing: the sync completes, with no record', async () => {
     const storage = device();
     const open = storage.open.bind(storage);

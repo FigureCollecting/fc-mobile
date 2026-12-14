@@ -1096,11 +1096,12 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
    * IMG-FRESH-PERSIST F6: before this sync's first change to a list, a withheld record or a byte deleted, under the lock, the
    * record of the last completed sync is deleted (deletes need no guard), so a sync stopped or killed after it leaves none. One
    * that changes nothing (its read failed, its case view gone first) leaves the caches, and so the record, as they were.
+   * CHAL1 SHOULD-7: marked changed only once the delete is done, so a delete refused is tried again at the next change.
    */
   const touch = async (): Promise<void> => {
     if (changed) return;
-    changed = true;
     await (await storage.open(IMAGE_SYNC_CACHE)).delete(syncRecordKey());
+    changed = true;
   };
   const heads = [...new Set(keptHeads)].slice(0, options.max ?? MAX_KEPT_FIGURES);
   const headSet = new Set(heads);

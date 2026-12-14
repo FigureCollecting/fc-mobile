@@ -147,6 +147,33 @@ describe('a start inside FRESH_FOR_MS of the last completed sync (IMG-FRESH-PERS
     await waitFor(() => expect(r.clients.getProductImages).toHaveBeenCalledTimes(2));
   });
 
+  it('2: the server reached while the first answer (given out of reach) is still being read: one sync once it is given', async () => {
+    const r = await twoFigures();
+    await firstSync();
+    await agedBy(12 * MIN);
+    await lose(r);
+    // the first answer's read of the record is held until the server has been reached
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    const open = storage.open.bind(storage);
+    let holdOnce = true;
+    storage.open = async (name: string) => {
+      if (name === IMAGE_SYNC_CACHE && holdOnce) {
+        holdOnce = false;
+        await held;
+      }
+      return open(name);
+    };
+    const next = caseView();
+    await settle();
+    await reach(r);
+    release();
+    await waitFor(() => expect(next.result.current.size).toBe(2));
+    await waitFor(() => expect(r.clients.getProductImages).toHaveBeenCalledTimes(2));
+    await quiet();
+    expect(r.clients.getProductImages).toHaveBeenCalledTimes(2);
+  });
+
   it('2: opened 12 min after the sync: one sync', async () => {
     const r = await twoFigures();
     await firstSync();

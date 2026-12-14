@@ -2,8 +2,26 @@
 // opened again in a new page and watched for 15 s. Asserts the SC-CARDS-QUIET and SC-PASS-QUIET acceptance lists
 // (~/tmp/app-coldstart/DIAGNOSIS.md U1, U3) and prints every measure, so a run is also the cold-start baseline.
 import { test, expect } from './fixtures';
-import type { Page, TestInfo } from '@playwright/test';
-import { ageCards, coldStart, CoordinatorStub, firstLoad, HOUR, instrumentContext, measure, nudgePass, productRows, type ColdStartResult } from './coldStart';
+import type { BrowserContext, Page, TestInfo } from '@playwright/test';
+import {
+  ageCards,
+  ageSyncRecord,
+  coldStart,
+  CoordinatorStub,
+  drawnImages,
+  firstLoad,
+  foreignSyncRecord,
+  headOf,
+  HOUR,
+  imageMeasure,
+  imagesSettled,
+  instrumentContext,
+  measure,
+  nudgePass,
+  productRows,
+  withheldState,
+  type ColdStartResult,
+} from './coldStart';
 
 const FIGURES = 1200;
 const WINDOW_MS = 15_000;
@@ -165,5 +183,140 @@ test.describe('two open tabs on one account', () => {
     stub.online = true;
     await nudgePass(cold, stub);
     await expect.poll(() => shownIds(cold), { timeout: 10_000 }).toBe(FIG + 1);
+  });
+});
+
+// IMG-FRESH-PERSIST (~/tmp/img-list-version/PLAN.md U2a): the kept images of a cold start. The stub serves 13 images a figure
+// in image-row pages, so the first load keeps each figure's primary and its mask, as the app does in production.
+test.describe('kept images at a cold start (IMG-FRESH-PERSIST)', () => {
+  test.setTimeout(300_000);
+  const IMAGES = 13;
+  const MIN = 60_000;
+  /** A first load that also completed its image sync, measured from here on. */
+  const loaded = async (context: BrowserContext, page: Page, figures: number) => {
+    const stub = new CoordinatorStub({ figures, images: IMAGES });
+    await stub.install(context);
+    await instrumentContext(context);
+    await firstLoad(page, stub);
+    // the case view syncs again as the cards arrive (its kept figures change): settled once no list call or fetch for 8 s
+    await imagesSettled(page, stub, 8_000);
+    return stub;
+  };
+  /** The record aged past the window, once the first load's last sync has written it (none at a base without records). */
+  const agedPastWindow = async (page: Page): Promise<boolean> => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      if (await ageSyncRecord(page, 11 * MIN)) return true;
+      await page.waitForTimeout(250);
+    }
+    return false;
+  };
+  const imageLine = async (info: TestInfo, label: string, page: Page, stub: CoordinatorStub, r: ColdStartResult) => {
+    const line = JSON.stringify({ label, getProductImages: r.getProductImages, imageHeads: r.imageHeads, responseBytes: stub.bytes.GetProductImages ?? 0, imageFetches: stub.fetched.length, firstFigureMs: r.firstFigureMs, drawn: await drawnImages(page), img: await imageMeasure(page) });
+    console.log(`[coldstart] ${line}`);
+    await info.attach(label, { body: line, contentType: 'application/json' });
+  };
+
+  test('S1 inside the window of a completed sync: no GetProductImages in 15 s, pictures drawn from the kept bytes', async ({ context, page }, info) => {
+    const stub = await loaded(context, page, FIGURES);
+    const { page: cold, result } = await coldStart(context, page, stub, WINDOW_MS);
+    await imageLine(info, 'S1-fresh-in-window', cold, stub, result);
+    expect(result.firstFigureMs, 'a figure was drawn').not.toBeNull();
+    expect(await drawnImages(cold), 'pictures drawn from the kept bytes').toBeGreaterThan(0);
+    expect(result.getProductImages, 'GetProductImages in the first 15 s').toBe(0);
+  });
+
+  test('S2 past the window, nothing changed: one quiet sync, no list written, told quiet, no other answer re-read', async ({ context, page }, info) => {
+    const stub = await loaded(context, page, FIGURES);
+    const full = stub.count('GetProductImages');
+    const fullBytes = stub.bytes.GetProductImages ?? 0;
+    console.log(`[coldstart] S2 first load: GetProductImages ${full}, response bytes ${fullBytes}, record aged ${await agedPastWindow(page)}`);
+    const { page: cold, result } = await coldStart(context, page, stub, WINDOW_MS);
+    await imagesSettled(cold, stub);
+    const after = await measure(cold, stub);
+    await imageLine(info, 'S2-past-window', cold, stub, after);
+    expect(result.firstFigureMs, 'a figure was drawn').not.toBeNull();
+    expect(after.getProductImages, 'one sync: its pages').toBeGreaterThan(0);
+    expect(after.getProductImages, 'one sync, not two').toBeLessThanOrEqual(full);
+    const img = await imageMeasure(cold);
+    expect(img.puts['fc-image-lists-v1'] ?? 0, 'kept lists written by a sync that changed nothing').toBe(0);
+    expect(img.posts, 'what the sync told the other documents').toEqual({ quiet: 1 });
+    expect(stub.fetched.length, 'image bytes fetched again').toBe(0);
+  });
+
+  test('S3 a record dated ahead of the clock (the clock stepped back): due, one sync', async ({ context, page }, info) => {
+    const stub = await loaded(context, page, 60);
+    await ageSyncRecord(page, -5 * MIN);
+    const { page: cold, result } = await coldStart(context, page, stub, 10_000);
+    await imageLine(info, 'S3-clock-back', cold, stub, result);
+    expect(result.getProductImages).toBeGreaterThan(0);
+  });
+
+  test('S4 another account\'s record left behind: ignored, one sync', async ({ context, page }, info) => {
+    const stub = await loaded(context, page, 60);
+    await foreignSyncRecord(page);
+    const { page: cold, result } = await coldStart(context, page, stub, 10_000);
+    await imageLine(info, 'S4-foreign-sub', cold, stub, result);
+    expect(result.getProductImages).toBeGreaterThan(0);
+  });
+
+  test('S6 a sync that withholds an image records and tells it; a cold start inside the window after it never draws it', async ({ context, page }, info) => {
+    const stub = await loaded(context, page, 60);
+    const gone = stub.withhold(headOf(0), 0);
+    await agedPastWindow(page);
+    const { page: synced } = await coldStart(context, page, stub, 5_000);
+    await imagesSettled(synced, stub);
+    const told = await imageMeasure(synced);
+    expect(told.posts, 'a sync that withheld something is told as synced').toEqual({ synced: 1 });
+    expect(await withheldState(synced, gone)).toEqual({ recorded: true, listed: false, drawn: false });
+    const { page: cold, result } = await coldStart(context, synced, stub, 10_000);
+    await imageLine(info, 'S6-withheld-then-cold', cold, stub, result);
+    expect(result.getProductImages, 'inside the window: no sync').toBe(0);
+    expect(await withheldState(cold, gone)).toEqual({ recorded: true, listed: false, drawn: false });
+  });
+
+  test('S7 two tabs: a tab opened after another\'s sync skips its own; a third tab\'s quiet sync makes neither read its answer again', async ({ context, page }, info) => {
+    const stub = await loaded(context, page, 60);
+    stub.mark();
+    const tabB = await context.newPage();
+    await tabB.goto('/');
+    await expect.poll(() => drawnImages(tabB), { timeout: 15_000 }).toBeGreaterThan(0);
+    await tabB.waitForTimeout(5_000);
+    expect(stub.count('GetProductImages'), 'tab B, opened inside the window').toBe(0);
+    await agedPastWindow(tabB);
+    const [aBefore, bBefore] = [await imageMeasure(page), await imageMeasure(tabB)];
+    const tabC = await context.newPage();
+    await tabC.goto('/');
+    await imagesSettled(tabC, stub);
+    await tabC.waitForTimeout(2_000);
+    const [aAfter, bAfter, c] = [await imageMeasure(page), await imageMeasure(tabB), await imageMeasure(tabC)];
+    await info.attach('S7-two-tabs', { body: JSON.stringify({ aBefore, aAfter, bBefore, bAfter, c, calls: stub.count('GetProductImages') }), contentType: 'application/json' });
+    console.log(`[coldstart] ${JSON.stringify({ label: 'S7-two-tabs', aBefore, aAfter, bBefore, bAfter, c, calls: stub.count('GetProductImages') })}`);
+    expect(c.posts).toEqual({ quiet: 1 });
+    expect(aAfter.opens['fc-image-lists-v1'] ?? 0, 'tab A read its kept lists again').toBe(aBefore.opens['fc-image-lists-v1'] ?? 0);
+    expect(bAfter.opens['fc-image-lists-v1'] ?? 0, 'tab B read its kept lists again').toBe(bBefore.opens['fc-image-lists-v1'] ?? 0);
+  });
+
+  test('S8 offline at the start: drawn from the kept bytes; once the server answers, a fresh record asks nothing and an old one syncs once', async ({ context, page }, info) => {
+    const stub = await loaded(context, page, 60);
+    stub.online = false;
+    const { page: cold, result } = await coldStart(context, page, stub, 5_000);
+    expect(result.firstFigureMs).not.toBeNull();
+    expect(await drawnImages(cold)).toBeGreaterThan(0);
+    stub.online = true;
+    await nudgePass(cold, stub, 4_000);
+    const fresh = await measure(cold, stub);
+    await imageLine(info, 'S8-offline-fresh', cold, stub, fresh);
+    expect(fresh.getProductImages, 'a fresh record, the server reached').toBe(0);
+    await ageSyncRecord(cold, 3 * HOUR);
+    stub.online = false;
+    const { page: old } = await coldStart(context, cold, stub, 5_000);
+    expect(await drawnImages(old)).toBeGreaterThan(0);
+    stub.online = true;
+    await nudgePass(old, stub, 2_000);
+    await imagesSettled(old, stub);
+    const stale = await measure(old, stub);
+    await imageLine(info, 'S8-offline-old', old, stub, stale);
+    expect(stale.getProductImages, 'an old record, the server reached: one sync').toBeGreaterThan(0);
   });
 });

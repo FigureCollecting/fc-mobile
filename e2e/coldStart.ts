@@ -7,6 +7,7 @@
 //   - the Status, Delta, GetProducts and GetProductImages calls, with the refs each asked for;
 //   - the animation frames that drew the catalogue load bar, and the bar's labels;
 //   - the snapshot reads (readSnapshot: the facets, products and sync_meta reads opened together).
+import { createHash } from 'node:crypto';
 import { create, toJson, type JsonValue } from '@bufbuild/protobuf';
 import {
   DeltaResponseSchema,
@@ -46,6 +47,25 @@ export interface StubOptions {
   unknown?: number;
   /** How long each answer takes, ms: a real coordinator's round trip (default 150; the load bar shows after 600 ms). */
   latencyMs?: number;
+  /**
+   * IMG-FRESH-PERSIST: images per known head (default 0: every list empty, as before). Each is on the public image address,
+   * the first the primary with a mask, each with a thumbhash and a colour; GetProductImages pages are image ROWS of the
+   * request's page size, cut mid-head as the coordinator cuts them, and every image address answers a tiny PNG.
+   */
+  images?: number;
+}
+
+/** The public image address of the test build (src/media/address.ts DEFAULT_MEDIA_PUBLIC_BASE_URL). */
+export const MEDIA_BASE = 'https://images.figurecollecting.com/d';
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+/** A 1×1 PNG. */
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+
+/** One image of the stub's list for a head: the stub's own state, sent as catalog.proto's ProductImage. */
+interface StubImage {
+  id: string;
+  primary: boolean;
+  mask?: string;
 }
 
 const instant = (ms: number): string => new Date(ms).toISOString().replace('Z', '000Z');
@@ -57,6 +77,12 @@ export class CoordinatorStub {
   readonly calls: ApiCall[] = [];
   /** false: every /api call fails as a dropped network would. */
   online = true;
+  /** IMG-FRESH-PERSIST: each known head's image list as the stub serves it now (the mutators change it). */
+  readonly lists = new Map<string, StubImage[]>();
+  /** Bytes of the answers' bodies, per method, since mark(). */
+  readonly bytes: Partial<Record<ApiMethod, number>> = {};
+  /** The image addresses fetched by a sync or a fill (not an <img>), in order, since mark(). */
+  readonly fetched: string[] = [];
   private readonly events: JsonValue[];
   private readonly latencyMs: number;
   private t0 = Date.now();
@@ -66,6 +92,12 @@ export class CoordinatorStub {
     const total = opts.figures + (opts.unknown ?? 0);
     this.heads = Array.from({ length: total }, (_, i) => headOf(i));
     this.unknownHeads = new Set(this.heads.slice(opts.figures));
+    for (const head of this.heads.slice(0, opts.figures)) {
+      this.lists.set(
+        head,
+        Array.from({ length: opts.images ?? 0 }, (_, i) => ({ id: sha256(`${head}:${i}`), primary: i === 0, ...(i === 0 ? { mask: sha256(`${head}:${i}:mask`) } : {}) })),
+      );
+    }
     let counter = 0;
     const version = (): string => `2026-10-01T00:00:00.000000Z#${String(++counter).padStart(10, '0')}#${VERSION_DEVICE}`;
     const stamp = { edited_at: '2026-10-01T00:00:00.000+00:00', tz: 'UTC' };
@@ -104,10 +136,37 @@ export class CoordinatorStub {
     return head;
   }
 
+  /** A display restriction now withholds a head's image `i` (its address and mask): the primary passes to the next (catalog.proto). */
+  withhold(head: string, i: number): string {
+    const list = this.lists.get(head)!;
+    const [gone] = list.splice(i, 1);
+    if (gone!.primary && list[0] !== undefined) list[0] = { ...list[0], primary: true };
+    return `${MEDIA_BASE}/${gone!.id}`;
+  }
+
+  /** A restriction now withholds a head's mask: the image stays, without it. Answers the mask's address. */
+  unmask(head: string): string {
+    const list = this.lists.get(head)!;
+    const at = list.findIndex((i) => i.mask !== undefined);
+    const mask = list[at]!.mask!;
+    list[at] = { id: list[at]!.id, primary: list[at]!.primary };
+    return `${MEDIA_BASE}/${mask}`;
+  }
+
+  /** A new image for a head, last in its list. */
+  addImage(head: string): string {
+    const list = this.lists.get(head)!;
+    const id = sha256(`${head}:added:${list.length}`);
+    list.push({ id, primary: false });
+    return `${MEDIA_BASE}/${id}`;
+  }
+
   /** Calls from now on are timed from now. */
   mark(): void {
     this.t0 = Date.now();
     this.calls.length = 0;
+    this.fetched.length = 0;
+    for (const key of Object.keys(this.bytes)) delete this.bytes[key as ApiMethod];
   }
 
   count(method: ApiMethod, withinMs = Infinity): number {
@@ -117,14 +176,44 @@ export class CoordinatorStub {
   async install(context: BrowserContext): Promise<void> {
     await stubOffMachine(context);
     await context.route('**/api/**', (route) => this.answer(route));
+    // registered after stubOffMachine, so it answers first: our own image address, a tiny PNG each, never off the machine
+    await context.route(`${MEDIA_BASE}/*`, (route) => {
+      // the sync's and fills' fetches (src/media/keptImages.ts), not an <img> drawing (the worker is blocked here)
+      if (route.request().resourceType() === 'fetch') this.fetched.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=31536000, immutable' }, body: PNG });
+    });
+  }
+
+  /** The rows of these heads' lists from `offset`, at most `size` of them, grouped per head in order (a head may span pages). */
+  private imagePage(heads: string[], offset: number, size: number): { products: { headId: string; images: unknown[] }[]; next: number | undefined } {
+    const rows = heads.flatMap((head) => (this.unknownHeads.has(head) ? [] : (this.lists.get(head) ?? []).map((image) => ({ head, image }))));
+    const page = rows.slice(offset, offset + size);
+    const products: { headId: string; images: unknown[] }[] = [];
+    for (const { head, image } of page) {
+      if (products.at(-1)?.headId !== head) products.push({ headId: head, images: [] });
+      products.at(-1)!.images.push({
+        derivativeId: image.id,
+        role: 'gallery',
+        primary: image.primary,
+        url: `${MEDIA_BASE}/${image.id}`,
+        width: 600,
+        height: 800,
+        thumbhash: new Uint8Array(Buffer.from(image.id.slice(0, 24), 'hex')),
+        dominantColor: `#${image.id.slice(0, 6)}`,
+        ...(image.mask === undefined ? {} : { mask: { maskId: image.mask, contentType: 'image/png', url: `${MEDIA_BASE}/${image.mask}` } }),
+      });
+    }
+    return { products, next: offset + size < rows.length ? offset + size : undefined };
   }
 
   private record(method: ApiMethod, path: string, heads: string[] = []): void {
     this.calls.push({ method, path, at: Date.now() - this.t0, heads });
   }
 
-  private json(route: Route, body: unknown, status = 200): Promise<void> {
-    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  private json(route: Route, body: unknown, status = 200, method?: ApiMethod): Promise<void> {
+    const text = JSON.stringify(body);
+    if (method !== undefined) this.bytes[method] = (this.bytes[method] ?? 0) + Buffer.byteLength(text);
+    return route.fulfill({ status, contentType: 'application/json', body: text });
   }
 
   private async answer(route: Route): Promise<void> {
@@ -176,8 +265,14 @@ export class CoordinatorStub {
         });
         return this.json(route, toJson(GetProductsResponseSchema, res));
       }
-      case 'GetProductImages':
-        return this.json(route, toJson(GetProductImagesResponseSchema, create(GetProductImagesResponseSchema, { products: heads.map((headId) => ({ headId })) })));
+      case 'GetProductImages': {
+        const size = typeof body.pageSize === 'number' && body.pageSize > 0 ? Math.min(body.pageSize, 200) : 50;
+        const offset = typeof body.pageToken === 'string' && body.pageToken !== '' ? Number(body.pageToken) : 0;
+        const { products, next } = this.imagePage(heads, offset, size);
+        // built by the contract's schema, so the app parses what a coordinator would send
+        const res = create(GetProductImagesResponseSchema, { products: products as never, nextPageToken: next === undefined ? '' : String(next) });
+        return this.json(route, toJson(GetProductImagesResponseSchema, res), 200, 'GetProductImages');
+      }
       default:
         return this.json(route, { code: 'unimplemented', message: 'not stubbed' }, 404);
     }
@@ -196,9 +291,19 @@ export interface PageMeasure {
   readsAt: number[];
 }
 
+/** IMG-FRESH-PERSIST: what the page did with its image caches and the image channel, per cache name / message. */
+export interface ImageMeasure {
+  opens: Record<string, number>;
+  puts: Record<string, number>;
+  deletes: Record<string, number>;
+  /** Messages posted on the image channel (src/hooks/imageAnswers.ts OWNED_SYNC_CHANNEL). */
+  posts: Record<string, number>;
+}
+
 declare global {
   interface Window {
     __cold?: PageMeasure;
+    __img?: ImageMeasure;
   }
 }
 
@@ -206,6 +311,36 @@ declare global {
 function instrument(): void {
   const m: PageMeasure = { firstFigureMs: null, frames: 0, barFrames: 0, barLabels: [], snapshotReads: 0, readsAt: [] };
   window.__cold = m;
+  // IMG-FRESH-PERSIST: every cache open, put and delete by cache name, and every message on the image channel
+  const img: ImageMeasure = { opens: {}, puts: {}, deletes: {}, posts: {} };
+  window.__img = img;
+  const bump = (into: Record<string, number>, key: string): void => {
+    into[key] = (into[key] ?? 0) + 1;
+  };
+  if (typeof CacheStorage !== 'undefined') {
+    const openCache = CacheStorage.prototype.open;
+    CacheStorage.prototype.open = async function (this: CacheStorage, name: string) {
+      bump(img.opens, name);
+      const cache = await openCache.call(this, name);
+      const put = cache.put.bind(cache);
+      const del = cache.delete.bind(cache);
+      cache.put = (...a: Parameters<Cache['put']>) => {
+        bump(img.puts, name);
+        return put(...a);
+      };
+      cache.delete = async (...a: Parameters<Cache['delete']>) => {
+        const gone = await del(...a);
+        if (gone) bump(img.deletes, name);
+        return gone;
+      };
+      return cache;
+    };
+  }
+  const post = BroadcastChannel.prototype.postMessage;
+  BroadcastChannel.prototype.postMessage = function (this: BroadcastChannel, message: unknown) {
+    if (this.name === 'fc-owned-images') bump(img.posts, String(message));
+    return post.call(this, message);
+  };
   const look = (): void => {
     if (m.firstFigureMs === null && document.querySelector('[data-figure-id]') !== null) m.firstFigureMs = Math.round(performance.now());
   };
@@ -371,4 +506,67 @@ export async function nudgePass(page: Page, stub: CoordinatorStub, settleMs = 2_
     await page.waitForTimeout(100);
   }
   await page.waitForTimeout(settleMs);
+}
+
+/** IMG-FRESH-PERSIST: resolved once no list call and no image fetch has come for `quietMs`, after at least one list call. */
+export async function imagesSettled(page: Page, stub: CoordinatorStub, quietMs = 3_000, timeoutMs = 240_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let seen = '';
+  let since = Date.now();
+  for (;;) {
+    const now = `${stub.count('GetProductImages')}/${stub.fetched.length}`;
+    if (now !== seen) {
+      seen = now;
+      since = Date.now();
+    } else if (stub.count('GetProductImages') > 0 && Date.now() - since >= quietMs) return;
+    if (Date.now() > deadline) throw new Error(`imagesSettled: still busy after ${timeoutMs} ms (${now})`);
+    await page.waitForTimeout(250);
+  }
+}
+
+/** The record of the last completed image sync (src/media/keptImages.ts), aged to `agoMs` before now; false where there is none. */
+export async function ageSyncRecord(page: Page, agoMs: number): Promise<boolean> {
+  return page.evaluate(async (ago) => {
+    const cache = await caches.open('fc-image-sync-v1');
+    const key = new URL('/__fc/image-sync', location.href).href;
+    const res = await cache.match(key);
+    if (res === undefined) return false;
+    const record = (await res.json()) as Record<string, unknown>;
+    await cache.put(key, new Response(JSON.stringify({ ...record, completedAt: Date.now() - ago }), { headers: { 'Content-Type': 'application/json' } }));
+    return true;
+  }, agoMs);
+}
+
+/** The record's account rewritten (another account's record left behind). */
+export async function foreignSyncRecord(page: Page): Promise<boolean> {
+  return page.evaluate(async () => {
+    const cache = await caches.open('fc-image-sync-v1');
+    const key = new URL('/__fc/image-sync', location.href).href;
+    const res = await cache.match(key);
+    if (res === undefined) return false;
+    await cache.put(key, new Response(JSON.stringify({ ...((await res.json()) as object), sub: 'someone-else' })));
+    return true;
+  });
+}
+
+export async function imageMeasure(page: Page): Promise<ImageMeasure> {
+  return page.evaluate(() => JSON.parse(JSON.stringify(window.__img)) as ImageMeasure);
+}
+
+/** How many elements of the page draw an image from the public image address (an <img> src or a background). */
+export async function drawnImages(page: Page): Promise<number> {
+  return page.evaluate((base) => [...document.querySelectorAll('*')].filter((e) => (e.getAttribute('src') ?? '').startsWith(base) || (e.getAttribute('style') ?? '').includes(base)).length, MEDIA_BASE);
+}
+
+/** Where a withheld address stands on the device: recorded withheld, named by a kept list, drawn by the page. */
+export async function withheldState(page: Page, address: string): Promise<{ recorded: boolean; listed: boolean; drawn: boolean }> {
+  return page.evaluate(async (u) => {
+    const tomb = await caches.open('fc-withheld-v1');
+    const recorded = (await tomb.keys()).some((k) => decodeURIComponent(new URL(k.url).pathname).endsWith(u));
+    const lists = await caches.open('fc-image-lists-v1');
+    let listed = false;
+    for (const k of await lists.keys()) if ((await (await lists.match(k))!.text()).includes(u)) listed = true;
+    const drawn = [...document.querySelectorAll('*')].some((e) => (e.getAttribute('src') ?? '') === u || (e.getAttribute('style') ?? '').includes(u));
+    return { recorded, listed, drawn };
+  }, address);
 }

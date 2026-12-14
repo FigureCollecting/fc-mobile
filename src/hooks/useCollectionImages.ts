@@ -594,6 +594,12 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
   // server lost, a sync under way, the answer no longer due) is owed no more: a recovery or that sync sees to it
   const payOwed = useRef(() => {});
   payOwed.current = () => {
+    // IMG-FRESH-PERSIST: the first answer still being read stays owed, paid at the render its answer brings
+    const state = client.getQueryState<ReadonlyMap<string, CachedImage>>(key);
+    if (state?.fetchStatus === 'fetching' && state.data === undefined) {
+      owedTimer.current = undefined;
+      return;
+    }
     const pay = reachable && wantsSync();
     paid();
     if (pay) void query.refetch();
@@ -610,7 +616,12 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
     if (!reachable || was) return;
     const recovery = everReached.current;
     everReached.current = true;
-    if (wantsSync()) syncAgain(recovery);
+    if (!wantsSync()) return;
+    // IMG-FRESH-PERSIST: the first answer still being read out of reach (a start: the record read, the kept lists) takes a
+    // refetch as a wait on that read, not a new one: the sync is owed, and paid at the render that answer brings
+    const state = client.getQueryState<ReadonlyMap<string, CachedImage>>(key);
+    if (state?.fetchStatus === 'fetching' && state.data === undefined) owed.current = true;
+    else syncAgain(recovery);
   }, [reachable]);
   // SC-IMGKEY: the first render after the wait (the engine telling anything: a pass begun, failed or completed) pays a sync
   // owed, ahead of the pass below; the timer pays it where none comes

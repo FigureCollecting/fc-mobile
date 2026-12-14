@@ -5,14 +5,14 @@
 // in (src/auth/session.ts). Nothing else is touched: the shell's precache, the device's look (theme,
 // case look: not private), and every per-account row of the local store (the outbox, facets, tokens,
 // device keys) are keyed or kept elsewhere.
-import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
+import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
 import { ACCOUNT_EPOCH_KEY, ACCOUNT_WRITES_KEY, readAccountEpoch } from '../local/accountWrites';
 import { forgetAccountRecents } from '../storage/accountRecents';
 import type { LocalDb } from '../storage/localDb';
 
-/** Every cache that holds an account's images or their records; never the workbox precache. */
-export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE];
+/** Every cache that holds an account's images or their records (IMG-FRESH-PERSIST: its last sync's too); never the workbox precache. */
+export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE, IMAGE_SYNC_CACHE];
 /** workbox-expiration 7 (CacheTimestampsModel): one row per address the browsed cache stored, with its cache's name. */
 const EXPIRY_DB = 'workbox-expiration';
 const EXPIRY_STORE = 'cache-entries';

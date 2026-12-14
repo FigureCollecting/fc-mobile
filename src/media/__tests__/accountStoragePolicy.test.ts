@@ -27,7 +27,7 @@ describe('every place the app keeps something is known to the account policy', (
   it('every cache is opened, or handed to the worker, by one of those names', () => {
     const opened = [...found(/(?:caches|storage)\.open\(([^)]*)\)/g), ...found(/cacheName:\s*([^,\n}]+)/g)];
     expect(opened.length).toBeGreaterThan(4);
-    expect(opened.filter((o) => !/ (OWNED_MEDIA|IMAGE_LISTS|BROWSED_MEDIA|WITHHELD)_CACHE$/.test(o))).toEqual([]);
+    expect(opened.filter((o) => !/ (OWNED_MEDIA|IMAGE_LISTS|BROWSED_MEDIA|WITHHELD|IMAGE_SYNC)_CACHE$/.test(o))).toEqual([]);
   });
 
   it('every Web Storage key the app writes is sorted', () => {

@@ -1194,12 +1194,14 @@ describe('useCollectionImages', () => {
     });
 
     /** Another document's sync, past its read of the lists, telling this one (its tellKeptSync); resolves once this case view answered again from kept. */
-    const toldBySync = async (view: { result: { current: ReadonlyMap<string, unknown> } }, client: QueryClient, end: 'synced' | 'stopped' = 'synced') => {
-      const before = view.result.current;
+    const toldBySync = async (_view: { result: { current: ReadonlyMap<string, unknown> } }, client: QueryClient, end: 'synced' | 'stopped' = 'synced') => {
+      // answered again (IMG-FRESH-PERSIST F12: the same pictures keep the same answer, so count the answers given)
+      const answered = () => client.getQueryCache().findAll({ queryKey: ['local', 'kept-images'] }).reduce((n, q) => n + q.state.dataUpdateCount, 0);
+      const before = answered();
       const other = new BroadcastChannel('fc-owned-images');
       other.postMessage(end);
       other.close();
-      await waitFor(() => expect(view.result.current).not.toBe(before), { timeout: 3000 });
+      await waitFor(() => expect(answered()).toBeGreaterThan(before), { timeout: 3000 });
       await idle(client);
       await settle();
     };
@@ -1272,16 +1274,16 @@ describe('useCollectionImages', () => {
     });
 
     it('a sync of its own starts the wait again from ten minutes (only another document\'s carries it over)', async () => {
-      const { view, client, passAt, calls, asked } = await open();
+      const { client, passAt, calls, asked } = await open();
       await passAt(10);
       expect(calls()).toBe(2);
       // the next was due at +30 (the wait doubled to 20 min); a sync of this case view at +15 asks every list again
       await passAt(15);
-      const before = view.result.current;
+      // (IMG-FRESH-PERSIST F12: the same pictures keep the same answer, so wait on the sync's call, not a new answer)
       await act(() => {
         void client.invalidateQueries({ queryKey: ['local', 'kept-images'] });
       });
-      await waitFor(() => expect(view.result.current).not.toBe(before), { timeout: 3000 });
+      await waitFor(() => expect(calls()).toBe(3), { timeout: 3000 });
       await idle(client);
       await settle();
       expect(calls()).toBe(3);

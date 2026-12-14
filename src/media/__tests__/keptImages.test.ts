@@ -10,6 +10,10 @@ import { fakeLocks, installFakeLocks } from '../../test/fakeLocks';
 import {
   BROWSED_MEDIA_CACHE,
   IMAGE_LISTS_CACHE,
+  IMAGE_SYNC_CACHE,
+  OWNED_SYNC_LOCK,
+  lastSync,
+  syncMark,
   MAX_IMAGE_PAGES,
   MAX_KEPT_FIGURES,
   MAX_WITHHELD,
@@ -1673,7 +1677,7 @@ describe('a large collection with no image yet costs a few cache calls, not a fe
     const storage = device();
     const calls = countCalls(storage);
     const result = await syncKeptImages(heads, async () => new Map(), { storage });
-    expect(result).toEqual({ figures: 0, images: 0, added: 0, evicted: 0, failed: 0, absent: 0 });
+    expect(result).toEqual({ figures: 0, images: 0, added: 0, evicted: 0, failed: 0, absent: 0, quiet: true });
     expect(calls.length).toBeLessThanOrEqual(6);
   });
 
@@ -2550,5 +2554,274 @@ describe('syncs in different documents of the app (a tab, the installed window):
     answerB();
     await syncB;
     expect(events).toEqual(['A done', 'B done']);
+  });
+});
+
+// IMG-FRESH-PERSIST: the record of the last sync that completed, kept with the image caches, so a start inside FRESH_FOR_MS of
+// it asks nothing; and a sync that changed nothing shown is quiet.
+describe('the record of the last completed sync (IMG-FRESH-PERSIST)', () => {
+  const lists = (m: Record<string, ProductImage[]>) => vi.fn(async (heads: readonly string[]) => new Map(heads.filter((h) => h in m).map((h) => [h, m[h]!])));
+  const two = () => lists({ h1: [img('a', { primary: true, mask: { maskId: hex('f'), contentType: 'image/png', url: url('f') } }), img('b')], h2: [img('c', { primary: true })] });
+  const record = async (storage: ReturnType<typeof fakeCaches>) => {
+    const res = await (await storage.open(IMAGE_SYNC_CACHE)).match(new URL('/__fc/image-sync', self.location.href).href);
+    return res === undefined ? undefined : (JSON.parse(await res.text()) as Record<string, unknown>);
+  };
+  const mark = () => syncMark('user-a', ['h1', 'h2'], 'h1=x');
+  const settle = () => new Promise((res) => setTimeout(res, 20));
+
+  it('a sync that completes writes ONE record: the account, the kept heads and choices (hashed), when, and how many lists it left', async () => {
+    const storage = device();
+    const m = await mark();
+    const before = Date.now();
+    await syncKeptImages(['h1', 'h2'], two(), { storage, mark: m });
+    const r = await record(storage);
+    expect(r).toMatchObject({ scheme: 1, sub: 'user-a', heads: m.heads, choices: m.choices, lists: 2 });
+    expect(r!.completedAt as number).toBeGreaterThanOrEqual(before);
+    expect(m.heads).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(r)).not.toContain('h1');
+    expect([...(storage.stores.get(IMAGE_SYNC_CACHE)?.keys() ?? [])]).toHaveLength(1);
+    expect(await lastSync(m, storage)).toBe(r!.completedAt);
+  });
+
+  it('lastSync answers only for the same account, kept heads and choices, over as many lists as it counted', async () => {
+    const storage = device();
+    await syncKeptImages(['h1', 'h2'], two(), { storage, mark: await mark() });
+    expect(await lastSync(await syncMark('user-b', ['h1', 'h2'], 'h1=x'), storage)).toBeUndefined();
+    expect(await lastSync(await syncMark('user-a', ['h1'], 'h1=x'), storage)).toBeUndefined();
+    expect(await lastSync(await syncMark('user-a', ['h1', 'h2'], 'h1=y'), storage)).toBeUndefined();
+    expect(await lastSync(await mark(), storage)).toBeTypeOf('number');
+    // an earlier build's account clear knows nothing of the record: it stays over cleared lists
+    await storage.delete(IMAGE_LISTS_CACHE);
+    expect(await lastSync(await mark(), storage)).toBeUndefined();
+    expect(await lastSync(await mark(), undefined)).toBeUndefined();
+  });
+
+  it('a record that is not one (another scheme, not JSON, a field missing) answers nothing', async () => {
+    const storage = device();
+    const m = await mark();
+    await syncKeptImages(['h1', 'h2'], two(), { storage, mark: m });
+    const cache = await storage.open(IMAGE_SYNC_CACHE);
+    const key = new URL('/__fc/image-sync', self.location.href).href;
+    const good = (await record(storage))!;
+    for (const bad of [JSON.stringify({ ...good, scheme: 2 }), 'not json', JSON.stringify({ ...good, completedAt: 'soon' }), JSON.stringify({ ...good, lists: undefined }), 'null']) {
+      await cache.put(key, new Response(bad));
+      expect(await lastSync(m, storage)).toBeUndefined();
+    }
+  });
+
+  it('a sync deletes the record before its first change, so one stopped after it leaves none; one that changed nothing leaves it', async () => {
+    const storage = device();
+    const m = await mark();
+    await syncKeptImages(['h1', 'h2'], two(), { storage, mark: m });
+    const was = await record(storage);
+    expect(was).toBeDefined();
+    // the read fails: no cache is touched, and the record of the caches as they still are stands
+    await expect(syncKeptImages(['h1', 'h2'], async () => Promise.reject(new Error('UNAVAILABLE')), { storage, mark: m })).rejects.toThrow('UNAVAILABLE');
+    expect(await record(storage)).toEqual(was);
+    // a withheld record refused: the record went before the first change, and the failed sync wrote none
+    const open = storage.open.bind(storage);
+    let seenAtPut: unknown = 'no put';
+    storage.open = async (name: string) => {
+      const cache = await open(name);
+      if (name !== WITHHELD_CACHE) return cache;
+      return Object.assign(Object.create(cache) as Cache, {
+        put: async () => {
+          seenAtPut = await record(storage);
+          throw new DOMException('quota', 'QuotaExceededError');
+        },
+      });
+    };
+    await expect(syncKeptImages(['h1', 'h2'], lists({ h1: [img('a', { primary: true })], h2: [img('c', { primary: true })] }), { storage, mark: m })).rejects.toThrow('quota');
+    expect(seenAtPut).toBeUndefined();
+    expect(await record(storage)).toBeUndefined();
+    storage.open = open;
+    // the case view gone after a list was written: none
+    await syncKeptImages(['h1', 'h2'], two(), { storage, mark: m });
+    expect(await record(storage)).toBeDefined();
+    const stop = new AbortController();
+    await expect(
+      syncKeptImages(['h1', 'h2', 'h3'], async (heads, onBatch) => {
+        onBatch?.(new Map([['h3', [img('e', { primary: true })]]]));
+        await new Promise((res) => setTimeout(res, 20));
+        stop.abort();
+        return new Map([...(await two()(heads)), ['h3', [img('e', { primary: true })]]]);
+      }, { storage, mark: m, signal: stop.signal }),
+    ).rejects.toThrow();
+    expect(await recallImages('h3', storage)).toHaveLength(1);
+    expect(await record(storage)).toBeUndefined();
+    // a sync given no mark that changes something deletes it too
+    await syncKeptImages(['h1', 'h2'], two(), { storage, mark: m });
+    await syncKeptImages(['h1'], two(), { storage });
+    expect(await record(storage)).toBeUndefined();
+  });
+
+  it('with Web Locks, the delete waits for the lock: another document syncing keeps its record until it lets go', async () => {
+    const uninstall = installFakeLocks();
+    try {
+      const storage = device();
+      const m = await mark();
+      await syncKeptImages(['h1', 'h2'], two(), { storage, mark: m });
+      let release!: () => void;
+      const holder = (navigator as unknown as { locks: LockManager }).locks.request(OWNED_SYNC_LOCK, {}, () => new Promise<void>((res) => (release = res)));
+      const waiting = syncKeptImages(['h1', 'h2'], two(), { storage, mark: m });
+      await settle();
+      expect(await record(storage)).toBeDefined();
+      release();
+      await holder;
+      await waiting;
+      expect(await record(storage)).toBeDefined();
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('a sync that leaves an image unfetched, or whose case view goes away, writes no record', async () => {
+    const failing = device(async (req) => (req.url === url('c') ? Promise.reject(new TypeError('network')) : new Response('img')));
+    const m = await mark();
+    const partial = await syncKeptImages(['h1', 'h2'], two(), { storage: failing, mark: m });
+    expect(partial.failed).toBeGreaterThan(0);
+    expect(await record(failing)).toBeUndefined();
+    const storage = device();
+    const stop = new AbortController();
+    await expect(
+      syncKeptImages(['h1', 'h2'], async (heads) => {
+        const got = await two()(heads);
+        stop.abort();
+        return got;
+      }, { storage, mark: m, signal: stop.signal }),
+    ).rejects.toThrow();
+    expect(await record(storage)).toBeUndefined();
+  });
+
+  it('a page whose account another page changed writes no record (the write is guarded)', async () => {
+    const storage = device();
+    staleSession();
+    try {
+      await syncKeptImages(['h1', 'h2'], two(), { storage, mark: await mark() }).catch(() => undefined);
+      expect(await record(storage)).toBeUndefined();
+    } finally {
+      localSession.value = undefined;
+    }
+  });
+
+  it('the record\'s delete refused once, at the first early write: a later change deletes it, so no old record stands over changed caches', async () => {
+    let failC = false;
+    const storage = device(async (req) => (req.url === url('c') && failC ? Promise.reject(new TypeError('network')) : new Response('img')));
+    // lists told batch by batch, so a figure kept no list for is written early (keepEarly)
+    const batched = (m: Record<string, ProductImage[]>) => async (heads: readonly string[], onBatch?: (b: Map<string, ProductImage[]>) => void) => {
+      const out = new Map(heads.filter((h) => h in m).map((h) => [h, m[h]!] as [string, ProductImage[]]));
+      onBatch?.(out);
+      return out;
+    };
+    // the last completed sync kept h1 and h9; its record rewritten as one for [h1, h2] over the lists it left
+    await syncKeptImages(['h1', 'h9'], batched({ h1: [img('a', { primary: true })], h9: [img('e', { primary: true })] }), { storage, mark: await syncMark('user-a', ['h1', 'h9'], '') });
+    const m = await syncMark('user-a', ['h1', 'h2'], '');
+    const key = new URL('/__fc/image-sync', self.location.href).href;
+    const was = (await record(storage))!;
+    await (await storage.open(IMAGE_SYNC_CACHE)).put(key, new Response(JSON.stringify({ ...was, heads: m.heads, choices: m.choices })));
+    expect(await lastSync(m, storage)).toBeTypeOf('number');
+    // the next sync: h2 new (written early), h9 no longer kept; the record's first delete is refused; c's bytes fail
+    failC = true;
+    const open = storage.open.bind(storage);
+    let refuseOnce = true;
+    storage.open = async (name: string) => {
+      const cache = await open(name);
+      if (name !== IMAGE_SYNC_CACHE) return cache;
+      return Object.assign(Object.create(cache) as Cache, {
+        delete: async (...a: Parameters<Cache['delete']>) => {
+          if (refuseOnce) {
+            refuseOnce = false;
+            throw new DOMException('storage', 'UnknownError');
+          }
+          return cache.delete(...a);
+        },
+      });
+    };
+    await syncKeptImages(['h1', 'h2'], batched({ h1: [img('a', { primary: true })], h2: [img('c', { primary: true })] }), { storage, mark: m }).catch(() => undefined);
+    expect(refuseOnce).toBe(false);
+    storage.open = open;
+    expect(await lastSync(m, storage)).toBeUndefined();
+  });
+
+  it('a record the device refuses to write fails nothing: the sync completes, with no record', async () => {
+    const storage = device();
+    const open = storage.open.bind(storage);
+    storage.open = async (name: string) => {
+      const cache = await open(name);
+      if (name !== IMAGE_SYNC_CACHE) return cache;
+      return Object.assign(Object.create(cache) as Cache, { put: async () => Promise.reject(new DOMException('quota', 'QuotaExceededError')) });
+    };
+    const synced = await syncKeptImages(['h1', 'h2'], two(), { storage, mark: await mark() });
+    expect(synced.failed).toBe(0);
+    expect(await record(storage)).toBeUndefined();
+  });
+
+  describe('a quiet sync (F12)', () => {
+    it('lists all identical and every byte here: quiet, and no kept list is written again', async () => {
+      const storage = device();
+      const first = await syncKeptImages(['h1', 'h2'], two(), { storage });
+      expect(first.quiet).toBeUndefined();
+      const open = storage.open.bind(storage);
+      const writes: string[] = [];
+      storage.open = async (name: string) => {
+        const cache = await open(name);
+        if (name === IMAGE_SYNC_CACHE) return cache;
+        return Object.assign(Object.create(cache) as Cache, {
+          put: async (req: RequestInfo | URL, res: Response) => {
+            writes.push(`${name} put`);
+            return cache.put(req, res);
+          },
+          delete: async (req: RequestInfo | URL, o?: CacheQueryOptions) => {
+            const gone = await cache.delete(req, o);
+            if (gone) writes.push(`${name} delete`);
+            return gone;
+          },
+        });
+      };
+      const again = await syncKeptImages(['h1', 'h2'], two(), { storage });
+      expect(again).toMatchObject({ quiet: true, added: 0, evicted: 0, failed: 0 });
+      expect(writes).toEqual([]);
+    });
+
+    it.each([
+      ['a list changed (an image added)', ['h1', 'h2'], { h1: [img('a', { primary: true, mask: { maskId: hex('f'), contentType: 'image/png', url: url('f') } }), img('b'), img('d')], h2: [img('c', { primary: true })] }],
+      ['an address withheld (the mask)', ['h1', 'h2'], { h1: [img('a', { primary: true }), img('b')], h2: [img('c', { primary: true })] }],
+      ['a figure no longer kept', ['h1'], { h1: [img('a', { primary: true, mask: { maskId: hex('f'), contentType: 'image/png', url: url('f') } }), img('b')] }],
+      ['a new figure kept', ['h1', 'h2', 'h3'], { h1: [img('a', { primary: true, mask: { maskId: hex('f'), contentType: 'image/png', url: url('f') } }), img('b')], h2: [img('c', { primary: true })], h3: [img('e', { primary: true })] }],
+      ['the grounding measured', ['h1', 'h2'], { h1: [img('a', { primary: true, bottomMarginFrac: 0.1, mask: { maskId: hex('f'), contentType: 'image/png', url: url('f') } }), img('b')], h2: [img('c', { primary: true })] }],
+    ] as const)('not quiet when %s', async (_label, heads, next) => {
+      const storage = device();
+      await syncKeptImages(['h1', 'h2'], two(), { storage });
+      const again = await syncKeptImages(heads, lists(next as unknown as Record<string, ProductImage[]>), { storage });
+      expect(again.quiet).toBeUndefined();
+    });
+
+    it('not quiet when a missing byte was fetched again, nor when one is still missing', async () => {
+      let fail = false;
+      const storage = device(async (req) => (fail && req.url === url('c') ? Promise.reject(new TypeError('network')) : new Response('img')));
+      await syncKeptImages(['h1', 'h2'], two(), { storage });
+      await (await storage.open(OWNED_MEDIA_CACHE)).delete(url('c'));
+      expect((await syncKeptImages(['h1', 'h2'], two(), { storage })).quiet).toBeUndefined();
+      await (await storage.open(OWNED_MEDIA_CACHE)).delete(url('c'));
+      fail = true;
+      const left = await syncKeptImages(['h1', 'h2'], two(), { storage });
+      expect(left).toMatchObject({ failed: 1 });
+      expect(left.quiet).toBeUndefined();
+    });
+
+    it('not quiet when an address withheld before is carried again (its record forgotten), nor when a stale browsed copy is swept', async () => {
+      const storage = device();
+      await syncKeptImages(['h1', 'h2'], lists({ h1: [img('a', { primary: true })], h2: [img('c', { primary: true })] }), { storage });
+      await syncKeptImages(['h1', 'h2'], lists({ h1: [img('a', { primary: true })], h2: [img('d', { primary: true })] }), { storage });
+      expect(await withheldAddresses(storage)).toEqual(new Set([url('c')]));
+      expect((await syncKeptImages(['h1', 'h2'], lists({ h1: [img('a', { primary: true })], h2: [img('c', { primary: true }), img('d')] }), { storage })).quiet).toBeUndefined();
+      // a browsed copy of the withheld address, refilled after the sync that withheld it
+      const s2 = device();
+      await syncKeptImages(['h1'], lists({ h1: [img('a', { primary: true }), img('b')] }), { storage: s2 });
+      await syncKeptImages(['h1'], lists({ h1: [img('a', { primary: true })] }), { storage: s2 });
+      await (await s2.open(BROWSED_MEDIA_CACHE)).put(url('b'), new Response('refill'));
+      expect((await syncKeptImages(['h1'], lists({ h1: [img('a', { primary: true })] }), { storage: s2 })).quiet).toBeUndefined();
+      expect((await syncKeptImages(['h1'], lists({ h1: [img('a', { primary: true })] }), { storage: s2 })).quiet).toBe(true);
+    });
   });
 });

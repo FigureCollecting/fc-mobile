@@ -17,7 +17,7 @@ import { seedFigures } from '../../local/__tests__/seedFigures';
 import { localSession } from '../../local/session';
 import { headOf } from '../../sync/__tests__/engineSupport';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
-import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, recallImages, rememberImages, syncKeptImages, withheldAmong } from '../../media/keptImages';
+import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, recallImages, rememberImages, syncKeptImages, withheldAmong } from '../../media/keptImages';
 import { tellKeptSync } from '../imageAnswers';
 import { fakeLocks, installFakeLocks, type FakeLocks } from '../../test/fakeLocks';
 
@@ -56,8 +56,9 @@ async function keptX(): Promise<void> {
 /** The case view opens in reach: its sync runs on the coordinator's fresh list and completes; then it goes away. */
 async function caseViewSyncs(r: LocalRig, client: QueryClient, fresh: ReturnType<typeof listOf>): Promise<void> {
   r.clients.getProductImages.mockResolvedValue(fresh);
-  // Its answer of an earlier sync is stale (ten minutes on), so this one syncs.
+  // Its answer of an earlier sync is stale (ten minutes on), so this one syncs: so is the record of that sync (IMG-FRESH-PERSIST).
   client.removeQueries({ queryKey: ['local', 'kept-images'] });
+  await storage.delete(IMAGE_SYNC_CACHE);
   const asked = r.clients.getProductImages.mock.calls.length;
   const view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(client) });
   await waitFor(() => expect(r.clients.getProductImages.mock.calls.length).toBeGreaterThan(asked));
@@ -278,6 +279,8 @@ describe('another open document of the app (a tab, the installed window): its ow
     const viewB = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(docB) });
     await waitFor(() => expect(viewB.result.current.get(headOf(0))?.url).toBe(X));
     r.clients.getProductImages.mockResolvedValue(listOf(B));
+    // the first document opened past FRESH_FOR_MS of B's sync, so it syncs (IMG-FRESH-PERSIST)
+    await storage.delete(IMAGE_SYNC_CACHE);
     const viewA = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(docA) });
     await waitFor(() => expect(viewA.result.current.get(headOf(0))?.url).toBe(B));
     await waitFor(() => expect(viewB.result.current.get(headOf(0))?.url).toBe(B));
@@ -445,6 +448,7 @@ describe('an answer a view shows, while it is asked again after a sync that with
     await waitFor(() => expect(page.result.current.data?.url).toBe(X));
     const coordinator = laterAnswersWait(r);
     docA.removeQueries({ queryKey: ['local', 'kept-images'] });
+    await storage.delete(IMAGE_SYNC_CACHE);
     const view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(docA) });
     await waitFor(() => expect(coordinator.asked()).toBe(2));
     // The page's re-ask is with the coordinator: its answer is already the plate.
@@ -469,6 +473,7 @@ describe('an answer a view shows, while it is asked again after a sync that with
     await waitFor(() => expect(page.result.current.data?.url).toBe(X));
     const coordinator = laterAnswersWait(r);
     docA.removeQueries({ queryKey: ['local', 'kept-images'] });
+    await storage.delete(IMAGE_SYNC_CACHE);
     const view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(docA) });
     await waitFor(() => expect(coordinator.asked()).toBe(2));
     await waitFor(() => expect(page.result.current.data).toBeNull());
@@ -652,6 +657,7 @@ describe('an answer a view shows, while it is asked again after a sync that with
       coordinator = laterAnswersWait(r);
       lookup = holdWithheldLookups(1);
       docA.removeQueries({ queryKey: ['local', 'kept-images'] });
+      await storage.delete(IMAGE_SYNC_CACHE);
       view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(docA) });
     }
     await waitFor(() => expect(lookup!.reached()).toBe(true));
@@ -689,6 +695,7 @@ describe('an answer a view shows, while it is asked again after a sync that with
     await waitFor(() => expect(plate.result.current.data).toBeNull());
     const coordinator = laterAnswersWait(r);
     docA.removeQueries({ queryKey: ['local', 'kept-images'] });
+    await storage.delete(IMAGE_SYNC_CACHE);
     const view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(docA) });
     await waitFor(() => expect(coordinator.asked()).toBeGreaterThanOrEqual(2));
     await waitFor(() => expect(page.result.current.data).toBeNull());
@@ -839,6 +846,8 @@ describe('a sync stopped part way, after it read the lists: its case view gone, 
     first.unmount();
     const [answer] = docB.getQueryCache().findAll({ queryKey: ['local', 'kept-images'] });
     docB.setQueryData(answer!.queryKey, answer!.state.data, { updatedAt: Date.now() - 11 * 60_000 });
+    // so is the record of that sync (IMG-FRESH-PERSIST): the first document, opened now, syncs
+    await storage.delete(IMAGE_SYNC_CACHE);
   }
   /** The first document's case view reads lists that withhold X, records it, and stalls on Z's fetch, holding the lock. */
   async function recordsXAndStalls(docA: QueryClient): Promise<ReturnType<typeof caseView>> {
@@ -903,6 +912,8 @@ describe('a sync stopped part way, after it read the lists: its case view gone, 
     await waitFor(() => expect(viewB.result.current.get(headOf(0))?.url).toBe(X));
     await idle(docB);
     r.clients.getProductImages.mockResolvedValue(lists([], [Z]));
+    // the first document opened past FRESH_FOR_MS of B's sync, so it syncs (IMG-FRESH-PERSIST)
+    await storage.delete(IMAGE_SYNC_CACHE);
     await stopsPartWay(docA);
     await waitFor(() => expect(viewB.result.current.has(headOf(0))).toBe(false));
     await idle(docA, docB);
@@ -1169,8 +1180,9 @@ describe('a sync stopped part way, after it read the lists: its case view gone, 
     await seedFigures(r, [{ title: 'Owned' }, { title: 'Owned 1' }, { title: 'Owned 2' }, { title: 'Owned 3' }]);
     await keptX();
     // LOAD2: the three others were kept before (a figure with no kept list has its list written as soon as its batch is
-    // read, before anything is recorded), and their lists are unchanged: the writes held here come after the record
-    for (const i of [1, 2, 3]) await rememberImages(headOf(i), [{ url: `${D}/${String(i).repeat(64)}`, width: 600, height: 800, role: 'gallery', primary: true }], storage);
+    // read, before anything is recorded), and their lists name the same image: the writes held here come after the record.
+    // IMG-FRESH-PERSIST: each fresh list differs from the kept one (its size), so each is written (an identical one is not)
+    for (const i of [1, 2, 3]) await rememberImages(headOf(i), [{ url: `${D}/${String(i).repeat(64)}`, width: 599, height: 800, role: 'gallery', primary: true }], storage);
     const docA = appQueryClient();
     const docB = appQueryClient();
     r.clients.getProductImages.mockResolvedValue(lists([X], []));

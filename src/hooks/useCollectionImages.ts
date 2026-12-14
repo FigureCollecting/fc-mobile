@@ -52,7 +52,7 @@ import { useQuery, useQueryClient, type QueryClient, type QueryKey, type QuerySt
 import { useCallback, useEffect, useRef } from 'preact/hooks';
 import { localSession } from '../local/session';
 import { useAuthPhase, useSnapshot, type Snapshot } from '../local/useLocal';
-import { fetchImageLists, fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, syncKeptImages, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
+import { fetchImageLists, fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, lastSync, syncKeptImages, syncMark, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
 import { usePhotoChoices, type PhotoChoices } from '../media/photoChoice';
 import { answersFromKept, dropImageAnswers, duringOwnSync, hearKeptSyncs, tellKeptSync } from './imageAnswers';
 import { useOnlineStatus } from './useOnlineStatus';
@@ -72,16 +72,39 @@ const unread = new WeakSet<ReadonlyMap<string, CachedImage>>();
 const unsynced = new WeakSet<ReadonlyMap<string, CachedImage>>();
 /** How long a synced answer stands before the case view opened again, or the server reached again, syncs again. */
 const FRESH_FOR_MS = 10 * 60_000;
+/**
+ * IMG-FRESH-PERSIST: the answers given from the record of a sync that completed before this document asked (an earlier start,
+ * another document: src/media/keptImages.ts lastSync), with when it completed: their age is that sync's, never the answer's.
+ */
+const syncedAt = new WeakMap<ReadonlyMap<string, CachedImage>, number>();
 const freshFor = (data: ReadonlyMap<string, CachedImage> | undefined): number =>
   data !== undefined && (partial.has(data) || unsynced.has(data)) ? 0 : FRESH_FOR_MS;
+/** React Query's staleTime: counted from when the answer was given, so one given from a record has what is left of its window. */
+const staleFor = (data: ReadonlyMap<string, CachedImage> | undefined, updatedAt: number): number => {
+  const fresh = freshFor(data);
+  const at = data === undefined ? undefined : syncedAt.get(data);
+  return at === undefined ? fresh : Math.min(fresh, Math.max(0, at + fresh - updatedAt));
+};
 /**
  * SC-IMGKEY: whether an answer asks a sync when the server is reached: none yet; one given out of reach or partial, whatever
  * its age; one FRESH_FOR_MS old; and one dated ahead of the clock (the clock stepped back), whose age cannot be told.
+ * IMG-FRESH-PERSIST F4: one given from a record is as old as the sync it records.
  */
 function due(state: QueryState<ReadonlyMap<string, CachedImage>> | undefined): boolean {
   if (state === undefined || state.data === undefined || freshFor(state.data) === 0) return true;
-  const age = Date.now() - state.dataUpdatedAt;
+  const age = Date.now() - (syncedAt.get(state.data) ?? state.dataUpdatedAt);
   return age < 0 || age >= FRESH_FOR_MS;
+}
+/** IMG-FRESH-PERSIST: whether a sync completed at `at` is recent: neither FRESH_FOR_MS old nor dated ahead of the clock. */
+const recent = (at: number | undefined): at is number => at !== undefined && Date.now() - at >= 0 && Date.now() - at < FRESH_FOR_MS;
+/** The same pictures for the same figures: an answer drawn again as it is draws nothing new. */
+function sameAnswer(a: ReadonlyMap<string, CachedImage>, b: ReadonlyMap<string, CachedImage>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [head, image] of a) {
+    const other = b.get(head);
+    if (other === undefined || JSON.stringify(other) !== JSON.stringify(image)) return false;
+  }
+  return true;
 }
 /**
  * SC-IMGKEY: after a sync started by the server reached again, how long nothing syncs again: a recovery or pass due in that
@@ -176,6 +199,9 @@ function showKept(client: QueryClient, key: QueryKey, signal: AbortSignal, base:
           const clear = cleared(image, gone);
           if (clear !== undefined) drawn.set(head, clear);
         }
+        // IMG-FRESH-PERSIST F12: the answer it has drawn as it is: drawn again, the case would lay its wall out again for nothing
+        const now = client.getQueryData<ReadonlyMap<string, CachedImage>>(key);
+        if (now !== undefined && sameAnswer(now, drawn)) return;
         partial.add(drawn);
         client.setQueryData(key, drawn);
       },
@@ -319,6 +345,15 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
       // recheck as this one's own sync would, the wait so far carried over from the answer it replaces
       const fromOther = answersFromKept(client, queryKey);
       const owedBefore = fromOther ? listless.get(client.getQueryData<ReadonlyMap<string, CachedImage>>(queryKey) ?? EMPTY) : undefined;
+      // IMG-FRESH-PERSIST: whose sync this is (the account, the kept figures and choices), and when the last that completed for
+      // the same did, if the device still holds what it left. The first answer of a case view with nothing on screen (a start,
+      // a case view opened anew) or one given out of reach, inside FRESH_FOR_MS of it, is what that sync kept, with no sync; an
+      // answer this document holds otherwise (a pick drawn over the last, a sync due by its own age) syncs as before
+      const held = client.getQueryData<ReadonlyMap<string, CachedImage>>(queryKey);
+      const first = held === undefined ? onScreen.current === EMPTY : unsynced.has(held);
+      const mark = typeof crypto === 'undefined' || crypto.subtle === undefined ? undefined : await syncMark(String(queryKey[4]), kept, choiceKey).catch(() => undefined);
+      const completedAt = fromOther || !first || mark === undefined ? undefined : await lastSync(mark).catch(() => undefined);
+      const fresh = recent(completedAt);
       // PICK-SLOW (CHAL3: a pick during a sync ran again about a second later, having lost which figures changed): a run this
       // case view replaced (a pick, "Use default") drops the other answers as any sync does, but never stops or asks again the
       // run that replaced it, which answers next from its own sync
@@ -326,7 +361,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
         const now = client.getQueryCache().find({ queryKey: asking.current, exact: true });
         return dropImageAnswers(client, queryKey, now?.state.fetchStatus === 'fetching' ? new Set([now.queryHash]) : undefined);
       };
-      if (reachable && !fromOther) {
+      if (reachable && !fromOther && !fresh) {
         const was = onScreen.current;
         const shown = showKept(client, queryKey, signal, was);
         /** Each answer drawn, a figure whose chosen photo is still coming keeping its picture (standing). */
@@ -373,8 +408,12 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
               choices: allChoices,
               first: () => fetchOrder,
               backOff,
+              ...(mark === undefined ? {} : { mark }),
             }),
           );
+          // IMG-FRESH-PERSIST F12: a sync that completed and changed nothing the device keeps is told as quiet: no case view
+          // answers again (its own answer is never dropped); every other image answer is, here and elsewhere, as after any sync
+          const quietly = synced.quiet === true && !signal.aborted;
           void drop();
           // Stopped part way by the case view going away, or leaving an image unfetched (abandoned on a
           // stalled link, refused): the other documents drop their answers too, and a sync of theirs
@@ -385,7 +424,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
             left = leftAfter(synced, 0);
             listsKept = true;
           }
-          tellKeptSync(client, signal.aborted || incomplete ? 'stopped' : 'synced');
+          tellKeptSync(client, signal.aborted || incomplete ? 'stopped' : quietly ? 'quiet' : 'synced');
         } catch (err) {
           // Failed or stopped after it read the lists (a write refused, its case view gone): told as
           // stopped, as one that leaves an image unfetched is. Its own run is spared, neither stopped
@@ -404,17 +443,27 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
           shown.stop();
         }
       }
-      const answer = await keptImages(kept, undefined, allChoices);
-      if (!reachable) unsynced.add(answer);
+      let answer: ReadonlyMap<string, CachedImage> = await keptImages(kept, undefined, allChoices);
+      // F12: the same pictures as the complete answer this case view has are that answer, so the case is not drawn again
+      const had = client.getQueryData<ReadonlyMap<string, CachedImage>>(queryKey);
+      if (had !== undefined && !partial.has(had) && sameAnswer(had, answer)) {
+        for (const marks of [unsynced, unread, leftover, listless, syncedAt]) marks.delete(had);
+        answer = had;
+      }
+      if (fresh) syncedAt.set(answer, completedAt);
+      else if (!reachable) unsynced.add(answer);
       if (incomplete) partial.add(answer);
       if (listsUnread) unread.add(answer);
       if (left !== undefined) leftover.set(answer, left);
-      const none = listsKept || fromOther ? await unlisted(kept) : [];
-      if (none.length > 0) listless.set(answer, { at: Date.now() + LISTLESS_RECHECK_MS, wait: LISTLESS_RECHECK_MS, ...owedBefore, heads: none });
+      const none = listsKept || fromOther || fresh ? await unlisted(kept) : [];
+      // a sync recorded: its rechecks and fills fall due when they would have after it, in the document that ran it
+      const since = fresh ? completedAt : Date.now();
+      if (none.length > 0) listless.set(answer, { at: since + LISTLESS_RECHECK_MS, wait: LISTLESS_RECHECK_MS, ...owedBefore, heads: none });
+      if (fresh && answer.size < kept.length - none.length) leftover.set(answer, since + ABSENT_RECHECK_MS);
       return answer;
     },
     enabled,
-    staleTime: (q) => freshFor(q.state.data),
+    staleTime: (q) => staleFor(q.state.data, q.state.dataUpdatedAt),
     retry: false,
   });
   onScreen.current = query.data ?? EMPTY;
@@ -545,6 +594,12 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
   // server lost, a sync under way, the answer no longer due) is owed no more: a recovery or that sync sees to it
   const payOwed = useRef(() => {});
   payOwed.current = () => {
+    // IMG-FRESH-PERSIST: the first answer still being read stays owed, paid at the render its answer brings
+    const state = client.getQueryState<ReadonlyMap<string, CachedImage>>(key);
+    if (state?.fetchStatus === 'fetching' && state.data === undefined) {
+      owedTimer.current = undefined;
+      return;
+    }
     const pay = reachable && wantsSync();
     paid();
     if (pay) void query.refetch();
@@ -561,7 +616,12 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
     if (!reachable || was) return;
     const recovery = everReached.current;
     everReached.current = true;
-    if (wantsSync()) syncAgain(recovery);
+    if (!wantsSync()) return;
+    // IMG-FRESH-PERSIST: the first answer still being read out of reach (a start: the record read, the kept lists) takes a
+    // refetch as a wait on that read, not a new one: the sync is owed, and paid at the render that answer brings
+    const state = client.getQueryState<ReadonlyMap<string, CachedImage>>(key);
+    if (state?.fetchStatus === 'fetching' && state.data === undefined) owed.current = true;
+    else syncAgain(recovery);
   }, [reachable]);
   // SC-IMGKEY: the first render after the wait (the engine telling anything: a pass begun, failed or completed) pays a sync
   // owed, ahead of the pass below; the timer pays it where none comes

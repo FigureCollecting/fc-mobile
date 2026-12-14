@@ -3,7 +3,21 @@ import { markAccountWrites } from '../../local/accountWrites';
 import { IDBFactory } from 'fake-indexeddb';
 import { fakeCaches } from '../../test/fakeCaches';
 import { ACCOUNT_IMAGE_CACHES, ACCOUNT_LOCAL_KEYS, applyAccountCachePolicy, forgetAccountImages } from '../accountImages';
-import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE } from '../keptImages';
+import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE } from '../keptImages';
+
+// IMG-FRESH-PERSIST F1: the record of the last completed sync is the account's, and goes with its image caches.
+describe('the record of the last completed sync', () => {
+  it('is one of the account image caches, so a sign-out and an account switch delete it', async () => {
+    expect(ACCOUNT_IMAGE_CACHES).toContain(IMAGE_SYNC_CACHE);
+    const storage = fakeCaches();
+    await (await storage.open(IMAGE_SYNC_CACHE)).put('http://localhost:3000/__fc/image-sync', new Response('{}'));
+    await applyAccountCachePolicy('a', 'b', { caches: storage });
+    expect(await storage.has(IMAGE_SYNC_CACHE)).toBe(false);
+    await (await storage.open(IMAGE_SYNC_CACHE)).put('http://localhost:3000/__fc/image-sync', new Response('{}'));
+    await applyAccountCachePolicy('a', null, { caches: storage });
+    expect(await storage.has(IMAGE_SYNC_CACHE)).toBe(false);
+  });
+});
 
 const settle = <T>(req: IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {

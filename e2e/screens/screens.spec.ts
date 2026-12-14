@@ -359,16 +359,20 @@ test("(c) a pending edit turns known after the drain, and offline-stale tiles sh
   const [first, second] = [fresh[offset]!, fresh[(offset + Math.floor(fresh.length / 2)) % fresh.length]!];
   // A tile by its figure: its sync badge is named for the head and the tab.
   const tile = (name: string) => page.locator(`.jrows__item[aria-describedby="sync-${HEADS.find((h) => h.name === name)!.headId}-wished"]`);
+  // ADD-SEARCH: the JAN typed in the one field is looked up exactly (GetProducts{gtin14}); its row opens the add preview,
+  // whose buttons take a tap once it has opened (data-armed).
   const lookUp = async (head: CatalogHead) => {
     await navigate(page, '/discover');
-    await page.getByLabel('Barcode', { exact: true }).fill(head.gtin14s[0]!.slice(1));
-    await page.getByRole('button', { name: 'Look up' }).click();
-    const hit = page.getByRole('region', { name: 'Barcode result' });
+    await page.getByPlaceholder('Name, character, maker, barcode or MFC link').fill(head.gtin14s[0]!.slice(1));
+    const hit = page.getByRole('region', { name: 'Exact match' });
     await expect(hit.getByText(head.name)).toBeVisible({ timeout: 15_000 });
-    return hit;
+    await hit.getByRole('button', { name: head.name }).click();
+    const sheet = page.getByRole('group', { name: `Add ${head.name}` });
+    await expect(sheet).toHaveAttribute('data-armed', 'true');
+    return sheet;
   };
 
-  // A settled item, added through the barcode lookup (Compare, online): it turns known.
+  // A settled item, added through the barcode lookup (online): it turns known.
   await (await lookUp(first)).getByRole('button', { name: 'Add to Wished' }).click();
   await navigate(page, '/?layout=rows&tab=wished');
   await expect(tile(first.name)).toHaveAttribute('data-sync', 'known', { timeout: 20_000 });
@@ -555,7 +559,9 @@ test("(g) online, the catalog's hits follow the local ones, 'Add to Owned' syncs
 
   // ADD-SEARCH (SEARCH-TAP a): the row opens its preview, whose Owned button adds.
   await catalog.getByRole('listitem').filter({ hasText: x.name }).getByRole('button', { name: 'Add to collection' }).click();
-  await page.getByRole('group', { name: `Add ${x.name}` }).getByRole('button', { name: 'Add to Owned' }).click();
+  const preview = page.getByRole('group', { name: `Add ${x.name}` });
+  await expect(preview).toHaveAttribute('data-armed', 'true');
+  await preview.getByRole('button', { name: 'Add to Owned' }).click();
   // The added figure moves up to the local hits; the catalog keeps only the other one.
   await expect(local.getByRole('listitem').filter({ hasText: x.name })).toHaveCount(1, { timeout: 15_000 });
   await expect(catalog.getByRole('listitem')).toHaveCount(1);

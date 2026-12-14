@@ -2,7 +2,7 @@
 // (offline too, each word in some field), 'add to collection' from a result, catalog search, and
 // an exact lookup of a barcode or MFC link through GetProducts, which is online only.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook, screen, waitFor, within } from '@testing-library/preact';
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError } from '@connectrpc/connect';
@@ -34,6 +34,13 @@ const toasted = () => toasts.value.map((t) => `${t.type}: ${t.message}`);
 
 /** The add preview sheet (SEARCH-TAP a): one figure, and Owned / Ordered / Wished. */
 const preview = () => screen.getByRole('group', { name: /^Add / });
+
+/** The preview once its add buttons take taps (B1: not while it is still opening under the finger). */
+async function armedSheet(): Promise<HTMLElement> {
+  const sheet = await screen.findByRole('group', { name: /^Add / });
+  await waitFor(() => expect(sheet).toHaveAttribute('data-armed', 'true'));
+  return sheet;
+}
 
 afterEach(() => {
   localSession.value = undefined;
@@ -195,7 +202,7 @@ describe('Discover: search on the device', () => {
     const user = await searchFor('spike');
     const item = (await screen.findByText('Spike Spiegel')).closest('li')!;
     await user.click(within(item).getByRole('button', { name: 'Add to collection' }));
-    await user.click(await screen.findByRole('button', { name: 'Add to Owned' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
     await waitFor(async () => expect(await kinds(r, headOf(1))).toEqual(['owned', 'wished']));
   });
 
@@ -292,7 +299,7 @@ describe('Discover: catalog search (online)', () => {
     const catalog = await catalogList();
     // ADD-SEARCH (SEARCH-TAP a): the row opens its preview, whose buttons add.
     await user.click(within(catalog).getByRole('button', { name: 'Nendoroid Hatsune Miku' }));
-    await user.click(within(preview()).getByRole('button', { name: 'Add to Owned' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
     await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned']));
     expect((await r.store.getProduct(head))?.card.title?.value).toBe('Nendoroid Hatsune Miku');
     await waitFor(() => expect(toasted()).toContain('success: Added to Owned'));
@@ -495,6 +502,28 @@ describe('Discover: catalog search (online)', () => {
     await searchFor('miku');
     await new Promise((res) => setTimeout(res, 400));
     expect(r.clients.searchProducts).not.toHaveBeenCalled();
+    // S1: never silent: a name query says the catalog needs a connection.
+    expect(screen.getByText('Catalog search needs a connection. Your collection still works.')).toBeInTheDocument();
+  });
+
+  it('S1: offline, a name query says catalog search needs a connection; a query too short to send, or signed out, says nothing', async () => {
+    const r = await seeded();
+    goOffline();
+    try {
+      renderWithProviders(<Discover />);
+      const user = await searchFor('m');
+      await new Promise((res) => setTimeout(res, 50));
+      expect(screen.queryByText(/catalog search needs a connection/i)).toBeNull();
+      await user.type(screen.getByPlaceholderText(FIELD), 'iku taito');
+      expect(await screen.findByText('Catalog search needs a connection. Your collection still works.')).toBeInTheDocument();
+      act(() => {
+        r.status.value = 'signed-out';
+      });
+      await waitFor(() => expect(screen.queryByText(/catalog search needs a connection/i)).toBeNull());
+      expect(r.clients.searchProducts).not.toHaveBeenCalled();
+    } finally {
+      goOnline();
+    }
   });
 
   it.each([Code.Unavailable, Code.DeadlineExceeded, Code.Unimplemented])(
@@ -542,7 +571,7 @@ describe('Discover: catalog search (online)', () => {
     const catalog = await catalogList();
     vi.spyOn(r.engine, 'write').mockRejectedValueOnce(new Error('disk full'));
     await user.click(within(catalog).getByRole('button', { name: 'Add to collection' }));
-    await user.click(within(preview()).getByRole('button', { name: 'Add to Owned' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
     await waitFor(() => expect(toasted()).toContain('error: Could not add: disk full'));
   });
 });
@@ -571,6 +600,17 @@ describe('Discover: an identifier in the field (ADD-SEARCH U1), online only', ()
     expect(within(screen.getByRole('list', { name: 'Search results' })).getByText('Hatsune Miku: Deep Sea Girl')).toBeInTheDocument();
   });
 
+  it('S3: a barcode typed digit by digit is looked up once, whole, though its 8- and 12-digit prefixes are barcodes too', async () => {
+    const r = await seeded();
+    r.clients.getProducts.mockResolvedValue(productsPage([]));
+    renderWithProviders(<Discover />);
+    // 96385074 and 963850740000 are valid GTIN-8 / UPC-A codes on the way to the JAN 9638507400002.
+    await userEvent.setup({ delay: 20 }).type(screen.getByPlaceholderText(FIELD), '9638507400002');
+    await waitFor(() => expect(r.clients.getProducts).toHaveBeenCalled());
+    await new Promise((res) => setTimeout(res, 600));
+    expect(r.clients.getProducts.mock.calls.map((c: unknown[]) => c[0])).toEqual([{ refs: [{ ref: { case: 'gtin14', value: '09638507400002' } }] }]);
+  });
+
   it('adds the Exact match from its preview, its card kept for offline', async () => {
     const r = await seeded();
     const head = headOf(7);
@@ -578,7 +618,7 @@ describe('Discover: an identifier in the field (ADD-SEARCH U1), online only', ()
     renderWithProviders(<Discover />);
     const user = await searchFor('4580416940986');
     await user.click(within(await exactMatch()).getByRole('button', { name: 'Coreful Hatsune Miku' }));
-    await user.click(within(preview()).getByRole('button', { name: 'Add to Ordered' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Ordered' }));
     await waitFor(async () => expect(await kinds(r, head)).toEqual(['ordered']));
     expect((await r.store.getProduct(head))?.card.title?.value).toBe('Coreful Hatsune Miku');
     expect(await within(await exactMatch()).findByText('In your collection: Ordered ×1')).toBeInTheDocument();
@@ -753,7 +793,7 @@ describe('Discover: the add preview (SEARCH-TAP a)', () => {
     renderWithProviders(<Discover />);
     const user = await searchFor('racing');
     await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
-    await user.click(within(preview()).getByRole('button', { name: `Add to ${TAB_LABEL[kind]}` }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: `Add to ${TAB_LABEL[kind]}` }));
     await waitFor(async () => expect(await kinds(r, head)).toEqual([kind]));
     expect(screen.queryByRole('group', { name: /^Add / })).toBeNull();
   });
@@ -765,7 +805,7 @@ describe('Discover: the add preview (SEARCH-TAP a)', () => {
     renderWithProviders(<Discover />);
     const user = await searchFor('racing');
     await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
-    const button = within(preview()).getByRole('button', { name: 'Add to Wished' });
+    const button = within(await armedSheet()).getByRole('button', { name: 'Add to Wished' });
     const wishedToasts = () => toasted().filter((t) => t === 'success: Added to Wished').length;
     const before = wishedToasts();
     // Two clicks in one task: the second lands before the sheet could close.
@@ -780,6 +820,45 @@ describe('Discover: the add preview (SEARCH-TAP a)', () => {
     expect(wishedToasts()).toBe(before + 1);
   });
 
+  it('B1: a tap that lands on an add button while the sheet is still opening (a double tap on the row) adds nothing', async () => {
+    const r = await seeded();
+    const head = headOf(21);
+    r.clients.searchProducts.mockResolvedValue(catalogPage([catalogCard(21, { title: 'Racing Miku 2026' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('racing');
+    await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
+    const sheet = preview();
+    expect(sheet).toHaveAttribute('data-armed', 'false');
+    // The second tap of a double tap: pointer down and click within ~200 ms of the sheet opening.
+    const owned = within(sheet).getByRole('button', { name: 'Add to Owned' });
+    fireEvent.pointerDown(owned);
+    fireEvent.click(owned);
+    await new Promise((res) => setTimeout(res, 50));
+    expect(await kinds(r, head)).toEqual([]);
+    expect(preview()).toBeInTheDocument();
+    // Once open, a tap adds.
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
+    await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned']));
+  });
+
+  it('B1: a press that began before the sheet had opened adds nothing, even when it lifts after (pointer-down time decides)', async () => {
+    const r = await seeded();
+    const head = headOf(21);
+    r.clients.searchProducts.mockResolvedValue(catalogPage([catalogCard(21, { title: 'Racing Miku 2026' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('racing');
+    await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
+    const owned = within(preview()).getByRole('button', { name: 'Add to Owned' });
+    fireEvent.pointerDown(owned);
+    await armedSheet();
+    fireEvent.click(owned);
+    await new Promise((res) => setTimeout(res, 50));
+    expect(await kinds(r, head)).toEqual([]);
+    // A fresh press after it opened does add, keyboard (no pointer) included.
+    fireEvent.click(owned);
+    await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned']));
+  });
+
   it('adds again when the preview is opened again', async () => {
     const r = await seeded();
     const head = headOf(21);
@@ -787,12 +866,12 @@ describe('Discover: the add preview (SEARCH-TAP a)', () => {
     renderWithProviders(<Discover />);
     const user = await searchFor('racing');
     await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
-    await user.click(within(preview()).getByRole('button', { name: 'Add to Owned' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
     await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned']));
     // Held now, the figure moves to the local hits; its own add opens the same sheet.
     const local = await screen.findByRole('list', { name: 'Search results' });
     await user.click(within((await within(local).findByText('Racing Miku 2026')).closest('li')!).getByRole('button', { name: 'Add to collection' }));
-    await user.click(within(preview()).getByRole('button', { name: 'Add to Owned' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
     await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned', 'owned']));
   });
 

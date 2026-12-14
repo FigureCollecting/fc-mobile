@@ -2,9 +2,10 @@
 // table-tested on classifyQuery.vectors.json (shared, so a later server-side copy cannot drift).
 //   barcode  8/12/13/14 digits (spaces and dashes allowed) with a valid GS1 check digit:
 //            CatalogService.GetProducts{gtin14}. A bad check digit falls through to text.
-//   mfc      an MFC item URL (any subdomain, http, https or none) or "mfc:<id>", "mfc <id>",
+//   mfc      an MFC item URL (any subdomain; http, https or no scheme) or "mfc:<id>", "mfc <id>",
 //            "#<id>": GetProducts{source_item{site:"mfc"}}. A bare number is never an MFC id.
-//   url      any other URL. It is PARSED, never fetched, by anything (hands-off; no SSRF).
+//   url      any other http(s) URL, or a "www." one with no scheme. It is PARSED, never fetched, by
+//            anything (hands-off; no SSRF). A dotted name with a slash ("S.H.Figuarts/Goku") is text.
 //   text     the rest, in the spine's form (catalogQuery): SearchProducts.
 // Scale, year and kind words stay inside the text until the contract carries filters (U4).
 import { catalogQuery, CATALOG_QUERY_MAX } from '../hooks/catalogSearch';
@@ -24,8 +25,11 @@ const MFC_ID = /^(?:mfc\s*[:#]?\s*|#)(\d{1,10})$/i;
 const MFC_HOST = 'myfigurecollection.net';
 const MFC_ITEM_PATH = /^\/item\/(\d{1,10})\/?$/;
 const HAS_SCHEME = /^https?:\/\//i;
-/** A host name and a path with no scheme, e.g. "example.com/item/1". */
-const BARE_HOST_PATH = /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?\//i;
+/**
+ * A link with no scheme: one that starts "www.", or an MFC host and a path. Any other dotted word with a slash is a name
+ * ("S.H.Figuarts/Goku", "pop.up.parade/miku"), never a link.
+ */
+const BARE_LINK = /^(?:www\.[^/]+|(?:[a-z0-9-]+\.)*myfigurecollection\.net)\//i;
 
 /** A GTIN-8, UPC-A (12), JAN/EAN-13 or GTIN-14, zero-padded to 14 digits; null for anything else. */
 export function toGtin14(input: string): string | null {
@@ -50,7 +54,7 @@ function barcode(text: string): string | null {
 
 function asUrl(text: string): URL | null {
   if (/\s/u.test(text)) return null;
-  const href = HAS_SCHEME.test(text) ? text : BARE_HOST_PATH.test(text) ? `https://${text}` : null;
+  const href = HAS_SCHEME.test(text) ? text : BARE_LINK.test(text) ? `https://${text}` : null;
   if (href === null) return null;
   try {
     return new URL(href);

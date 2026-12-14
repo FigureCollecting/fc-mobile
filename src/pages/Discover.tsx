@@ -11,6 +11,7 @@ import type { CollectionStatus } from '@figurecollecting/fc-shared';
 import type { CardText, ProductCard } from '@figurecollecting/fc-api-contract';
 import { SlimHeader } from '../components/layout/SlimHeader';
 import { BottomSheet } from '../components/ui/BottomSheet';
+import { SETTLE_MS } from '../components/ui/sheetDrag';
 import { useSearch } from '../hooks/useSearch';
 import { useCatalogSearch } from '../hooks/useCatalogSearch';
 import { SyncBadge } from '../components/sync/SyncBadge';
@@ -68,6 +69,9 @@ const shown = (t: CardText | undefined): string | undefined => (t?.value ? t.val
 /** "Good Smile Company · 1/7 · 2026-03": a catalog card's maker, scale and release, each only when present. */
 const cardMeta = (card: ProductCard): string => [shown(card.manufacturer), shown(card.scale), shown(card.releaseYm)].filter(Boolean).join(' · ');
 
+/** B1: how long after opening the add buttons ignore a press: past the sheet's open (SETTLE_MS) and a double tap's gap. */
+const ADD_ARM_MS = Math.max(350, SETTLE_MS + 110);
+
 /** The figure the add sheet is open for; a catalog figure brings its card, kept so the copy shows offline at once. */
 interface Adding {
   headId: string;
@@ -78,16 +82,29 @@ interface Adding {
 /**
  * Add one copy of a figure to a tab: a local write, offline too. For a catalog figure it is the preview (SEARCH-TAP a):
  * photo, maker · scale · release and what the user holds. One add per opening: a double tap adds once.
+ * B1: the sheet opens with Add to Owned under the finger that tapped the row, so a press that began before ADD_ARM_MS
+ * after opening (the second tap of a double tap) adds nothing; data-armed says when its buttons take taps.
  */
 function AddSheet({ adding, thumb, holding, onAdd, onClose }: { adding: Adding | null; thumb: Thumb | undefined; holding: string; onAdd: (a: Adding, kind: CollectionStatus) => void; onClose: () => void }) {
   const added = useRef<Adding | null>(null);
+  const openedAt = useRef(0);
+  const pressedAt = useRef<number | null>(null);
+  const [armed, setArmed] = useState(false);
+  useLayoutEffect(() => {
+    setArmed(false);
+    pressedAt.current = null;
+    if (adding === null) return;
+    openedAt.current = performance.now();
+    const timer = setTimeout(() => setArmed(true), ADD_ARM_MS);
+    return () => clearTimeout(timer);
+  }, [adding]);
   const meta = adding?.card === undefined ? '' : cardMeta(adding.card);
   // Portaled: the route's container has will-change: transform (AnimatedRoutes), which would make the sheet's
   // position: fixed relative to the page, below its fold on a long list of results, instead of the window.
   return createPortal(
     <BottomSheet open={adding !== null} onClose={onClose} snapPoint="half">
       {adding !== null && (
-        <div class="add-sheet" role="group" aria-label={`Add ${adding.name}`}>
+        <div class="add-sheet" role="group" aria-label={`Add ${adding.name}`} data-armed={armed ? 'true' : 'false'}>
           <div class="add-sheet__figure">
             {adding.card !== undefined && <SearchThumb thumb={thumb} />}
             <div class="discover-results__text">
@@ -101,7 +118,14 @@ function AddSheet({ adding, thumb, holding, onAdd, onClose }: { adding: Adding |
               key={kind}
               type="button"
               class="add-sheet__kind"
+              onPointerDown={() => {
+                pressedAt.current = performance.now();
+              }}
               onClick={() => {
+                // The press's own start decides (a keyboard press has none: the click's time).
+                const at = pressedAt.current ?? performance.now();
+                pressedAt.current = null;
+                if (at - openedAt.current < ADD_ARM_MS) return;
                 if (added.current === adding) return;
                 added.current = adding;
                 onAdd(adding, kind);
@@ -139,6 +163,7 @@ function CatalogRow({ card, thumb, holding, onPick }: { card: ProductCard; thumb
 }
 
 const UNAVAILABLE_NOTE = 'Catalog search is offline right now. Your collection still works.';
+const OFFLINE_NOTE = 'Catalog search needs a connection. Your collection still works.';
 const SIGNIN_NOTE = 'Sign in again to search the catalog.';
 
 /** The note for an identifier the field could not answer with a card; null when there is none to show. */
@@ -312,6 +337,9 @@ export function Discover() {
   const showEmpty = hasSearched && !isLoading && hits.length === 0;
   const hasSuggestions = showSuggestions && suggestions.length > 0 && !showResults;
   const note = exactNote(exact.view);
+  // S1: a name the catalog would be asked for, while offline or the server cannot be reached: never silent. (Signed out
+  // the catalog is not offered, and the app asks for a sign-in.)
+  const catalogOffline = intent?.kind === 'text' && phase === 'signed-in' && catalog.view.kind === 'hidden' && catalog.view.reason === 'offline';
 
   return (
     <div class="page-discover">
@@ -370,6 +398,11 @@ export function Discover() {
           </p>
         )}
         {intent?.kind === 'url' && <p class="catalog__note">Only an MFC item link can be looked up. Search by name instead.</p>}
+        {catalogOffline && (
+          <p class="catalog__note" role="status">
+            {OFFLINE_NOTE}
+          </p>
+        )}
 
         {hasSuggestions && (
           <div class="discover-suggestions">

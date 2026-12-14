@@ -168,7 +168,7 @@ async function openSearch(page: Page): Promise<void> {
     })
     .toBe(OWNED);
   if (!page.url().endsWith('/discover')) await page.goto('/discover');
-  await expect(page.getByPlaceholder(/search your figures/i)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByPlaceholder('Name, character, maker, barcode or MFC link')).toBeVisible({ timeout: 30_000 });
 }
 
 /** Each local row's box and its photo box, CSS px. */
@@ -196,7 +196,7 @@ test('search rows start with their figure\'s photo, whole and small, laid out th
   await openSearch(page);
   const asked = calls.length;
   // シロコ (Shiroko): the stack's catalog names 20 of A's figures so
-  await page.getByPlaceholder(/search your figures/i).fill('シロコ');
+  await page.getByPlaceholder('Name, character, maker, barcode or MFC link').fill('シロコ');
   const rows = page.locator('ul[aria-label="Search results"] > li');
   await expect(rows.first()).toBeVisible({ timeout: 30_000 });
   const count = await rows.count();

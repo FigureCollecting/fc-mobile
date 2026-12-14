@@ -22,6 +22,30 @@ const HEAD = '5eed0000-0000-4000-8000-00000000a001';
 const AS_OF = '2026-10-01T00:00:00.000000Z';
 const text = (value: string) => ({ value, asOf: AS_OF });
 const CARD = { headId: HEAD, title: text('Hatsune Miku Coreful Figure'), manufacturer: text('Taito'), scale: text('Non-scale'), releaseYm: text('2023-08') };
+/** SearchProducts' hit: another figure than the Exact match (which an earlier step adds, so it moves to the local hits). */
+const CARD2 = { headId: '5eed0000-0000-4000-8000-00000000a002', title: text('Hatsune Miku Coreful Figure Wonderland'), manufacturer: text('Taito') };
+const DEVICE ='0b9e1c52-0000-4000-8000-0000000000de';
+
+/** The copies of a head on the device: its occ/{occ}/head facets in the local store. */
+async function copiesOf(page: Page, head: string): Promise<number> {
+  return page.evaluate(async (h) => {
+    const db = await new Promise<IDBDatabase>((res, rej) => {
+      const r = indexedDB.open('fc-mobile');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      const all = await new Promise<Array<{ facet_key: string }>>((res, rej) => {
+        const r = db.transaction('facets').objectStore('facets').getAll();
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      return all.filter((f) => /^occ\/[^/]+\/head$/.test(f.facet_key) && JSON.stringify(f).includes(h)).length;
+    } finally {
+      db.close();
+    }
+  }, head);
+}
 
 async function shot(page: Page, name: string): Promise<void> {
   if (!SHOTS) return;
@@ -31,17 +55,18 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 
 /** The coordinator as a route: enrolment, the catalog's GetProducts and SearchProducts; every call recorded. */
-async function coordinator(context: BrowserContext, searchFails = false): Promise<Array<{ path: string; body: unknown }>> {
+async function coordinator(context: BrowserContext, searchFails = false, rows: unknown[] = [CARD2]): Promise<Array<{ path: string; body: unknown }>> {
   const calls: Array<{ path: string; body: unknown }> = [];
   await context.route('**/api/**', async (route: Route) => {
     const url = new URL(route.request().url());
     const raw = route.request().postData();
     calls.push({ path: url.pathname, body: raw === null ? null : JSON.parse(raw) });
     const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-    if (url.pathname === '/api/auth/devices') return json(201, { deviceId: 'e2e-device', enrolledAt: AS_OF });
+    // The device id is a UUID, as the coordinator mints it: the local store refuses to write under any other.
+    if (url.pathname === '/api/auth/devices') return json(201, { deviceId: DEVICE, enrolledAt: AS_OF });
     if (url.pathname === '/api/coordinator.v1.CatalogService/GetProducts') return json(200, { products: [CARD] });
     if (url.pathname === '/api/coordinator.v1.CatalogService/SearchProducts') {
-      return searchFails ? json(503, { code: 'unavailable', message: 'down' }) : json(200, { products: [CARD], nextPageToken: '' });
+      return searchFails ? json(503, { code: 'unavailable', message: 'down' }) : json(200, { products: rows, nextPageToken: '' });
     }
     return json(200, {});
   });
@@ -72,8 +97,13 @@ test('a pasted link is never fetched: an MFC item link goes to GetProducts, an u
   for (const name of ['Add to Owned', 'Add to Ordered', 'Add to Wished']) await expect(sheet.getByRole('button', { name })).toBeInViewport({ ratio: 1 });
   await expect(sheet.getByRole('heading', { name: 'Add Hatsune Miku Coreful Figure' })).toBeInViewport({ ratio: 1 });
   await shot(page, 'after-preview-sheet');
-  await page.getByRole('button', { name: 'Close' }).click();
+  // S4, acceptance 6 in a browser: one touch tap on Add to Wished, once the sheet has opened, makes exactly one copy.
+  await expect(sheet).toHaveAttribute('data-armed', 'true');
+  const wished = (await sheet.getByRole('button', { name: 'Add to Wished' }).boundingBox())!;
+  await page.touchscreen.tap(wished.x + wished.width / 2, wished.y + wished.height / 2);
   await expect(sheet).toHaveCount(0);
+  await expect.poll(() => copiesOf(page, HEAD), { timeout: 10_000 }).toBe(1);
+  await expect(page.getByText('Added to Wished')).toBeVisible();
 
   await field.fill('https://example.com/products/abc?ref=1');
   await expect(page.getByText('Only an MFC item link can be looked up. Search by name instead.')).toBeVisible();
@@ -81,7 +111,7 @@ test('a pasted link is never fetched: an MFC item link goes to GetProducts, an u
   await shot(page, 'after-unknown-link');
 
   await field.fill('miku taito');
-  await expect(page.getByRole('list', { name: 'Catalog results' }).getByText('Hatsune Miku Coreful Figure')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('list', { name: 'Catalog results' }).getByText(String(CARD2.title.value))).toBeVisible({ timeout: 15_000 });
   await shot(page, 'after-name-catalog-hits');
 
   const lookups = calls.filter((c) => c.path.endsWith('/GetProducts') && JSON.stringify(c.body).includes('sourceItem'));
@@ -111,3 +141,44 @@ test('a catalog that cannot answer says so; the Add sheet offers "Find or add a 
   await find.click();
   await expect(page.getByPlaceholder(FIELD)).toBeFocused();
 });
+
+/**
+ * B1 (challenge round 1): a double tap on a catalog row. The first tap opens the preview, whose Add to Owned comes to rest
+ * under the finger; the second, at an ordinary double-tap gap, must not add a copy nobody chose.
+ */
+const GHOST_ROWS = Array.from({ length: 30 }, (_, i) => ({ headId: `5eed0000-0000-4000-8000-${String(i).padStart(12, '0')}`, title: text(`Row ${i} Coreful`), manufacturer: text('Taito') }));
+
+for (const gap of [120, 180, 240, 320]) {
+  test(`B1: a double tap on a catalog row (${gap} ms apart) adds no copy`, async ({ page, context }) => {
+    test.setTimeout(90_000);
+    await stubOffMachine(context);
+    await coordinator(context, false, GHOST_ROWS);
+    await seedSignedIn(page);
+    await page.goto('/discover');
+    await page.getByPlaceholder(FIELD).fill('coreful');
+    const list = page.getByRole('list', { name: 'Catalog results' });
+    await list.getByRole('button', { name: 'Row 29 Coreful' }).waitFor();
+    await page.getByPlaceholder(FIELD).blur();
+    // Where the preview's Add to Owned rests: measured from a sheet opened and closed.
+    await list.getByRole('listitem').nth(10).getByRole('button', { name: 'Add to collection' }).click();
+    const sheet = page.getByRole('group', { name: /^Add Row / });
+    await expect(sheet).toHaveAttribute('data-armed', 'true');
+    const rest = (await sheet.getByRole('button', { name: 'Add to Owned' }).boundingBox())!;
+    await page.getByRole('button', { name: 'Close' }).click();
+    await expect(sheet).toHaveCount(0);
+    await page.waitForTimeout(500);
+    const [x, y] = [rest.x + 40, rest.y + rest.height / 2];
+    const rowUnder = await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest('li')?.textContent ?? null, [x, y]);
+    expect(rowUnder, 'a catalog row lies under the point').toMatch(/Row \d+ Coreful/);
+
+    await page.touchscreen.tap(x, y);
+    await page.waitForTimeout(gap);
+    const second = await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest('button')?.textContent ?? null, [x, y]);
+    await page.touchscreen.tap(x, y);
+    await page.waitForTimeout(1_500);
+    // Every copy on the device ('' matches any head): none was made.
+    const copies = await copiesOf(page, '');
+    console.log(`B1 gap=${gap} ms: under the finger at the second tap ${JSON.stringify(second)}; copies on the device: ${copies}`);
+    expect(copies).toBe(0);
+  });
+}

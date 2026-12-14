@@ -117,8 +117,18 @@ export function createReportSender(deps: ReportSenderDeps): ReportSender {
   /** The pause a limit or a missing route left, kept across reloads (0: none). */
   function storedPause(): number {
     try {
-      const until = Number(storage?.getItem(PAUSE_KEY) ?? 0);
-      return Number.isFinite(until) ? until : 0;
+      // `<until>:<its length>`; F-2: never more than its own length from now (24 h when it names none), so a clock
+      // moved back, or a pause written under a wrong clock, never holds longer than it was meant to
+      const [rawUntil = '', rawLength] = (storage?.getItem(PAUSE_KEY) ?? '').split(':');
+      const until = Number(rawUntil);
+      if (!Number.isFinite(until) || until <= 0) return 0;
+      const length = Number(rawLength);
+      const cap = Number.isFinite(length) && length > 0 && length <= REPORT_UNIMPLEMENTED_PAUSE_MS ? length : REPORT_UNIMPLEMENTED_PAUSE_MS;
+      if (until <= now() + cap) return until;
+      // stored clamped, so the hold ends at that time rather than rolling forward with every read
+      const clamped = now() + cap;
+      storage?.setItem(PAUSE_KEY, `${clamped}:${cap}`);
+      return clamped;
     } catch {
       return 0;
     }
@@ -152,7 +162,7 @@ export function createReportSender(deps: ReportSenderDeps): ReportSender {
     const until = now() + ms;
     if (persist) {
       try {
-        if (storedPause() < until) storage?.setItem(PAUSE_KEY, String(until));
+        if (storedPause() < until) storage?.setItem(PAUSE_KEY, `${until}:${ms}`);
       } catch {
         // this page still holds it
       }

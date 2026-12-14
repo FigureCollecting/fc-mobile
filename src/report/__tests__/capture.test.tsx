@@ -18,6 +18,7 @@ import {
   installWindowCapture,
   markReported,
   REPORT_DAILY_CAP,
+  REPORT_DEFERRED_CAP,
   REPORT_SERVICE,
   resetReportCapture,
 } from '../capture';
@@ -173,6 +174,24 @@ describe('M1 each source drafts exactly once for a failure classify() calls an e
     expect((await listDrafts(db)).map((d) => d.owner)).toEqual(['user-a']);
   });
 
+  it('F-1: while the owner is pending, at most 20 captures are held; the rest are dropped, counted', async () => {
+    let resolve!: (sub: string | undefined) => void;
+    const known = new Promise<string | undefined>((r) => (resolve = r));
+    configureReportCapture({ db: async () => db, sub: () => known, now: () => now, storage: localStorage });
+    const kinds = ['window', 'rejection', 'render', 'sync', 'rpc'] as const;
+    const held = Array.from({ length: 30 }, (_, i) => captureFailure(new RangeError(`boot ${i}`), kinds[i % 5]!));
+    expect(REPORT_DEFERRED_CAP).toBe(20);
+    expect(captureStats().overflow).toBe(10);
+    resolve('user-a');
+    await Promise.all(held);
+    const s = captureStats();
+    expect(s.drafts + s.repeats + s.capped).toBe(20);
+    // released: the next pending capture is held again
+    configureReportCapture({ db: async () => db, sub: () => Promise.resolve('user-a'), now: () => now, storage: localStorage });
+    await captureFailure(new RangeError('after'), 'window');
+    expect(captureStats().overflow).toBe(10);
+  });
+
   it('S1: an owner that cannot be known (the session would not start) drops the capture, counted', async () => {
     configureReportCapture({ db: async () => db, sub: () => Promise.reject(new Error('no store')), now: () => now, storage: localStorage });
     await captureFailure(new RangeError('boot'), 'window');
@@ -218,6 +237,12 @@ describe('B1 a chunk the browser could not fetch is never drafted, on any source
     // an Error that is not a TypeError is still drafted offline (classify calls it an error)
     await captureFailure(new RangeError('bad'), 'render');
     expect(await listDrafts(db)).toHaveLength(1);
+  });
+
+  it('F-3: an error that only QUOTES a failed-import message inside a longer one is a real failure, drafted', async () => {
+    await captureFailure(new Error('retry gave up after: Failed to fetch dynamically imported module: x'), 'window');
+    await captureFailure(new RangeError('cache said "Importing a module script failed."'), 'render');
+    expect(await listDrafts(db)).toHaveLength(2);
   });
 
   it('online: a TypeError subclass with its own name is not taken for a code bug (only a plain TypeError is)', async () => {

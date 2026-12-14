@@ -408,6 +408,36 @@ describe('M10 the answers', () => {
     expect(await remaining()).toEqual([]);
   });
 
+  it('F-2: a stored pause never holds longer than its own length from now (a clock moved back, a wrong clock)', async () => {
+    await put({ consent: 'tapped' });
+    world.coord.reportAnswers.push({ status: 429, body: { code: 'resource_exhausted', message: 'l' } });
+    await put({ consent: 'tapped' });
+    await sender().drain();
+    expect(world.coord.reports).toHaveLength(1);
+    // the clock goes back 12 h: the hour's pause must not become 13 h (12 h, not days: the draft's minute must stay
+    // inside the contract's window for the send after the hour)
+    world.t -= 12 * 60 * 60 * 1000;
+    const timers2 = new ManualTimers();
+    await sender({ timers: timers2 }).drain();
+    expect(world.coord.reports).toHaveLength(1);
+    expect(timers2.delays()).toEqual([REPORT_LIMIT_PAUSE_MS]);
+    world.t += REPORT_LIMIT_PAUSE_MS;
+    await sender({ timers: new ManualTimers() }).drain();
+    expect(world.coord.reports).toHaveLength(2);
+  });
+
+  it('F-2: a pause written far ahead with no length (a wrong clock, an older form) holds at most 24 h', async () => {
+    await put({ consent: 'tapped' });
+    localStorage.setItem(REPORT_PAUSE_KEY, String(world.t + 30 * 24 * 60 * 60 * 1000));
+    const t = new ManualTimers();
+    await sender({ timers: t }).drain();
+    expect(world.coord.reports).toHaveLength(0);
+    expect(t.delays()).toEqual([REPORT_UNIMPLEMENTED_PAUSE_MS]);
+    world.t += REPORT_UNIMPLEMENTED_PAUSE_MS;
+    await sender({ timers: new ManualTimers() }).drain();
+    expect(world.coord.reports).toHaveLength(1);
+  });
+
   it('UNIMPLEMENTED (the route is not there yet): kept, and nothing is sent for 24 h, across a reload', async () => {
     await put({ consent: 'tapped' });
     world.coord.reportAnswers.push({ status: 501, body: { code: 'unimplemented', message: 'x' } });

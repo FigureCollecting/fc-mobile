@@ -4,8 +4,11 @@
 // local store, and the sender on the coordinator transport, which drains at start, on online, after a new draft and
 // each time the session turns signed-in (each held by the sender's pause and backoff). A failure before the session
 // has started is held in memory until the session has read its stored account, then drafted as that account's (or
-// as nobody's only if nobody is signed in); if the session cannot start, it is dropped. No UI: U3b's sheet and
-// Settings switch drive consent.
+// as nobody's only if nobody is signed in); if the session cannot start, it is dropped. At most REPORT_DEFERRED_CAP
+// wait at once. On a page that had not started the session yet (onboarding, fixture mode), a failure starts it early:
+// that is the same shared start() the page runs at boot (it applies the account cache policy and sets the status),
+// done once and only sooner, so nothing runs that the page would not run anyway. No UI: U3b's sheet and Settings
+// switch drive consent.
 import { effect } from '@preact/signals';
 import { createClient } from '@connectrpc/connect';
 import { ReportService } from '@figurecollecting/fc-api-contract';

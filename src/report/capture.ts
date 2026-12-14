@@ -49,11 +49,18 @@ interface Stats {
   capped: number;
   invalid: number;
   failed: number;
+  /** Dropped because REPORT_DEFERRED_CAP captures were already waiting for the session to start. */
+  overflow: number;
 }
+
+/** At most this many captures wait in memory for the session to start; any more are dropped (counted). */
+export const REPORT_DEFERRED_CAP = 20;
+/** Captures now waiting for their owner. */
+let deferred = 0;
 
 let deps: CaptureDeps | undefined;
 const seen = new WeakSet<object>();
-let stats: Stats = { drafts: 0, repeats: 0, capped: 0, invalid: 0, failed: 0 };
+let stats: Stats = { drafts: 0, repeats: 0, capped: 0, invalid: 0, failed: 0, overflow: 0 };
 /** The day's count when storage refuses it. */
 let memoryDay: { day: number; count: number } | undefined;
 
@@ -64,7 +71,8 @@ export function configureReportCapture(next: CaptureDeps): void {
 /** Tests: no sink, counts zeroed. */
 export function resetReportCapture(): void {
   deps = undefined;
-  stats = { drafts: 0, repeats: 0, capped: 0, invalid: 0, failed: 0 };
+  stats = { drafts: 0, repeats: 0, capped: 0, invalid: 0, failed: 0, overflow: 0 };
+  deferred = 0;
   memoryDay = undefined;
 }
 
@@ -80,7 +88,8 @@ export function markReported(err: unknown): void {
 /**
  * A chunk the browser could not fetch: a failed dynamic import (Chromium, WebKit, Firefox wording) or Vite's preload
  * helper. Offline it is the network; online it is a deploy the page is older than. Never a draft, on any source. The
- * message is read here for this test alone and never kept.
+ * message is read here for this test alone and never kept. Anchored at the start: an error that only quotes one of
+ * these inside a longer message is a real failure and is drafted.
  */
 const FAILED_IMPORT = /^(Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS)/;
 
@@ -131,6 +140,13 @@ export function captureFailure(err: unknown, kind: CaptureKind): Promise<void> {
     if (object) seen.add(err);
     const now = (sink.now ?? Date.now)();
     const sub = sink.sub();
+    // F-1: an owner still pending (the session starting) holds the capture in memory: a bounded number of them
+    const pending = sub instanceof Promise;
+    if (pending && deferred >= REPORT_DEFERRED_CAP) {
+      stats.overflow++;
+      return Promise.resolve();
+    }
+    if (pending) deferred++;
     const page: PageState = {
       kind,
       owner: null,
@@ -146,6 +162,9 @@ export function captureFailure(err: unknown, kind: CaptureKind): Promise<void> {
       maxTouchPoints: navigator.maxTouchPoints ?? 0,
     };
     return Promise.resolve(sub)
+      .finally(() => {
+        if (pending) deferred--;
+      })
       .then((owner) => {
         page.owner = owner ?? null;
         // A signed-out draft never carries ids: none of them was minted for an account that will answer it.

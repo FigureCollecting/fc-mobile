@@ -10,9 +10,10 @@
 //      transaction only once the event carrying its commit_cursor has arrived (rule 7), and parking
 //      the cursor at that commit. An unreadable cursor (INVALID_ARGUMENT) replays from '' onto an
 //      empty replica, the outbox untouched;
-//   4. GetProducts, in batches of 200, for the figures the user holds (occ/*/head and uf/* rows)
-//      that have no card, a card older than 24 h, or a card stored under an older CARD_SCHEMA_VERSION.
-//      A pull-to-refresh (refreshCards) makes every card due, at most once per FORCE_REFRESH_MIN_MS.
+//   4. GetProducts, in batches of 200, for the figures the user holds (occ/*/head and uf/* rows):
+//      every one with no card, under the load bar; then, quietly, at most one batch of those whose card is past its
+//      jittered TTL (cardTtlMs: 24 h to 36 h) or stored under an older CARD_SCHEMA_VERSION, oldest first (SC-CARDS-QUIET).
+//      A pull-to-refresh (refreshCards) makes every card due in that pass, at most once per FORCE_REFRESH_MIN_MS.
 // Passes run one at a time on: start, online, offline (so the status reads unreachable at once),
 // visibilitychange to visible, pageshow, 1 s after a local write, a full-jitter backoff (cap 2 s
 // doubling to 5 min) while the page is visible, and, when pollMs is set, every pollMs while the page
@@ -22,7 +23,7 @@
 // While the session needs a sign-in or a reload, nothing goes out and nothing is lost: edits stay
 // in the outbox. The engine reads facet rows only through the store's index fields (family,
 // head_id), never parsing a key, and never writes the auth status.
-import { signal, type ReadonlySignal } from '@preact/signals';
+import { batch, signal, type ReadonlySignal } from '@preact/signals';
 import { Code, ConnectError, createContextValues, type CallOptions, type Client } from '@connectrpc/connect';
 import {
   isCanonicalVersion,
@@ -39,6 +40,7 @@ import { clearOriginTraces } from '../storage/originTraces';
 import { CARD_SCHEMA_VERSION } from '../storage/records';
 import type { OutboxEntry } from '../storage/records';
 import { isHeld, type UserStore } from '../storage/userStore';
+import type { ShownPeers } from './shownPeers';
 
 export const DELTA_PAGE = 500;
 export const PRODUCT_BATCH = 200;
@@ -48,11 +50,31 @@ export const PROBE_TIMEOUT_MS = 3_000;
 export const CALL_TIMEOUT_MS = 30_000;
 export const PRODUCT_TTL_MS = 24 * 60 * 60 * 1000;
 /**
+ * SC-CARDS-QUIET: up to this much is added to each card's TTL, by a hash of its head (cardTtlMs), so the cards one load
+ * fetched together fall due over 12 h instead of all at once.
+ */
+export const PRODUCT_TTL_JITTER_MS = 12 * 60 * 60 * 1000;
+/**
  * How long a labelled head (uf/label: a figure no store lists) the catalogue answered `unresolved` is left alone
  * (GK2-IMPORT-2): asking every pass finds nothing new. Long, since such a head rarely gains a product; a pull-to-refresh
- * asks anyway. An unlabelled head the catalogue does not know is never remembered (see hydrateProducts).
+ * asks anyway.
  */
 export const UNRESOLVED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * SC-CARDS-QUIET: how long an UNLABELLED head the catalogue answered `unresolved` is left alone. Short: such a head may be
+ * a real product whose card is not served yet, so its card should land soon, but not by asking on every pass.
+ */
+export const UNKNOWN_RETRY_MS = 60 * 60 * 1000;
+
+/** A card's TTL: PRODUCT_TTL_MS plus a jitter in [0, PRODUCT_TTL_JITTER_MS) from an FNV-1a hash of its head, the same on every pass. */
+export function cardTtlMs(headId: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < headId.length; i++) {
+    hash ^= headId.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return PRODUCT_TTL_MS + Math.floor((hash / 2 ** 32) * PRODUCT_TTL_JITTER_MS);
+}
 /** CARD-REFRESH-1: a pull-to-refresh refetches every card at most this often; a pull inside it is a plain sync. */
 export const FORCE_REFRESH_MIN_MS = 5 * 60 * 1000;
 export const WRITE_DELAY_MS = 1_000;
@@ -143,6 +165,13 @@ export interface SyncEngineDeps {
    * then runs it once more (the push answered, it removes what it carried).
    */
   afterPull?: (store: UserStore) => Promise<boolean>;
+  /**
+   * SC-PASS-QUIET: the other open documents of the app on this device, which share the store (src/sync/shownPeers.ts). A
+   * shown change is told to them, and one they tell for this engine's account moves shownChanges here.
+   */
+  peers?: ShownPeers;
+  /** No peers can be told or heard (the browser has no BroadcastChannel): every pass is a shown change, as before SC-PASS-QUIET. */
+  everyPassShown?: boolean;
 }
 
 class ProtocolError extends Error {
@@ -195,7 +224,13 @@ function bounded<T>(signal: AbortSignal, call: (signal: AbortSignal) => Promise<
   });
 }
 
-const systemClock: HlcClock = { wallMs: () => Date.now(), monoMs: () => performance.now() };
+/** The first PRODUCT_BATCH heads, oldest first; a tie by head id (each head is listed once). */
+function oldestFirst(due: Array<{ head: string; at: number }>): string[] {
+  due.sort((a, b) => (a.at !== b.at ? (a.at < b.at ? -1 : 1) : a.head < b.head ? -1 : 1));
+  return due.slice(0, PRODUCT_BATCH).map((d) => d.head);
+}
+
+const systemClock: HlcClock ={ wallMs: () => Date.now(), monoMs: () => performance.now() };
 const systemTimers: Timers = {
   setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
   clearTimeout: (id) => globalThis.clearTimeout(id as ReturnType<typeof globalThis.setTimeout>),
@@ -219,8 +254,18 @@ export class SyncEngine {
   });
   readonly state: ReadonlySignal<SyncState> = this.#state;
   readonly #changes = signal(0);
-  /** Moves whenever what the local store shows may have changed: a pass, a write, a dismissal. */
+  /**
+   * Moves whenever what the local store shows may have changed: every pass, whatever it came to, a write, a dismissal. The
+   * readers that retry a failed read or correct an optimistic value on the next pass follow it (account prefs and picks).
+   */
   readonly changes: ReadonlySignal<number> = this.#changes;
+  readonly #shownChanges = signal(0);
+  /**
+   * SC-PASS-QUIET: moves only when the screens' data changed: a write, a dismissal, or a pass that applied events, had an
+   * edit answered or re-minted, stored cards, or changed the counts of what waits. The whole-store snapshot follows it, so an
+   * idle poll rebuilds nothing.
+   */
+  readonly shownChanges: ReadonlySignal<number> = this.#shownChanges;
   private running: Promise<void> | undefined;
   private again = false;
   /** CARD-REFRESH-1: when a pull-to-refresh last forced the cards (the rate limit), and, while one is owed, when it was asked for. */
@@ -242,6 +287,15 @@ export class SyncEngine {
   /** The pass's random trace id: its Status, Push, Delta and GetProducts calls share it, each on its own span. */
   private passTrace: string | undefined;
   private clearFailureSaid = false;
+  /** SC-PASS-QUIET: the pass under way changed what the screens read (events applied, an edit answered, cards stored). */
+  private passChanged = false;
+  /** SC-PASS-QUIET: the last pass could not open the store (storeOpened). */
+  private storeLost = false;
+  /** The account of the store this engine last opened; undefined while it will not open. Peers' posts are heard for it alone. */
+  private shownSub: string | undefined;
+  private unlistenPeers: (() => void) | undefined;
+  /** SC-CARDS-QUIET: when this engine last had a head answered `unresolved`: an unlabelled one waits UNKNOWN_RETRY_MS from it. */
+  private readonly unknownAskedAt = new Map<string, number>();
 
   constructor(deps: SyncEngineDeps) {
     this.deps = deps;
@@ -249,6 +303,7 @@ export class SyncEngine {
     this.timers = deps.timers ?? systemTimers;
     this.random = deps.random ?? Math.random;
     this.timeoutSignal = deps.timeoutSignal ?? ((ms) => AbortSignal.timeout(ms));
+    this.unlistenPeers = deps.peers?.listen(this.onPeer);
   }
 
   // ------------------------------------------------------------ triggers
@@ -279,7 +334,14 @@ export class SyncEngine {
     this.clearRetry();
     this.timers.clearTimeout(this.writeTimer);
     this.timers.clearTimeout(this.holdTimer);
+    this.unlistenPeers?.();
+    this.unlistenPeers = undefined;
   }
+
+  // Another open document changed what the screens read in this engine's account's store: re-read it here, never told on.
+  private readonly onPeer = (sub: string): void => {
+    if (!this.stopped && sub === this.shownSub) this.changed(true, false);
+  };
 
   private readonly onOnline = (): void => void this.trigger('online');
   private readonly onOffline = (): void => void this.trigger('offline');
@@ -350,6 +412,7 @@ export class SyncEngine {
     const out = await fn(store.withAction(newTraceId()));
     this.notifyWrite();
     await this.refresh(store);
+    this.shownSub = store.sub;
     this.changed();
     return out;
   }
@@ -385,11 +448,17 @@ export class SyncEngine {
     const store = await this.deps.store();
     await store.dismissRejected(this.#state.peek().rejected.map((r) => r.id));
     await this.refresh(store);
+    this.shownSub = store.sub;
     this.changed();
   }
 
-  private changed(): void {
-    this.#changes.value += 1;
+  /** `changes` moves; `shownChanges` too when `shown`, and the other open documents are told unless `tell` is false (a peer's own). */
+  private changed(shown = true, tell = true): void {
+    batch(() => {
+      this.#changes.value += 1;
+      if (shown) this.#shownChanges.value += 1;
+    });
+    if (shown && tell && this.shownSub !== undefined) this.deps.peers?.post(this.shownSub);
   }
 
   private visible(): boolean {
@@ -460,12 +529,17 @@ export class SyncEngine {
 
   private async pass(): Promise<'ok' | FailureKind> {
     if (this.deps.blocked?.() === true) {
-      // Nothing goes out, but what waits is still shown (after a reload into 'sign in to sync').
-      await this.deps
-        .store()
-        .then((store) => this.refresh(store))
-        .catch(() => undefined);
-      this.changed();
+      // Nothing goes out, but what waits is still shown (after a reload into 'sign in to sync'): counts in the state, and a
+      // paused phase re-keys the snapshot by itself, so the store's data is not re-read for it (SC-PASS-QUIET), unless the
+      // store would not open or has just opened again (storeOpened).
+      const shown = await this.deps.store().then(
+        async (store) => {
+          await this.refresh(store).catch(() => undefined);
+          return this.storeOpened(store);
+        },
+        () => this.storeOpened(undefined),
+      );
+      this.changed(this.deps.everyPassShown === true || shown);
       return 'paused';
     }
     let store: UserStore | undefined;
@@ -473,8 +547,14 @@ export class SyncEngine {
     // Taken by this pass: a pass that fails before its drain leaves the held edits to the hold timer or the next hide.
     const flush = this.flushNext;
     this.flushNext = false;
+    this.passChanged = false;
+    const shownBefore = this.shownCounts();
     try {
-      store = await this.deps.store();
+      store = await this.deps.store().catch((err: unknown) => {
+        this.passChanged = this.storeOpened(undefined);
+        throw err;
+      });
+      if (this.storeOpened(store)) this.passChanged = true;
       // What waits is counted before the probe: a boot into a dead network shows it at once.
       await this.refresh(store);
       await this.probe(store);
@@ -482,6 +562,7 @@ export class SyncEngine {
       await this.pull(store);
       const after = this.deps.afterPull;
       if (after !== undefined && (await after(store))) {
+        this.passChanged = true;
         await this.drain(store, flush);
         await after(store);
       }
@@ -502,8 +583,34 @@ export class SyncEngine {
     } finally {
       this.set({ loading: null });
       if (store !== undefined) await this.refresh(store).catch(() => undefined);
-      this.changed();
+      // SC-PASS-QUIET: the screens re-read the whole store on a shown change, so a pass that changed nothing they read (an
+      // idle poll) moves `changes` only. Reachability turning stale needs neither: it is part of the snapshot's key.
+      // A change another open document made is told by it (peers); with no channel to hear it on, every pass re-reads.
+      this.changed(this.deps.everyPassShown === true || this.passChanged || this.shownCounts() !== shownBefore);
     }
+  }
+
+  /**
+   * Whether the screens must re-read now that a pass opened the store (`opened`) or could not (undefined). The screens read through the
+   * same store: while it will not open (the device not enrolled yet, signed out) their read fails too and each such pass is
+   * their retry; the first pass that opens it after one that could not is the one that lets them read it.
+   */
+  private storeOpened(opened: UserStore | undefined): boolean {
+    // the account peers are heard for: none while no store opens (signed out, not enrolled)
+    this.shownSub = opened?.sub;
+    if (opened === undefined) {
+      this.storeLost = true;
+      return true;
+    }
+    const was = this.storeLost;
+    this.storeLost = false;
+    return was;
+  }
+
+  /** What refresh() shows of the outbox and the replaced facets, as one comparable value. */
+  private shownCounts(): string {
+    const { pending, rejected, overwritten } = this.#state.peek();
+    return JSON.stringify([pending, overwritten, rejected.map((r) => r.id)]);
   }
 
   // The Status probe: reachability, and the HLC's clock sample with its round trip clamped
@@ -515,7 +622,8 @@ export class SyncEngine {
     if (!isCanonicalVersion(status.serverNowIso)) throw new ProtocolError(`unreadable server_now_iso: ${JSON.stringify(status.serverNowIso)}`);
     this.reached = true;
     this.set({ reachability: 'reachable' });
-    await store.onStatus(status, rtt);
+    // a REJECTED version_future edit re-minted here writes a new value the screens show
+    if ((await store.onStatus(status, rtt)).reminted > 0) this.passChanged = true;
   }
 
   private call<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -552,6 +660,7 @@ export class SyncEngine {
         this.deps.sync.push(strip() ? withoutOriginTraces(next.batch.request) : next.batch.request, this.options(signal)),
       );
       await store.recordPush(next.batch.clientId, answer);
+      this.passChanged = true;
       // A REJECTED edit owes a fresh Status before the next mint (rule 5); a version_future one is re-minted by it.
       if ((await store.getMeta()).rejected_past !== null) {
         await this.probe(store);
@@ -565,7 +674,9 @@ export class SyncEngine {
     // SC-MOBILE-PREFS B2: erased recents (a sign-out) owe the account a replay: the cursor is already past its list.
     if (replayOwed !== true) {
       try {
-        await this.walk(cursor, (events, commit) => store.apply(events, { cursor: commit }).then(() => undefined));
+        await this.walk(cursor, async (events, commit) => {
+          if ((await store.apply(events, { cursor: commit })).applied > 0) this.passChanged = true;
+        });
         return;
       } catch (err) {
         if (!(err instanceof ConnectError) || err.code !== Code.InvalidArgument) throw err;
@@ -579,6 +690,7 @@ export class SyncEngine {
       last = commit;
     });
     await store.replaceReplica(all, last);
+    this.passChanged = true;
   }
 
   // Delta from `from` until has_more is false. Each page's complete transactions go to `take` with
@@ -617,27 +729,71 @@ export class SyncEngine {
       if (rec.head_id !== undefined && (rec.family === 'occ/head' || rec.family?.startsWith('uf/') === true)) heads.add(rec.head_id);
       if (rec.head_id !== undefined && rec.family === 'uf/label' && rec.value?.op === 'upsert') labelled.add(rec.head_id);
     }
+    // per head: the newest fetch of a card at the current schema; else whether a card under an older schema answers for it
     const fetched = new Map<string, number>();
+    const older = new Set<string>();
     for (const p of await store.listProducts()) {
-      // a card stored under an older card schema is as good as none: due now, whatever its age (CARD-REFRESH-1)
-      if ((p.card_schema ?? 1) < CARD_SCHEMA_VERSION) continue;
       const ids = [p.head_id, ...p.card.requestedAs.flatMap((r) => (r.ref.case === 'headId' ? [r.ref.value] : []))];
-      for (const id of ids) fetched.set(id, Math.max(fetched.get(id) ?? -Infinity, p.fetched_at));
+      if ((p.card_schema ?? 1) < CARD_SCHEMA_VERSION) for (const id of ids) older.add(id);
+      else for (const id of ids) fetched.set(id, Math.max(fetched.get(id) ?? -Infinity, p.fetched_at));
     }
     const now = this.clock.wallMs();
-    // due: past the TTL; or, after a pull-to-refresh, fetched before it (cards fetched since it are done)
     const since = this.cardsSince;
-    const fresh = (at: number, ttl: number) => (since === undefined ? now - at < ttl : at >= since);
     const remembered = (await store.getMeta()).unresolved ?? {};
-    // a head with a card is fresh by the card's age; one without is fresh while the catalogue's "no product" is recent
-    const isFresh = (h: string): boolean => {
-      const card = fetched.get(h);
-      return card !== undefined ? fresh(card, PRODUCT_TTL_MS) : fresh(remembered[h] ?? -Infinity, UNRESOLVED_TTL_MS);
-    };
-    const due = [...heads].filter((h) => !isFresh(h)).sort();
     const answeredUnresolved = new Set<string>();
+    if (since !== undefined) {
+      // CARD-REFRESH-1 pull-to-refresh, unchanged: every head whose card (or the catalogue's "no product") is from before the
+      // pull, all in this pass, with the load bar
+      const due = [...heads].filter((h) => (fetched.get(h) ?? remembered[h] ?? -Infinity) < since).sort();
+      await this.fetchCards(store, due, true, answeredUnresolved);
+    } else {
+      // SC-CARDS-QUIET (stale-while-revalidate): a card the screens can show is refreshed in the background, one batch a
+      // pass, oldest first; only a head with no card at all, and no "no product" answer, is loaded with the bar.
+      const missing: string[] = [];
+      const stale: Array<{ head: string; at: number }> = [];
+      // heads whose latest answer was the catalogue's "no product", card or none: asked again only past their back-off, in
+      // a batch of their own, so held heads the catalogue lost never take the stale cards' slots
+      const reask: Array<{ head: string; at: number }> = [];
+      for (const h of heads) {
+        const at = fetched.get(h);
+        const said = remembered[h];
+        if (said !== undefined && (at === undefined || said >= at)) {
+          // asked before: what the screens show meanwhile (a kept card or none) stays, so the ask is quiet
+          if (labelled.has(h) ? now - said >= UNRESOLVED_TTL_MS : this.unknownDue(h, now)) reask.push({ head: h, at: said });
+        } else if (at !== undefined) {
+          if (now - at >= cardTtlMs(h)) stale.push({ head: h, at });
+        } else if (older.has(h)) {
+          // a card stored under an older schema (CARD-REFRESH-1) is still drawn: first of the background batch
+          stale.push({ head: h, at: -Infinity });
+        } else {
+          missing.push(h);
+        }
+      }
+      await this.fetchCards(store, missing.sort(), true, answeredUnresolved);
+      await this.fetchCards(store, oldestFirst(stale), false, answeredUnresolved);
+      await this.fetchCards(store, oldestFirst(reask), false, answeredUnresolved);
+    }
+    // What the catalogue has no product for is remembered in the store: a labelled head is left alone for UNRESOLVED_TTL_MS.
+    // Any other may be a real product whose card is not served yet (Ross 10-18): this engine asks it again UNKNOWN_RETRY_MS
+    // after its last answer here, and a new launch once at its first pass, quietly. A head no longer held is forgotten: one
+    // write, after the cards.
+    const unknown = [...answeredUnresolved];
+    for (const h of unknown) this.unknownAskedAt.set(h, now);
+    if (unknown.length > 0 || Object.keys(remembered).some((h) => !heads.has(h))) await store.rememberUnresolved(unknown, heads);
+    // every card asked for is in: the pull is served, unless a newer one came in meanwhile
+    if (this.cardsSince === since) this.cardsSince = undefined;
+  }
+
+  /** An unlabelled head the catalogue does not know: due when this engine has not asked it, or asked it UNKNOWN_RETRY_MS ago. */
+  private unknownDue(head: string, now: number): boolean {
+    const asked = this.unknownAskedAt.get(head);
+    return asked === undefined || now - asked >= UNKNOWN_RETRY_MS;
+  }
+
+  /** GetProducts for `due`, in batches of PRODUCT_BATCH; `loud` says so in `loading` (the load bar). Notes what came back unresolved. */
+  private async fetchCards(store: UserStore, due: readonly string[], loud: boolean, answeredUnresolved: Set<string>): Promise<void> {
     for (let i = 0; i < due.length; i += PRODUCT_BATCH) {
-      this.set({ loading: { step: 'cards', done: i, total: due.length } });
+      if (loud) this.set({ loading: { step: 'cards', done: i, total: due.length } });
       const refs = due.slice(i, i + PRODUCT_BATCH).map((value) => ({ ref: { case: 'headId' as const, value } }));
       let pageToken = '';
       const sent = new Set<string>();
@@ -646,18 +802,13 @@ export class SyncEngine {
         sent.add(pageToken);
         const page = await this.call((signal) => this.deps.catalog.getProducts({ refs, pageToken }, this.options(signal)));
         await store.putProducts(page.products);
+        if (page.products.length > 0) this.passChanged = true;
         for (const u of page.unresolved) if (u.ref.case === 'headId') answeredUnresolved.add(u.ref.value);
         pageToken = page.nextPageToken;
         if (pageToken !== '' && sent.has(pageToken)) throw new ProtocolError(`GetProducts repeated next_page_token ${JSON.stringify(pageToken)}`);
       } while (pageToken !== '');
     }
-    // What the catalogue has no product for is remembered only for a labelled head, which is expected not to be there. Any
-    // other head may be a real product whose card is not served yet: it is asked again every pass, so its card lands at once.
-    // A head no longer labelled is forgotten: one write, after the cards.
-    const unknown = [...answeredUnresolved].filter((h) => labelled.has(h));
-    if (unknown.length > 0 || Object.keys(remembered).some((h) => !labelled.has(h))) await store.rememberUnresolved(unknown, labelled);
-    // every card asked for is in: the pull is served, unless a newer one came in meanwhile
-    if (this.cardsSince === since) this.cardsSince = undefined;
+    if (loud && due.length > 0) this.set({ loading: null });
   }
 
   // ------------------------------------------------------------ what the UI shows

@@ -145,6 +145,32 @@ describe('createBrowserSync', () => {
     dispose();
   });
 
+  // SC-PASS-QUIET B1: the open documents share the store and tell each other over a BroadcastChannel; where none can be
+  // made, every pass re-reads, as before.
+  it('re-reads after an idle pass only where no channel to the other open documents can be made', async () => {
+    const quietPass = async (peers: Parameters<typeof createBrowserSync>[0]['peers']) => {
+      const { db } = await freshDb();
+      const server = new FakeCoordinator(T0);
+      const { engine, dispose } = createBrowserSync({ session: session(db), sync: server.sync, catalog: server.catalog, ...(peers === undefined ? {} : { peers }) });
+      await vi.waitFor(() => expect(engine.state.value.phase).toBe('idle'));
+      const before = engine.shownChanges.value;
+      await engine.trigger('poll');
+      dispose();
+      return engine.shownChanges.value - before;
+    };
+    expect(await quietPass(null)).toBe(1);
+    // the runtime's own channel (Node has one), and one given
+    expect(await quietPass(undefined)).toBe(0);
+    expect(await quietPass({ post: () => undefined, listen: () => () => undefined })).toBe(0);
+    // a runtime with no BroadcastChannel at all
+    vi.stubGlobal('BroadcastChannel', undefined);
+    try {
+      expect(await quietPass(undefined)).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('calls the coordinator through the session DPoP fetch under /api when no clients are given', async () => {
     const { db } = await freshDb();
     const s = session(db);

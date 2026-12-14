@@ -4,7 +4,7 @@
 import { Code, ConnectError } from '@connectrpc/connect';
 import { SyncOp, occFacetKey, ufFacetKey } from '@figurecollecting/fc-api-contract';
 import { describe, expect, it } from 'vitest';
-import { PRODUCT_TTL_MS, SyncEngine, UNRESOLVED_TTL_MS } from '../engine';
+import { PRODUCT_TTL_JITTER_MS, PRODUCT_TTL_MS, SyncEngine, UNKNOWN_RETRY_MS, UNRESOLVED_TTL_MS } from '../engine';
 import { STAMP, headOf, occOf, rig, seedCopies, serverVersion, type Rig } from './engineSupport';
 import { T0 } from './harness';
 
@@ -68,9 +68,9 @@ describe('the negative cache of unresolved heads', () => {
     expect(await unresolved(r)).toEqual(heads);
   });
 
-  it('still refetches the known heads\' cards at their own 24 h TTL, without the remembered ones', async () => {
+  it('still refetches the known heads\' cards at their own TTL, without the remembered ones', async () => {
     const r = await held();
-    r.clock.advance(PRODUCT_TTL_MS);
+    r.clock.advance(PRODUCT_TTL_MS + PRODUCT_TTL_JITTER_MS);
     await r.engine.trigger('manual');
     expect(asks(r)[1]).toEqual([headOf(0), headOf(1)].sort());
   });
@@ -117,7 +117,7 @@ describe('the negative cache of unresolved heads', () => {
     expect(await unresolved(r)).toEqual([headOf(OTHER_UNKNOWN)]);
   });
 
-  it('remembers a head only a label names (no copy yet), and asks about a head only a note names every pass', async () => {
+  it('remembers a head only a label names (no copy yet) for the long TTL, and a head only a note names for an hour (SC-CARDS-QUIET)', async () => {
     const r = await rig();
     r.server.write([
       { facetKey: ufFacetKey(headOf(UNKNOWN), 'label'), version: serverVersion(T0 - 60_000, 1), op: SyncOp.UPSERT, payload: JSON.stringify({ name: 'Mine', ...STAMP }) },
@@ -125,28 +125,37 @@ describe('the negative cache of unresolved heads', () => {
     ]);
     await r.engine.trigger('start');
     await r.engine.trigger('manual');
+    expect(asks(r)).toEqual([[headOf(OTHER_UNKNOWN), headOf(UNKNOWN)].sort()]);
+    expect(await unresolved(r)).toEqual([headOf(OTHER_UNKNOWN), headOf(UNKNOWN)].sort());
+    r.clock.advance(UNKNOWN_RETRY_MS);
+    await r.engine.trigger('manual');
     expect(asks(r)).toEqual([[headOf(OTHER_UNKNOWN), headOf(UNKNOWN)].sort(), [headOf(OTHER_UNKNOWN)]]);
-    expect(await unresolved(r)).toEqual([headOf(UNKNOWN)]);
   });
 
-  // The cold-start case (Ross 10-18): the copies are held before the server serves their cards. Those heads are real
-  // products, so an `unresolved` answer for them is never remembered: the card lands on the very next pass.
-  it('never remembers an unlabelled head: a real product whose card is not served yet is asked again at once', async () => {
+  // The cold-start case (Ross 10-18): the copies are held before the server serves their cards. Those heads may be real
+  // products, so an `unresolved` answer for them holds only an hour in this engine, and a new launch asks at its first pass.
+  it('asks an unlabelled head again an hour later, or at once on a new launch: a real product whose card is not served yet lands', async () => {
     const r = await rig();
     holdCopy(r, UNKNOWN, UNKNOWN, 100, false);
     await r.engine.trigger('start');
-    expect(await unresolved(r)).toEqual([]);
+    expect(await unresolved(r)).toEqual([headOf(UNKNOWN)]);
     r.server.seedProducts([headOf(UNKNOWN)]);
     await r.engine.trigger('manual');
+    expect(r.server.count('getProducts')).toBe(1);
+    const launch = new SyncEngine({ store: async () => r.store, sync: r.server.sync, catalog: r.server.catalog, clock: r.clock, timers: r.timers, timeoutSignal: r.timeouts.signal, random: () => 0.5 });
+    await launch.trigger('start');
     expect(r.server.count('getProducts')).toBe(2);
     expect((await r.store.listProducts()).map((p) => p.head_id)).toEqual([headOf(UNKNOWN)]);
   });
 
-  it('forgets a head whose label is withdrawn', async () => {
+  it('a head whose label is withdrawn drops to the hour: asked again then, not after the long TTL', async () => {
     const r = await held();
     r.server.write([{ facetKey: ufFacetKey(headOf(UNKNOWN), 'label'), version: serverVersion(T0 + 60_000, 600), op: SyncOp.DELETE, payload: '' }]);
     await r.engine.trigger('manual');
-    expect(await unresolved(r)).toEqual([headOf(OTHER_UNKNOWN)]);
+    expect(asks(r).slice(1).flat()).not.toContain(headOf(UNKNOWN));
+    r.clock.advance(UNKNOWN_RETRY_MS);
+    await r.engine.trigger('manual');
+    expect(asks(r).slice(1)).toEqual([[headOf(UNKNOWN)]]);
   });
 
   it('remembers nothing from a GetProducts that failed, and asks again on the retry', async () => {

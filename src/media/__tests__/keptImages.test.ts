@@ -2704,7 +2704,7 @@ describe('the record of the last completed sync (IMG-FRESH-PERSIST)', () => {
     }
   });
 
-  it('CHAL1 SHOULD-7: the record\'s delete refused once, at the first early write: a later change deletes it, so no old record stands over changed caches', async () => {
+  it('the record\'s delete refused once, at the first early write: a later change deletes it, so no old record stands over changed caches', async () => {
     let failC = false;
     const storage = device(async (req) => (req.url === url('c') && failC ? Promise.reject(new TypeError('network')) : new Response('img')));
     // lists told batch by batch, so a figure kept no list for is written early (keepEarly)

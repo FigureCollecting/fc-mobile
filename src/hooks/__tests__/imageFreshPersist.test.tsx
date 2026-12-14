@@ -385,8 +385,9 @@ describe('a sync that changed nothing shown (F12)', () => {
   });
 });
 
-// CHAL1 (probes K1, K3-K6): the guards no earlier test pinned.
-describe('what a start from the record still owes, and what writes no record (CHAL1)', () => {
+// A sync stopped part way, a record over fewer lists, the staleTime half of the age rule, and what a start from the record
+// still owes (its recheck, its fill), at their own times.
+describe('what a start from the record still owes, and what writes no record', () => {
   const calls = (r: LocalRig) => r.clients.getProductImages.mock.calls.length;
 
   it('5: a first sync whose case view goes away during the byte fetches (every list written early) writes no record', async () => {

@@ -186,7 +186,8 @@ test.describe('two open tabs on one account', () => {
   });
 });
 
-// IMG-FRESH-PERSIST (~/tmp/img-list-version/PLAN.md U2a): the kept images of a cold start. The stub serves 13 images a figure
+// IMG-FRESH-PERSIST: a cold start inside ten minutes of the last completed image sync asks for no image list, past it one
+// sync that changed nothing writes no list; and a withheld image is never drawn again. The stub serves 13 images a figure
 // in image-row pages, so the first load keeps each figure's primary and its mask, as the app does in production.
 test.describe('kept images at a cold start (IMG-FRESH-PERSIST)', () => {
   test.setTimeout(300_000);

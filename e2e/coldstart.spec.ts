@@ -2,7 +2,7 @@
 // opened again in a new page and watched for 15 s. Asserts the SC-CARDS-QUIET and SC-PASS-QUIET acceptance lists
 // (~/tmp/app-coldstart/DIAGNOSIS.md U1, U3) and prints every measure, so a run is also the cold-start baseline.
 import { test, expect } from './fixtures';
-import type { TestInfo } from '@playwright/test';
+import type { Page, TestInfo } from '@playwright/test';
 import { ageCards, coldStart, CoordinatorStub, firstLoad, HOUR, instrumentContext, measure, nudgePass, productRows, type ColdStartResult } from './coldStart';
 
 const FIGURES = 1200;
@@ -73,6 +73,7 @@ test.describe('cold start over 1,200 figures (stubbed coordinator)', () => {
     await ageCards(page, { fetchedAgoMs: HOUR, cardSchema: 2 });
     const { page: cold, result } = await coldStart(context, page, stub, WINDOW_MS);
     await report(info, 'schema-bump', result);
+    expect(result.firstFigureMs, 'the old cards drawn from the device').not.toBeNull();
     expect(result.barFrames, 'load-bar frames').toBe(0);
     expect(result.getProducts).toBeLessThanOrEqual(1);
     expect((await productRows(cold)).rows, 'every old card still stored').toBe(FIGURES);
@@ -127,5 +128,42 @@ test.describe('cold start over 1,200 figures (stubbed coordinator)', () => {
     console.log(`[coldstart] unknown head asked ${asked} times in ${r.status} passes`);
     expect(r.status).toBeGreaterThanOrEqual(4);
     expect(asked, 'GetProducts calls naming the unknown head after its first answer').toBeLessThanOrEqual(1);
+  });
+});
+
+// CHAL1 B1: two open documents of the app (two tabs, or the installed app beside a tab) share one store.
+test.describe('two open tabs on one account', () => {
+  test.setTimeout(180_000);
+  const FIG = 5;
+  const shownIds = (page: Page): Promise<number> =>
+    page.evaluate(() => new Set([...document.querySelectorAll('[data-figure-id]')].map((e) => e.getAttribute('data-figure-id'))).size);
+
+  test('a figure tab B pulls shows in tab A, though A has nothing left to pull', async ({ context, page }) => {
+    const stub = new CoordinatorStub({ figures: FIG });
+    await stub.install(context);
+    await instrumentContext(context);
+    await firstLoad(page, stub);
+    const tabB = await context.newPage();
+    await tabB.goto('/');
+    await expect.poll(() => shownIds(tabB), { timeout: 15_000 }).toBe(FIG);
+    await expect.poll(() => shownIds(page), { timeout: 15_000 }).toBe(FIG);
+    stub.addFigure();
+    await nudgePass(tabB, stub);
+    await expect.poll(() => shownIds(tabB), { timeout: 10_000 }).toBe(FIG + 1);
+    await expect.poll(() => shownIds(page), { timeout: 10_000, message: 'tab A shows the figure tab B pulled' }).toBe(FIG + 1);
+  });
+
+  test('one tab: reopened offline, a figure added elsewhere meanwhile shows once the server answers', async ({ context, page }) => {
+    const stub = new CoordinatorStub({ figures: FIG });
+    await stub.install(context);
+    await instrumentContext(context);
+    await firstLoad(page, stub);
+    stub.online = false;
+    const { page: cold } = await coldStart(context, page, stub, 5_000);
+    expect(await shownIds(cold)).toBe(FIG);
+    stub.addFigure();
+    stub.online = true;
+    await nudgePass(cold, stub);
+    await expect.poll(() => shownIds(cold), { timeout: 10_000 }).toBe(FIG + 1);
   });
 });

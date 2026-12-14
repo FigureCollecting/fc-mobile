@@ -78,6 +78,32 @@ export class CoordinatorStub {
     );
   }
 
+  /** Another device adds an owned copy of a new figure: two events at the end of the feed, a card for it in the catalogue. */
+  addFigure(): string {
+    const i = this.heads.length;
+    const head = headOf(i);
+    this.heads.push(head);
+    const stamp = { edited_at: '2026-10-02T00:00:00.000+00:00', tz: 'UTC' };
+    const n = this.events.length;
+    [
+      { facetKey: `occ/${occOf(i)}/head`, payload: JSON.stringify({ head_id: head, ...stamp }) },
+      { facetKey: `occ/${occOf(i)}/status`, payload: JSON.stringify({ status: 'owned', ...stamp }) },
+    ].forEach((e, k) =>
+      this.events.push(
+        toJson(
+          SyncEventSchema,
+          create(SyncEventSchema, {
+            ...e,
+            version: `2026-10-02T00:00:00.000000Z#${String(n + k + 1).padStart(10, '0')}#${VERSION_DEVICE}`,
+            op: SyncOp.UPSERT,
+            commitCursor: `c${n + k + 1}`,
+          }),
+        ),
+      ),
+    );
+    return head;
+  }
+
   /** Calls from now on are timed from now. */
   mark(): void {
     this.t0 = Date.now();

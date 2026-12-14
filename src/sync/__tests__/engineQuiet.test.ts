@@ -7,12 +7,15 @@
 // `changes` still moves after every pass for the readers that retry on the next one.
 import { Code, ConnectError } from '@connectrpc/connect';
 import { SyncOp, occFacetKey, ufFacetKey } from '@figurecollecting/fc-api-contract';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { PushOutcome } from '@figurecollecting/fc-api-contract';
 import { CARD_SCHEMA_VERSION } from '../../storage/records';
+import type { UserStore } from '../../storage/userStore';
+import type { ShownPeers } from '../shownPeers';
 import { PRODUCT_BATCH, PRODUCT_TTL_JITTER_MS, PRODUCT_TTL_MS, SyncEngine, UNKNOWN_RETRY_MS, cardTtlMs, type CatalogCalls, type SyncState } from '../engine';
 import { STAMP, headOf, occOf, rig, seedCopies, serverVersion, type Rig } from './engineSupport';
 import { FakeCoordinator } from './fakeCoordinator';
-import { FakeClock, T0 } from './harness';
+import { FakeClock, T0, openStore } from './harness';
 
 const HOUR = 60 * 60 * 1000;
 /** Past every card's TTL, jitter included. */
@@ -307,7 +310,9 @@ describe('U3: shownChanges moves only when a pass changed what the screens read'
     expect(r.engine.shownChanges.value).toBe(before);
   });
 
-  it('a cold start whose pass finds no change does not move it (an engine on a store already in sync)', async () => {
+  // One document: nobody else wrote the store since it was read at the launch. Another open document's writes are told by
+  // it over the peers channel (the cross-document tests below).
+  it('a cold start whose pass finds no change does not move it (the only document, on a store already in sync)', async () => {
     const r = await settled();
     const next = new SyncEngine({ store: async () => r.store, sync: r.server.sync, catalog: r.server.catalog, clock: r.clock, timers: r.timers, timeoutSignal: r.timeouts.signal, random: () => 0.5 });
     await next.trigger('start');
@@ -448,5 +453,265 @@ describe('U3: shownChanges moves only when a pass changed what the screens read'
     await r.engine.trigger('poll');
     expect(r.engine.state.value.lastError).not.toBeNull();
     expect(r.engine.shownChanges.value).toBe(before + 1);
+  });
+
+  it('a pass that re-mints a REJECTED version_future edit moves it (the edit shows its new value)', async () => {
+    const r = await settled();
+    const real = r.store.onStatus.bind(r.store);
+    vi.spyOn(r.store, 'onStatus').mockImplementationOnce(async (status, rtt) => ({ ...(await real(status, rtt)), reminted: 1 }));
+    const before = r.engine.shownChanges.value;
+    await r.engine.trigger('poll');
+    expect(r.engine.shownChanges.value).toBe(before + 1);
+    await r.engine.trigger('poll');
+    expect(r.engine.shownChanges.value).toBe(before + 1);
+  });
+
+  it('a replay of the whole feed (a restored server: the cursor refused) moves it, though it applies nothing new', async () => {
+    const r = await settled();
+    const before = r.engine.shownChanges.value;
+    r.server.fault('delta', { kind: 'throw', error: new ConnectError('unknown cursor', Code.InvalidArgument) });
+    await r.engine.trigger('poll');
+    expect(r.server.count('delta')).toBeGreaterThanOrEqual(3);
+    expect(r.engine.shownChanges.value).toBe(before + 1);
+  });
+});
+
+/** Open documents' peers over one in-memory channel: each post reaches every other listener, never the poster's own. */
+function peerHub() {
+  const listeners: Array<{ owner: number; heard: (sub: string) => void }> = [];
+  const posts: Array<{ from: number; sub: string }> = [];
+  let next = 0;
+  const peers = (): ShownPeers => {
+    const owner = ++next;
+    return {
+      post: (sub) => {
+        posts.push({ from: owner, sub });
+        for (const l of [...listeners]) if (l.owner !== owner) l.heard(sub);
+      },
+      listen: (heard) => {
+        const entry = { owner, heard };
+        listeners.push(entry);
+        return () => void listeners.splice(listeners.indexOf(entry), 1);
+      },
+    };
+  };
+  return { peers, posts, listeners };
+}
+
+describe('B1: another open document (a second tab, the installed app beside a tab) shares the store', () => {
+  /** Tab A and tab B, two engines over one store, each with its own peers on one hub; A after its first pass. */
+  async function twoTabs(opts: { store?: () => Promise<UserStore> } = {}) {
+    const hub = peerHub();
+    const r = await rig({ deps: { peers: hub.peers(), ...(opts.store === undefined ? {} : { store: opts.store }) } });
+    seedCopies(r.server, 3);
+    r.server.seedProducts([headOf(0), headOf(1), headOf(2), headOf(3)]);
+    await r.engine.trigger('start');
+    const tabB = new SyncEngine({ store: async () => r.store, sync: r.server.sync, catalog: r.server.catalog, clock: r.clock, timers: r.timers, timeoutSignal: r.timeouts.signal, random: () => 0.5, peers: hub.peers() });
+    await tabB.trigger('start');
+    return { r, tabA: r.engine, tabB, hub };
+  }
+
+  const addFigure = (r: Rig, i: number, counter: number) =>
+    r.server.write([
+      { facetKey: occFacetKey(occOf(i), 'head'), version: serverVersion(T0, counter), op: SyncOp.UPSERT, payload: JSON.stringify({ head_id: headOf(i), ...STAMP }) },
+      { facetKey: occFacetKey(occOf(i), 'status'), version: serverVersion(T0, counter + 1), op: SyncOp.UPSERT, payload: JSON.stringify({ status: 'owned', ...STAMP }) },
+    ]);
+
+  it("a figure tab B pulls moves tab A's shownChanges at once, though A's own passes apply nothing (CHAL1 P1)", async () => {
+    const { r, tabA, tabB } = await twoTabs();
+    const before = tabA.shownChanges.value;
+    addFigure(r, 3, 9001);
+    await tabB.trigger('poll');
+    expect(tabA.shownChanges.value).toBe(before + 1);
+    await tabA.trigger('poll');
+    await tabA.trigger('visible');
+    expect(tabA.shownChanges.value).toBe(before + 1);
+  });
+
+  it("tab B's write, its pushed answer and its card refresh each reach tab A", async () => {
+    const { r, tabA, tabB } = await twoTabs();
+    let before = tabA.shownChanges.value;
+    await tabB.write((store) => store.writeFacet(ufFacetKey(headOf(0), 'note'), { note: 'from B' }));
+    expect(tabA.shownChanges.value).toBe(before + 1);
+    before = tabA.shownChanges.value;
+    await tabB.trigger('write');
+    expect(r.server.count('push')).toBe(1);
+    expect(tabA.shownChanges.value).toBe(before + 1);
+    before = tabA.shownChanges.value;
+    r.clock.advance(ALL_DUE);
+    await tabB.trigger('poll');
+    expect(tabA.shownChanges.value).toBe(before + 1);
+  });
+
+  it('a heard change is not told on (no echo), and an idle pass tells nothing', async () => {
+    const { r, tabA, tabB, hub } = await twoTabs();
+    hub.posts.length = 0;
+    addFigure(r, 3, 9101);
+    await tabB.trigger('poll');
+    expect(hub.posts).toHaveLength(1);
+    await tabA.trigger('poll');
+    await tabB.trigger('poll');
+    expect(hub.posts).toHaveLength(1);
+  });
+
+  it("another account's change is not heard: an account switch in one tab, or a tab signed in as someone else", async () => {
+    const { r, tabA, tabB, hub } = await twoTabs();
+    const other = await openStore(r.db, { sub: 'user-b', clock: r.clock });
+    const tabC = new SyncEngine({ store: async () => other, sync: r.server.sync, catalog: r.server.catalog, clock: r.clock, timers: r.timers, timeoutSignal: r.timeouts.signal, peers: hub.peers() });
+    await tabC.write((store) => store.writeFacet(ufFacetKey(headOf(1), 'note'), { note: 'from user-b' }));
+    expect(hub.posts.at(-1)!.sub).toBe('user-b');
+    const [a, b] = [tabA.shownChanges.value, tabB.shownChanges.value];
+    await tabC.write((store) => store.writeFacet(ufFacetKey(headOf(2), 'note'), { note: 'again' }));
+    expect([tabA.shownChanges.value, tabB.shownChanges.value]).toEqual([a, b]);
+    expect(tabC.shownChanges.value).toBe(2);
+  });
+
+  it('a tab that switched account hears its new account, not the old one', async () => {
+    let current: UserStore | undefined;
+    const { r, tabA, tabB } = await twoTabs({ store: async () => current! });
+    current = r.store;
+    await tabA.trigger('poll');
+    const switched = await openStore(r.db, { sub: 'user-b', clock: r.clock });
+    current = switched;
+    await tabA.trigger('poll');
+    const before = tabA.shownChanges.value;
+    await tabB.write((store) => store.writeFacet(ufFacetKey(headOf(0), 'note'), { note: "user-a's" }));
+    expect(tabA.shownChanges.value).toBe(before);
+  });
+
+  it('a tab signed out (no store opens) hears nothing, and hears its account again once it opens', async () => {
+    let open = true;
+    const holder: { r?: Rig } = {};
+    const { r, tabA, tabB } = await twoTabs({
+      store: async () => {
+        if (!open) throw new Error('signed out');
+        return holder.r!.store;
+      },
+    });
+    holder.r = r;
+    open = false;
+    await tabA.trigger('poll');
+    let before = tabA.shownChanges.value;
+    await tabB.write((store) => store.writeFacet(ufFacetKey(headOf(0), 'note'), { note: 'while A is out' }));
+    expect(tabA.shownChanges.value).toBe(before);
+    open = true;
+    await tabA.trigger('poll');
+    before = tabA.shownChanges.value;
+    await tabB.write((store) => store.writeFacet(ufFacetKey(headOf(0), 'note'), { note: 'A is back' }));
+    expect(tabA.shownChanges.value).toBe(before + 1);
+  });
+
+  it('a stopped tab hears nothing', async () => {
+    const { tabA, tabB, hub } = await twoTabs();
+    const listening = hub.listeners.length;
+    tabA.stop();
+    expect(hub.listeners.length).toBe(listening - 1);
+    const before = tabA.shownChanges.value;
+    await tabB.write((store) => store.writeFacet(ufFacetKey(headOf(0), 'note'), { note: 'n' }));
+    expect(tabA.shownChanges.value).toBe(before);
+  });
+
+  it('with no channel to hear other tabs on, every pass moves shownChanges, as before SC-PASS-QUIET (held passes too)', async () => {
+    let held = false;
+    const r = await rig({ deps: { everyPassShown: true, blocked: () => held } });
+    seedCopies(r.server, 2);
+    await r.engine.trigger('start');
+    const before = r.engine.shownChanges.value;
+    await r.engine.trigger('poll');
+    await r.engine.trigger('poll');
+    held = true;
+    await r.engine.trigger('auth');
+    expect(r.engine.shownChanges.value).toBe(before + 3);
+  });
+
+  // S2: with no channel heard, a change of what waits that another tab made is still seen by this tab's own counts.
+  it("this tab's pass sees another tab's queued edit in the counts of what waits, even when its push fails", async () => {
+    const r = await rig();
+    seedCopies(r.server, 2);
+    await r.engine.trigger('start');
+    const tabB = new SyncEngine({ store: async () => r.store, sync: r.server.sync, catalog: r.server.catalog, clock: r.clock, timers: r.timers, timeoutSignal: r.timeouts.signal });
+    await tabB.write((store) => store.writeFacet(ufFacetKey(headOf(0), 'note'), { note: 'from B' }));
+    const before = r.engine.shownChanges.value;
+    r.server.fault('push', { kind: 'throw', error: new ConnectError('bad', Code.Internal) });
+    await r.engine.trigger('retry');
+    expect(r.engine.state.value.pending).toBe(1);
+    expect(r.engine.shownChanges.value).toBe(before + 1);
+  });
+
+  it("this tab's pass sees another tab's REJECTED edit in its counts", async () => {
+    const r = await rig();
+    seedCopies(r.server, 2);
+    await r.engine.trigger('start');
+    const real = r.server.sync.push;
+    const push: typeof real = async (req, opts) => {
+      const res = await real(req, opts);
+      res.results[0]!.outcome = PushOutcome.REJECTED;
+      res.results[0]!.reason = 'payload_invalid: test';
+      return res;
+    };
+    const tabB = new SyncEngine({ store: async () => r.store, sync: { ...r.server.sync, push }, catalog: r.server.catalog, clock: r.clock, timers: r.timers, timeoutSignal: r.timeouts.signal });
+    await r.store.writeFacet(ufFacetKey(headOf(0), 'note'), { note: 'refused' });
+    // tab A counts it waiting; tab B sends it and it is refused; another edit then waits, so only the rejected list differs
+    await r.engine.dismissRejected();
+    expect(r.engine.state.value.pending).toBe(1);
+    await tabB.trigger('write');
+    expect(tabB.state.value.rejected).toHaveLength(1);
+    await r.store.writeFacet(ufFacetKey(headOf(1), 'note'), { note: 'waiting' });
+    const before = r.engine.shownChanges.value;
+    r.server.fault('push', { kind: 'throw', error: new ConnectError('bad', Code.Internal) });
+    await r.engine.trigger('retry');
+    expect(r.engine.state.value.pending).toBe(1);
+    expect(r.engine.state.value.rejected).toHaveLength(1);
+    expect(r.engine.shownChanges.value).toBe(before + 1);
+  });
+});
+
+describe('S1: held heads the catalogue no longer knows keep their cards and their back-off', () => {
+  const asksFor = (seen: Array<{ heads: string[] }>, head: string) => seen.flat().filter((s) => s.heads.includes(head)).length;
+
+  it('an unlabelled held head with an old card, answered unresolved, is asked at most once an hour (CHAL1 P2a)', async () => {
+    const { r, seen } = await loaded(3);
+    r.server.products.delete(headOf(1));
+    r.clock.advance(ALL_DUE);
+    await r.engine.trigger('poll');
+    for (let k = 0; k < 5; k++) {
+      r.clock.advance(60_000);
+      await r.engine.trigger('poll');
+    }
+    expect(asksFor(seen, headOf(1))).toBe(1);
+    expect((await r.store.getProduct(headOf(1)))?.head_id, 'its card is kept').toBe(headOf(1));
+    r.clock.advance(UNKNOWN_RETRY_MS);
+    await r.engine.trigger('poll');
+    expect(asksFor(seen, headOf(1))).toBe(2);
+  });
+
+  it('200 such heads do not starve the other stale cards: every live card refreshes within the passes it needs (CHAL1 P2b)', async () => {
+    const n = PRODUCT_BATCH + 50;
+    const { r, seen } = await loaded(n);
+    const gone = new Set(Array.from({ length: PRODUCT_BATCH }, (_, i) => headOf(i)));
+    for (const h of gone) r.server.products.delete(h);
+    await rewrite(r, { at: (h) => (gone.has(h) ? r.clock.wallMs() - ALL_DUE - 10 * HOUR : r.clock.wallMs() - ALL_DUE) });
+    for (let k = 0; k < 10; k++) {
+      r.clock.advance(60_000);
+      await r.engine.trigger('poll');
+    }
+    const live = Array.from({ length: 50 }, (_, i) => headOf(PRODUCT_BATCH + i));
+    const refreshed = (await r.store.listProducts()).filter((p) => live.includes(p.head_id) && r.clock.wallMs() - p.fetched_at < cardTtlMs(p.head_id));
+    expect(refreshed).toHaveLength(50);
+    expect(seen.every((s) => s.heads.length <= PRODUCT_BATCH)).toBe(true);
+    // the lost heads were asked once, then held back for the hour
+    expect(Math.max(...[...gone].map((h) => asksFor(seen, h)))).toBe(1);
+  });
+
+  it('a labelled held head with a card, answered unresolved, keeps the 7 d memory', async () => {
+    const { r, seen } = await loaded(2);
+    r.server.write([{ facetKey: ufFacetKey(headOf(0), 'label'), version: serverVersion(T0, 7100), op: SyncOp.UPSERT, payload: JSON.stringify({ name: 'Mine', ...STAMP }) }]);
+    r.server.products.delete(headOf(0));
+    r.clock.advance(ALL_DUE);
+    await r.engine.trigger('poll');
+    expect(asksFor(seen, headOf(0))).toBe(1);
+    r.clock.advance(2 * UNKNOWN_RETRY_MS);
+    await r.engine.trigger('poll');
+    expect(asksFor(seen, headOf(0))).toBe(1);
   });
 });

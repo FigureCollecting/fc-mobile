@@ -11,6 +11,7 @@ import type { LocalDb } from '../storage/localDb';
 import { UserStore } from '../storage/userStore';
 import { SyncEngine, type CatalogCalls, type SyncCalls } from './engine';
 import { runLegacyPush } from '../local/legacyPush';
+import { browserShownPeers, type ShownPeers } from './shownPeers';
 
 /** What the engine needs of the auth session. */
 export interface SyncSession {
@@ -65,6 +66,8 @@ export interface BrowserSyncOptions {
   /** The coordinator clients; built on the session's DPoP fetch when absent. */
   sync?: SyncCalls;
   catalog?: CatalogCalls;
+  /** The other open documents (SC-PASS-QUIET); null: none can be heard. The page's BroadcastChannel when absent. */
+  peers?: ShownPeers | null;
 }
 
 export interface BrowserSync {
@@ -75,6 +78,7 @@ export interface BrowserSync {
 export function createBrowserSync(opts: BrowserSyncOptions): BrowserSync {
   const { session } = opts;
   const transport = opts.sync === undefined || opts.catalog === undefined ? createCoordinatorTransport(session.fetch) : undefined;
+  const peers = opts.peers === undefined ? (browserShownPeers() ?? null) : opts.peers;
   const engine = new SyncEngine({
     store: storeProvider(session),
     localDb: () => session.localDb(),
@@ -86,6 +90,8 @@ export function createBrowserSync(opts: BrowserSyncOptions): BrowserSync {
     coldRetry: true,
     // SC-MOBILE-PREFS PR-4: what the device kept before the account kept it goes once, after a complete pull
     afterPull: (store) => runLegacyPush(store),
+    // SC-PASS-QUIET: the other open documents share the store; with no channel to hear them, every pass re-reads
+    ...(peers === null ? { everyPassShown: true } : { peers }),
     ...(opts.window === undefined ? {} : { window: opts.window }),
     ...(opts.document === undefined ? {} : { document: opts.document }),
   });

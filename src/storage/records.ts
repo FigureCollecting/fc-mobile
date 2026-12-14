@@ -97,9 +97,11 @@ export interface SyncMeta {
   pending_review?: number;
   status_at?: number;
   /**
-   * Labelled heads (uf/label) the catalogue answered `unresolved` (it has no product for them: a figure held under a head the
-   * importer minted), by the wall-clock ms it said so. The engine does not ask again until UNRESOLVED_TTL_MS passes, a pull-to-refresh, or a
-   * card for the head arrives (putProducts forgets it). None on a meta stored before the field existed.
+   * Held heads the catalogue answered `unresolved` (it has no product for them), by the wall-clock ms it said so, a kept card
+   * or none. The engine asks a labelled head (uf/label: a figure held under a head the importer minted) again once
+   * UNRESOLVED_TTL_MS passes; any other (maybe a real product whose card is not served yet) UNKNOWN_RETRY_MS after its last
+   * answer in the running engine, or at a new launch (SC-CARDS-QUIET). A pull-to-refresh asks anyway; a card for the head
+   * arriving forgets it (putProducts), and so does the head no longer being held. None on a meta stored before the field existed.
    */
   unresolved?: Record<string, number>;
   /**

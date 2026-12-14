@@ -3,6 +3,7 @@ import { Link, useLocation } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { Header } from '../components/layout/Header';
 import { BottomSheet } from '../components/ui/BottomSheet';
+import { DiagIdsAsk } from '../components/ui/DiagIdsAsk';
 import { theme } from '../stores/theme';
 import type { Theme } from '../stores/theme';
 import { usePushNotifications } from '../hooks/usePushNotifications';
@@ -178,10 +179,13 @@ export function Settings() {
   // (this one, through the engine) removes the mark. If this clear fails or never runs, the engine
   // completes it at its next start or sync whatever the switch says by then, and no Push carries an id
   // while the switch is off or the clear is owed.
-  const handleDiagIds = useCallback((v: boolean) => {
-    setDiagIds(v);
+  const showDiagIds = useCallback(() => {
     setDiagIdsShown(diagIdsOn());
     setDiagIdsKept(diagIdsSaved());
+  }, []);
+  const handleDiagIds = useCallback((v: boolean) => {
+    setDiagIds(v);
+    showDiagIds();
     if (!diagIdsOn()) void localSession.peek()?.engine.clearOriginTraces().catch(() => undefined);
   }, []);
 
@@ -301,6 +305,7 @@ export function Settings() {
 
           {diagIdsEnabled() && (
             <>
+              <DiagIdsAsk on={diagIds} onAnswer={showDiagIds} />
               <div class="settings__row">
                 <span class="settings__label" id="settings-diag-ids">{DIAG_IDS_TEXT.label}</span>
                 <Toggle checked={diagIds} onChange={handleDiagIds} labelledBy="settings-diag-ids" describedBy="settings-diag-ids-desc" />

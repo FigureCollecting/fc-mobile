@@ -34,6 +34,7 @@ describe('every place the app keeps something is known to the account policy', (
     expect(ACCOUNT_LOCAL_KEYS).toEqual(['fc-recent-searches', 'fc-account-writes']);
     expect(found(/\.setItem\(([^,]+),/g)).toEqual([
       'app.tsx ONBOARDING_KEY', // the device's
+      'auth/diagIds.ts DIAG_IDS_ASK_KEY', // the device's
       'auth/diagIds.ts DIAG_IDS_CLEAR_KEY', // the device's
       'auth/diagIds.ts DIAG_IDS_KEY', // the device's
       'components/display/casePrefs.ts CASE_PREFS_KEY', // the device's look

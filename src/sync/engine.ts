@@ -27,6 +27,7 @@ import { batch, signal, type ReadonlySignal } from '@preact/signals';
 import { Code, ConnectError, createContextValues, type CallOptions, type Client } from '@connectrpc/connect';
 import {
   isCanonicalVersion,
+  ReportKind,
   type CatalogService,
   type HlcClock,
   type SyncEvent,
@@ -41,6 +42,9 @@ import { CARD_SCHEMA_VERSION } from '../storage/records';
 import type { OutboxEntry } from '../storage/records';
 import { isHeld, type UserStore } from '../storage/userStore';
 import type { ShownPeers } from './shownPeers';
+import { classify, type FailureKind } from './classify';
+import { captureFailure } from '../report/capture';
+import { noteTrace } from '../report/traces';
 
 export const DELTA_PAGE = 500;
 export const PRODUCT_BATCH = 200;
@@ -95,8 +99,7 @@ export type CatalogCalls = Pick<Client<typeof CatalogService>, 'getProducts'>;
 export type SyncTrigger = 'start' | 'online' | 'offline' | 'visible' | 'pageshow' | 'write' | 'retry' | 'poll' | 'auth' | 'manual' | 'hide';
 /** connecting: the first probe of a launch failed and its one short retry is pending (OFFLINE-BANNER-1); not yet unreachable. */
 export type Reachability = 'unknown' | 'connecting' | 'reachable' | 'unreachable';
-/** unreachable: retry on the backoff; paused: wait for the session (sign in, reload); error: retry on the backoff. */
-export type FailureKind = 'unreachable' | 'paused' | 'error';
+export { classify, type FailureKind };
 
 export interface RejectedEdit {
   id: number;
@@ -185,21 +188,6 @@ class ProtocolError extends Error {
 export function backoffDelay(attempt: number, random: () => number): number {
   const cap = Math.min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** Math.min(attempt, 30));
   return Math.floor(random() * cap);
-}
-
-const UNREACHABLE = new Set([Code.Unavailable, Code.DeadlineExceeded, Code.Canceled]);
-const PAUSED = new Set([Code.Unauthenticated, Code.FailedPrecondition]);
-
-export function classify(err: unknown): FailureKind {
-  const name = (err as { name?: unknown } | null)?.name;
-  if (err instanceof ConnectError) {
-    if (UNREACHABLE.has(err.code)) return 'unreachable';
-    if (PAUSED.has(err.code)) return 'paused';
-    return 'error';
-  }
-  if (name === 'TimeoutError' || name === 'AbortError' || name === 'NetworkError' || err instanceof TypeError) return 'unreachable';
-  if (name === 'AuthRequiredError' || name === 'ReloadRequiredError' || name === 'VersionError') return 'paused';
-  return 'error';
 }
 
 /** A thrown value's class name alone, never its message: safe to log. */
@@ -571,7 +559,11 @@ export class SyncEngine {
       return 'ok';
     } catch (err) {
       const kind = classify(err);
-      if (kind === 'error') console.warn('[sync] pass failed:', message(err));
+      if (kind === 'error') {
+        console.warn('[sync] pass failed:', message(err));
+        // LGMOB-2: a draft of the failure, never its message (one RPC failure already drafted is not drafted again)
+        void captureFailure(err, ReportKind.SYNC_PASS);
+      }
       // OFFLINE-BANNER-1: a launch's first failed probe is 'connecting', and gets one short retry before 'unreachable'
       const cold = kind === 'unreachable' && this.deps.coldRetry === true && !this.reached && !this.coldSpent;
       if (cold) {
@@ -656,9 +648,12 @@ export class SyncEngine {
       probed = false;
       // Read again at the send: an off after the batch was frozen still sends no id, and the batch without them
       // is the same batch to the coordinator (C3 leaves origin_trace out of replay identity).
-      const answer = await this.call((signal) =>
-        this.deps.sync.push(strip() ? withoutOriginTraces(next.batch.request) : next.batch.request, this.options(signal)),
-      );
+      const answer = await this.call((signal) => {
+        const request = strip() ? withoutOriginTraces(next.batch.request) : next.batch.request;
+        // the ids this Push sends are this account's own: an error report may name them (report/traces.ts)
+        for (const event of request.events) noteTrace(event.originTrace);
+        return this.deps.sync.push(request, this.options(signal));
+      });
       await store.recordPush(next.batch.clientId, answer);
       this.passChanged = true;
       // A REJECTED edit owes a fresh Status before the next mint (rule 5); a version_future one is re-minted by it.

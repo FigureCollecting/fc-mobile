@@ -2,7 +2,8 @@
 // (thumbhash and colour in each), the kept and browsed bytes, the addresses withheld from it, and the
 // worker's expiry book of the browsed addresses (workbox-expiration, in IndexedDB). So are the recent
 // searches in localStorage. AuthSession forgets them all on a sign-out and before another account signs
-// in (src/auth/session.ts). Nothing else is touched: the shell's precache, the device's look (theme,
+// in (src/auth/session.ts), and so do every other account's error-report drafts (LGMOB-2, src/report/drafts.ts; the
+// signed-out ones stay for whoever signs in next). Nothing else is touched: the shell's precache, the device's look (theme,
 // case look: not private), and every per-account row of the local store (the outbox, facets, tokens,
 // device keys) are keyed or kept elsewhere.
 import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
@@ -10,6 +11,7 @@ import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
 import { ACCOUNT_EPOCH_KEY, ACCOUNT_WRITES_KEY, readAccountEpoch } from '../local/accountWrites';
 import { forgetAccountRecents } from '../storage/accountRecents';
 import type { LocalDb } from '../storage/localDb';
+import { forgetReports } from '../report/drafts';
 
 /** Every cache that holds an account's images or their records (IMG-FRESH-PERSIST: its last sync's too); never the workbox precache. */
 export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE, IMAGE_SYNC_CACHE];
@@ -51,6 +53,17 @@ export async function applyAccountCachePolicy(prev: string | null | undefined, n
         () => undefined,
         (err: unknown) => err ?? new Error('recents erase failed'),
       );
+  }
+  // LGMOB-2: every other account's error-report drafts leave too (signed-out ones stay); the same rule on failure
+  if (device.localDb !== undefined) {
+    const localDb = device.localDb;
+    const failed = await localDb()
+      .then((db) => forgetReports(db, next))
+      .then(
+        () => undefined,
+        (err: unknown) => err ?? new Error('report drafts erase failed'),
+      );
+    erase ??= failed;
   }
   await forgetAccountImages(device);
   holdKeptImages(false);

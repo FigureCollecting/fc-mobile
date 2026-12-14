@@ -108,10 +108,21 @@ export function diagIdsOn(): boolean {
   }
 }
 
+/** Told of every off this page makes (LGMOB-2: the error reports' trace ring forgets its ids). */
+const offListeners = new Set<() => void>();
+
+export function onDiagIdsOff(fn: () => void): () => void {
+  offListeners.add(fn);
+  return () => offListeners.delete(fn);
+}
+
 export function setDiagIds(on: boolean): void {
   if (!diagIdsEnabled()) return;
   chosen = on;
-  if (!on) markClearOwed();
+  if (!on) {
+    markClearOwed();
+    for (const fn of [...offListeners]) fn();
+  }
   try {
     localStorage.setItem(DIAG_IDS_KEY, on ? ON : OFF);
     saved = true;

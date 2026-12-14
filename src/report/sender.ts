@@ -1,0 +1,178 @@
+// LGMOB-2: sends the drafts the user consented to (drafts.ts maySend), one Submit each, oldest first, as the signed-in
+// account. Only that account's drafts go, and a signed-out draft only on a tap, with no trace ids. The account's
+// choice is read again right before EACH Submit, so an off stored by any page stops the next one, and an off told
+// over the channel (drafts.ts onPrefChange) also aborts an auto-send not yet answered. Trace ids are stripped from
+// the request while they may not leave (and the DPoP fetch strips them again on every attempt, originTraceGate.ts).
+// What each answer does (report.proto ON A CLIENT):
+//   OK                                   the draft is deleted;
+//   INVALID_ARGUMENT, RESOURCE_EXHAUSTED the draft is deleted, never resent; a limit also stops the drain on the backoff;
+//   Unauthenticated, FailedPrecondition  kept; the drain stops until its next trigger (a sign-in);
+//   anything else (5xx, offline, timeout) kept; the drain stops and runs again on a full-jitter backoff.
+// A draft the contract would refuse is deleted unsent. Runs on start, on the browser's online event, after a new
+// draft, and when asked; drains never overlap in a page (a drain asked for meanwhile runs once more after it), and
+// pages take turns through a Web Lock when the browser has them. Nothing here throws or rejects into the app, and
+// every error of the send path is marked so no capture source drafts it.
+import { create } from '@bufbuild/protobuf';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { SubmitRequestSchema, validateSubmitRequest, type SubmitRequest } from '@figurecollecting/fc-api-contract';
+import { defaultLocks, type LockManagerLike } from '../auth/locks';
+import { originTracesMayLeave } from '../auth/originTraceGate';
+import type { LocalDb } from '../storage/localDb';
+import { backoffDelay } from '../sync/engine';
+import { markReported } from './capture';
+import { deleteDraft, draftReport, listDrafts, maySend, onPrefChange, readPref, sweepDrafts, type ReportDraft } from './drafts';
+
+/** A Submit that has not answered by then counts as failed and is retried on the backoff. */
+export const SUBMIT_TIMEOUT_MS = 30_000;
+const LOCK = 'fc-report-send';
+
+interface Timers {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(id: unknown): void;
+}
+
+export interface ReportSenderDeps {
+  db: () => Promise<LocalDb>;
+  submit: (request: SubmitRequest, options: { signal?: AbortSignal; timeoutMs?: number }) => Promise<unknown>;
+  /** The signed-in account that may send now; undefined sends nothing. */
+  sub: () => string | undefined;
+  now?: () => number;
+  timers?: Timers;
+  random?: () => number;
+  /** Where "online" fires. */
+  window?: EventTarget;
+  locks?: LockManagerLike;
+}
+
+export interface ReportSender {
+  drain(): Promise<void>;
+  start(): void;
+  stop(): void;
+}
+
+type Outcome = 'sent' | 'dropped' | 'limited' | 'paused' | 'retry' | 'aborted';
+
+function outcomeOf(err: unknown, aborted: boolean): Outcome {
+  if (aborted) return 'aborted';
+  if (err instanceof ConnectError) {
+    if (err.code === Code.InvalidArgument) return 'dropped';
+    if (err.code === Code.ResourceExhausted) return 'limited';
+    if (err.code === Code.Unauthenticated || err.code === Code.FailedPrecondition) return 'paused';
+  }
+  return 'retry';
+}
+
+export function createReportSender(deps: ReportSenderDeps): ReportSender {
+  const now = deps.now ?? Date.now;
+  const timers: Timers = deps.timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id as number) };
+  const random = deps.random ?? Math.random;
+  const locks = deps.locks ?? defaultLocks();
+  let running: Promise<void> | undefined;
+  let again = false;
+  let attempt = 0;
+  let retryTimer: unknown;
+  let stopped = false;
+  /** Auto-sends not yet answered, by account: an off aborts them. A tapped draft is never in here. */
+  const inFlight = new Map<AbortController, string>();
+
+  const unlisten = onPrefChange((sub) => {
+    void (async () => {
+      try {
+        const pref = await readPref(await deps.db(), sub);
+        if (pref?.choice === 'always') return;
+      } catch {
+        // cannot read it: treat as off
+      }
+      for (const [controller, owner] of inFlight) if (owner === sub) controller.abort();
+    })();
+  });
+
+  const onOnline = () => void drain();
+
+  function schedule(): void {
+    if (stopped || retryTimer !== undefined) return;
+    retryTimer = timers.setTimeout(() => {
+      retryTimer = undefined;
+      void drain();
+    }, backoffDelay(attempt++, random));
+  }
+
+  async function sendOne(draft: ReportDraft, sub: string): Promise<Outcome> {
+    const report = draftReport(draft);
+    if (draft.owner === null || !originTracesMayLeave()) report.traces = [];
+    const request = create(SubmitRequestSchema, { report });
+    if (validateSubmitRequest(request, now()) !== null) return 'dropped';
+    const controller = new AbortController();
+    const auto = draft.consent !== 'tapped';
+    if (auto) inFlight.set(controller, sub);
+    try {
+      await deps.submit(request, { signal: controller.signal, timeoutMs: SUBMIT_TIMEOUT_MS });
+      return 'sent';
+    } catch (err) {
+      markReported(err);
+      return outcomeOf(err, controller.signal.aborted);
+    } finally {
+      inFlight.delete(controller);
+    }
+  }
+
+  async function pass(): Promise<void> {
+    const sub = deps.sub();
+    const db = await deps.db();
+    await sweepDrafts(db, now());
+    if (sub === undefined) return;
+    for (const draft of await listDrafts(db)) {
+      if (stopped) return;
+      if (draft.owner !== sub && draft.owner !== null) continue;
+      // the account's choice, read again right before each Submit
+      if (!maySend(draft, await readPref(db, sub), now())) continue;
+      // another page may have sent or deleted it meanwhile
+      if ((await db.get('report_drafts', draft.id)) === undefined) continue;
+      const outcome = await sendOne(draft, sub);
+      if (outcome === 'sent' || outcome === 'dropped' || outcome === 'limited') await deleteDraft(db, draft.id);
+      if (outcome === 'sent' || outcome === 'dropped') attempt = 0;
+      if (outcome === 'limited' || outcome === 'retry') {
+        schedule();
+        return;
+      }
+      if (outcome === 'paused') return;
+    }
+  }
+
+  function drain(): Promise<void> {
+    if (running !== undefined) {
+      again = true;
+      return running;
+    }
+    running = (async () => {
+      do {
+        again = false;
+        try {
+          await locks.request(LOCK, pass);
+        } catch (err) {
+          markReported(err);
+        }
+      } while (again && !stopped);
+    })().finally(() => {
+      running = undefined;
+    });
+    return running;
+  }
+
+  return {
+    drain,
+    start() {
+      if (stopped) return;
+      deps.window?.addEventListener('online', onOnline);
+      void drain();
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      deps.window?.removeEventListener('online', onOnline);
+      if (retryTimer !== undefined) timers.clearTimeout(retryTimer);
+      unlisten();
+      for (const controller of inFlight.keys()) controller.abort();
+    },
+  };
+}

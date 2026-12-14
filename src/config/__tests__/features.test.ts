@@ -33,8 +33,26 @@ describe('diagIdsEnabled', () => {
   });
 });
 
+// LGMOB-2 (M11): error reports reach users only with their consent screens (U3b), so a build has them only when
+// VITE_ERROR_REPORTS is exactly "true"; nothing sets it yet (deploy/__tests__/errorReportsFlag.test.ts).
+describe('errorReportsEnabled', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([undefined, '', 'false', '1', 'TRUE', ' true'])('is off for %j', (value) => {
+    vi.stubEnv('VITE_ERROR_REPORTS', value);
+    expect(features.errorReportsEnabled()).toBe(false);
+  });
+
+  it('is on for "true" alone, read at each call', () => {
+    vi.stubEnv('VITE_ERROR_REPORTS', 'true');
+    expect(features.errorReportsEnabled()).toBe(true);
+    vi.stubEnv('VITE_ERROR_REPORTS', undefined);
+    expect(features.errorReportsEnabled()).toBe(false);
+  });
+});
+
 describe('sign-in', () => {
   it('is not a build switch: OIDC is the only sign-in (WK-15)', () => {
-    expect(Object.keys(features).sort()).toEqual(['LEGACY_SCREENS_ENABLED', 'diagIdsEnabled']);
+    expect(Object.keys(features).sort()).toEqual(['LEGACY_SCREENS_ENABLED', 'diagIdsEnabled', 'errorReportsEnabled']);
   });
 });

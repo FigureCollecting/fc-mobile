@@ -2,9 +2,10 @@ import { wrap, type DBSchema, type IDBPDatabase, type IDBPTransaction, type Stor
 import { parseUserFacetKey } from '@figurecollecting/fc-api-contract';
 import type { FacetRecord, OutboxEntry, ProductRecord, SyncMeta } from './records';
 import { indexFacet } from '../sync/facetIndex';
+import type { ReportDraft, ReportPref } from '../report/drafts';
 
 export const LOCAL_DB_NAME = 'fc-mobile';
-export const LOCAL_DB_VERSION = 4;
+export const LOCAL_DB_VERSION = 5;
 
 export interface LocalDbSchema extends DBSchema {
   facets: {
@@ -40,6 +41,16 @@ export interface LocalDbSchema extends DBSchema {
   legacy_pending: {
     key: number;
     value: unknown;
+  };
+  /** v5 (LGMOB-2): error reports waiting on the device (src/report/drafts.ts), every owner's, signed out included. */
+  report_drafts: {
+    key: string;
+    value: ReportDraft;
+  };
+  /** v5 (LGMOB-2): each account's error-report choice; no row is Ask. */
+  report_prefs: {
+    key: string;
+    value: ReportPref;
   };
 }
 
@@ -137,7 +148,13 @@ function createV2(db: LocalDb): void {
   db.createObjectStore('legacy_pending', { autoIncrement: true });
 }
 
-/** Open 'fc-mobile' v4. Takes a factory because idb's openDB always uses the global indexedDB. */
+// v5 (LGMOB-2): two new stores for error reports and nothing else; no row of v4 is read or written.
+function createV5(db: LocalDb): void {
+  db.createObjectStore('report_drafts', { keyPath: 'id' });
+  db.createObjectStore('report_prefs', { keyPath: 'sub' });
+}
+
+/** Open 'fc-mobile' v5. Takes a factory because idb's openDB always uses the global indexedDB. */
 export function openLocalDb(opts: OpenLocalDbOptions = {}): Promise<LocalDb> {
   const factory = opts.factory ?? indexedDB;
   const request = factory.open(LOCAL_DB_NAME, LOCAL_DB_VERSION);
@@ -161,6 +178,7 @@ export function openLocalDb(opts: OpenLocalDbOptions = {}): Promise<LocalDb> {
     if (event.oldVersion === 2) upgradeFromV2(tx).catch(abort);
     // upgradeFromV2 re-parses every row already; v1 and a fresh install hold none.
     if (event.oldVersion === 3) upgradeFromV3(tx).catch(abort);
+    if (event.oldVersion < 5) createV5(db);
   });
   request.addEventListener('blocked', () => opts.onBlocked?.());
 

@@ -10,6 +10,7 @@
 // begun while it was on.
 import { createContextKey, type Interceptor } from '@connectrpc/connect';
 import { diagIdsOn } from './diagIds';
+import { noteTrace } from '../report/traces';
 
 const HEADER = 'traceparent';
 const TRACE_ID = /^[0-9a-f]{32}$/;
@@ -30,9 +31,13 @@ export function newSpanId(): string {
   return randomHex(8);
 }
 
-/** version 00, the given trace (a fresh one if it is not a valid trace id), a fresh span, sampled. */
+/**
+ * version 00, the given trace (a fresh one if it is not a valid trace id), a fresh span, sampled. The trace goes
+ * into the error reports' ring (report/traces.ts): an id this page minted and is sending.
+ */
 export function traceparent(traceId: string): string {
   const trace = TRACE_ID.test(traceId) && traceId !== ZERO_TRACE ? traceId : newTraceId();
+  noteTrace(trace);
   return `00-${trace}-${newSpanId()}-01`;
 }
 

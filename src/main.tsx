@@ -9,12 +9,15 @@ import { startServiceWorker } from './pwa/updates';
 import { releaseReplacedVNodes } from './utils/releaseReplacedVNodes';
 import { startAccountPrefs } from './local/accountPrefs';
 import { startAccountPicks } from './local/accountPicks';
+import { startErrorReports } from './report/start';
 
 // MEM-1: before the first render, so no vnode a component replaces keeps the DOM it removed
 releaseReplacedVNodes();
 // SC-MOBILE-PREFS: the theme, case look, recent searches and photo picks follow the signed-in account
 startAccountPrefs();
 startAccountPicks();
+// LGMOB-2: error reports (capture, drafts, sender); nothing at all in a build without VITE_ERROR_REPORTS
+startErrorReports(window);
 
 render(
   <ErrorBoundary>

@@ -26,6 +26,7 @@ import { applyAccountCachePolicy, holdLeftImages } from '../media/accountImages'
 import { readAccountEpoch } from '../local/accountWrites';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
+import { clearTraces } from '../report/traces';
 
 export type { AuthStatus } from './statusGate';
 
@@ -204,6 +205,8 @@ export class AuthSession implements DpopCredentials {
     }
     await store.putTokens(this.record(sub, tokens));
     await store.setCurrentSub(sub);
+    // LGMOB-2: a report of this account never names an id minted before its sign-in
+    clearTraces();
     this.currentSub = sub;
     this.gate.settle(ticket, 'signed-in');
     this.deps.announce?.();
@@ -229,6 +232,8 @@ export class AuthSession implements DpopCredentials {
     }
     await store.setCurrentSub(undefined);
     this.currentSub = undefined;
+    // LGMOB-2: no trace id this page minted for the account may go in a later report
+    clearTraces();
     this.gate.settle(ticket, 'signed-out');
     // A clear that fails keeps the owner's record, so the next sign-in of another account clears first.
     await this.imagesFor(store, null).catch(() => undefined);

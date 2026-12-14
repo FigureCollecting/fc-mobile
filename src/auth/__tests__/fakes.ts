@@ -221,6 +221,10 @@ export interface EdgeEntry {
 export class FakeCoordinator {
   readonly log: EdgeEntry[] = [];
   readonly devices = new Map<string, string>();
+  /** LGMOB-2: every ReportService/Submit body that passed the edge, as text. */
+  readonly reports: string[] = [];
+  /** LGMOB-2: what the next Submits answer, in order; none left answers 200 {}. */
+  readonly reportAnswers: { status: number; body: unknown }[] = [];
   /** Server clock; the client's clock may differ from it. */
   serverNow: () => number = () => T0;
   private nonce = crypto.randomUUID();
@@ -291,6 +295,12 @@ export class FakeCoordinator {
     if (url.pathname === '/api/coordinator.v1.CompareService/Compare') {
       const body = (await req.json()) as { gtin14?: string };
       return ok(200, { resultJson: JSON.stringify({ gtin14: body.gtin14 }), coverage: { redacted: [] } });
+    }
+    if (url.pathname === '/api/coordinator.v1.ReportService/Submit') {
+      // a clone: the request as sent stays readable in FakeNet.sent
+      this.reports.push(await req.clone().text());
+      const answer = this.reportAnswers.shift() ?? { status: 200, body: {} };
+      return ok(answer.status, answer.body);
     }
     return ok(404, { error: 'not_found' });
   };

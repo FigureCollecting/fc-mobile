@@ -19,3 +19,13 @@ export const LEGACY_SCREENS_ENABLED = import.meta.env.VITE_ENABLE_LEGACY_SCREENS
 export function diagIdsEnabled(): boolean {
   return import.meta.env.VITE_DIAG_IDS === 'true';
 }
+
+/**
+ * LGMOB-2 error reports (src/report/): capture, drafts kept on the device and their sender. Off unless
+ * VITE_ERROR_REPORTS=true. No env file, the Dockerfile or a workflow sets it until the consent screens ship
+ * (deploy/__tests__/errorReportsFlag.test.ts), so a web roll of other work ships none of it. Read at each call so a
+ * test can stub it; a build fixes it.
+ */
+export function errorReportsEnabled(): boolean {
+  return import.meta.env.VITE_ERROR_REPORTS === 'true';
+}

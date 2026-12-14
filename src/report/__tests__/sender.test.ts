@@ -3,7 +3,7 @@
 // every attempt, a nonce retry included) and M4b (a signed-out draft goes with no traces). Through the real
 // transport, DPoP fetch and a coordinator edge (auth/__tests__/fakes.ts).
 import { create, fromJsonString, toJson, type MessageInitShape } from '@bufbuild/protobuf';
-import { createClient } from '@connectrpc/connect';
+import { Code, ConnectError, createClient } from '@connectrpc/connect';
 import { ClientReportSchema, ReportKind, ReportService, SubmitRequestSchema, type SubmitRequest } from '@figurecollecting/fc-api-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCoordinatorTransport } from '../../api/transport';
@@ -15,7 +15,7 @@ import type { LocalDb } from '../../storage/localDb';
 import { ManualTimers } from '../../sync/__tests__/engineSupport';
 import { inDiagIdsBuild } from '../../test/diagIdsBuild';
 import { listDrafts, REPORT_EXPIRY_MS, writePref, type ReportDraft } from '../drafts';
-import { createReportSender, SUBMIT_TIMEOUT_MS, type ReportSenderDeps } from '../sender';
+import { createReportSender, REPORT_LIMIT_PAUSE_MS, REPORT_PAUSE_KEY, REPORT_UNIMPLEMENTED_PAUSE_MS, SUBMIT_TIMEOUT_MS, type ReportSenderDeps } from '../sender';
 
 inDiagIdsBuild();
 
@@ -185,11 +185,102 @@ describe('M10 consent: what may go', () => {
     const drained = s.drain();
     await vi.waitFor(() => expect(seen).toBeDefined());
     await writePref(db, SUB_A, 'ask', world.t);
+    // S3b: the off's handler reads the pref asynchronously: give it time to run before judging
+    await new Promise((r) => setTimeout(r, 50));
     expect(seen!.aborted).toBe(false);
     release();
     await drained;
     expect(await remaining()).toEqual([]);
     s.stop();
+  });
+
+  /** An auto-send of A held unanswered; `act` runs while it is in flight. Returns whether it was aborted. */
+  async function autoSendDuring(act: () => Promise<void>): Promise<boolean> {
+    await writePref(db, SUB_A, 'always', world.t - 10);
+    await put();
+    let release!: () => void;
+    let seen: AbortSignal | undefined;
+    const s = sender({
+      submit: (_req, opts) => {
+        seen = opts.signal;
+        return new Promise((resolve, reject) => {
+          release = () => resolve({});
+          opts.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        });
+      },
+    });
+    const drained = s.drain();
+    await vi.waitFor(() => expect(seen).toBeDefined());
+    await act();
+    await new Promise((r) => setTimeout(r, 50));
+    const aborted = seen!.aborted;
+    release();
+    await drained;
+    s.stop();
+    return aborted;
+  }
+
+  it('C20: turning Always on (not an off) aborts nothing', async () => {
+    expect(await autoSendDuring(() => writePref(db, SUB_A, 'always', world.t))).toBe(false);
+  });
+
+  it("C35: another account's off aborts nothing of this account's", async () => {
+    expect(await autoSendDuring(() => writePref(db, SUB_B, 'ask', world.t))).toBe(false);
+  });
+
+  it("C01: another account's TAPPED draft is never sent as this account", async () => {
+    await put({ consent: 'tapped', owner: SUB_B });
+    const mine = await put({ consent: 'tapped' });
+    await sender().drain();
+    expect(sentIds()).toEqual([mine.id]);
+    expect(await remaining()).toHaveLength(1);
+  });
+
+  it('C22: stop() mid-drain sends nothing more', async () => {
+    await put({ consent: 'tapped' });
+    await put({ consent: 'tapped' });
+    let calls = 0;
+    let release!: () => void;
+    const s = sender({
+      submit: () => {
+        calls++;
+        return new Promise((resolve) => (release = () => resolve({})));
+      },
+    });
+    const drained = s.drain();
+    await vi.waitFor(() => expect(calls).toBe(1));
+    s.stop();
+    release();
+    await drained;
+    expect(calls).toBe(1);
+  });
+
+  it('C24: Unauthenticated ends the drain: no second Submit, both drafts kept', async () => {
+    await put({ consent: 'tapped' });
+    await put({ consent: 'tapped' });
+    let calls = 0;
+    await sender({
+      submit: async () => {
+        calls++;
+        throw new ConnectError('sign in', Code.Unauthenticated);
+      },
+    }).drain();
+    expect(calls).toBe(1);
+    expect(await remaining()).toHaveLength(2);
+  });
+
+  it('C37: a draft another page sent or deleted meanwhile is not sent again', async () => {
+    await put({ consent: 'tapped' });
+    const second = await put({ consent: 'tapped' });
+    let calls = 0;
+    await sender({
+      submit: async () => {
+        calls++;
+        await db.delete('report_drafts', second.id);
+        return {};
+      },
+    }).drain();
+    expect(calls).toBe(1);
   });
 });
 
@@ -217,7 +308,119 @@ describe('M10 the answers', () => {
     await sender().drain();
     expect(sentIds()).toEqual([limited.id]);
     expect(await remaining()).toEqual([next.id]);
-    expect(timers.delays()).toHaveLength(1);
+    expect(timers.delays()).toEqual([REPORT_LIMIT_PAUSE_MS]);
+  });
+
+  it('S2: after a limit, 0 Submits for 1 h on any trigger (drain, online, a reload): of 20 consented drafts at most 1 goes', async () => {
+    for (let i = 0; i < 20; i++) await put({ consent: 'tapped' });
+    const win = new EventTarget();
+    world.coord.reportAnswers.push({ status: 429, body: { code: 'resource_exhausted', message: 'limit' } });
+    const s = sender({ window: win });
+    s.start();
+    await vi.waitFor(() => expect(world.coord.reports).toHaveLength(1));
+    await vi.waitFor(async () => expect(await remaining()).toHaveLength(19));
+    const limitedAt = world.t;
+    for (const step of [1, 10, 30, 59]) {
+      world.t = limitedAt + step * 60_000;
+      await s.drain();
+      win.dispatchEvent(new Event('online'));
+      // a reloaded page: a new sender on the same storage
+      await sender().drain();
+    }
+    world.t = limitedAt + REPORT_LIMIT_PAUSE_MS - 1;
+    await s.drain();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(world.coord.reports).toHaveLength(1);
+    expect(await remaining()).toHaveLength(19);
+    // the hour is over: any trigger sends again
+    world.t = limitedAt + REPORT_LIMIT_PAUSE_MS;
+    await s.drain();
+    expect(world.coord.reports.length).toBeGreaterThan(1);
+    s.stop();
+  });
+
+  it('S2: a fired pause timer ends the pause, and a 5xx backoff holds onDraft/online triggers until its timer', async () => {
+    await put({ consent: 'tapped' });
+    world.coord.reportAnswers.push({ status: 500, body: { code: 'internal', message: 'x' } });
+    const s = sender();
+    await s.drain();
+    expect(world.coord.reports).toHaveLength(1);
+    await s.drain();
+    await s.drain();
+    expect(world.coord.reports).toHaveLength(1);
+    timers.fireAll();
+    await vi.waitFor(async () => expect(await remaining()).toEqual([]));
+    expect(world.coord.reports).toHaveLength(2);
+    s.stop();
+  });
+
+  it('a limit after a backoff replaces the shorter backoff timer with the hour; a stored pause that is not a time is ignored', async () => {
+    await put({ consent: 'tapped' });
+    await put({ consent: 'tapped' });
+    world.coord.reportAnswers.push({ status: 500, body: { code: 'internal', message: 'x' } }, { status: 429, body: { code: 'resource_exhausted', message: 'l' } });
+    const s = sender();
+    await s.drain();
+    expect(timers.delays()).toEqual([1_000]);
+    timers.fireAll();
+    await vi.waitFor(() => expect(timers.delays()).toEqual([REPORT_LIMIT_PAUSE_MS]));
+    s.stop();
+    localStorage.setItem(REPORT_PAUSE_KEY, 'not a time');
+    world.coord.reportAnswers.length = 0;
+    await sender().drain();
+    // the 500, the 429 (that draft deleted), then the other draft: the unreadable pause held nothing
+    expect(world.coord.reports).toHaveLength(3);
+    expect(await remaining()).toEqual([]);
+    // the stopped sender's timer is gone, and an OK arms nothing
+    expect(timers.delays()).toEqual([]);
+  });
+
+  it('a storage that refuses every call keeps the pause in this page only; with no localStorage at all, the same', async () => {
+    const refusing = {
+      getItem: () => {
+        throw new Error('no');
+      },
+      setItem: () => {
+        throw new Error('no');
+      },
+      removeItem: () => {
+        throw new Error('no');
+      },
+    } as unknown as Storage;
+    await put({ consent: 'tapped' });
+    await put({ consent: 'tapped' });
+    world.coord.reportAnswers.push({ status: 429, body: { code: 'resource_exhausted', message: 'l' } });
+    const s = sender({ storage: refusing });
+    await s.drain();
+    await s.drain();
+    expect(world.coord.reports).toHaveLength(1);
+    timers.fireAll();
+    await vi.waitFor(async () => expect(await remaining()).toEqual([]));
+    s.stop();
+    await put({ consent: 'tapped' });
+    const blocked = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    try {
+      await sender().drain();
+    } finally {
+      blocked.mockRestore();
+    }
+    expect(await remaining()).toEqual([]);
+  });
+
+  it('UNIMPLEMENTED (the route is not there yet): kept, and nothing is sent for 24 h, across a reload', async () => {
+    await put({ consent: 'tapped' });
+    world.coord.reportAnswers.push({ status: 501, body: { code: 'unimplemented', message: 'x' } });
+    await sender().drain();
+    expect(await remaining()).toHaveLength(1);
+    expect(timers.delays()).toEqual([REPORT_UNIMPLEMENTED_PAUSE_MS]);
+    world.t += REPORT_UNIMPLEMENTED_PAUSE_MS - 1;
+    await sender().drain();
+    expect(world.coord.reports).toHaveLength(1);
+    world.t += 1;
+    await sender().drain();
+    expect(world.coord.reports).toHaveLength(2);
+    expect(await remaining()).toEqual([]);
   });
 
   it.each([
@@ -293,6 +496,11 @@ describe('M10 the answers', () => {
     s.start();
     await vi.waitFor(() => expect(timers.delays()).toHaveLength(1));
     world.net.offline = false;
+    // online inside the backoff waits for it (S2); once the backoff is over, online drains
+    win.dispatchEvent(new Event('online'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await remaining()).toHaveLength(1);
+    world.t += timers.delays()[0]!;
     win.dispatchEvent(new Event('online'));
     await vi.waitFor(async () => expect(await remaining()).toEqual([]));
     s.stop();

@@ -5,9 +5,12 @@
 // the request while they may not leave (and the DPoP fetch strips them again on every attempt, originTraceGate.ts).
 // What each answer does (report.proto ON A CLIENT):
 //   OK                                   the draft is deleted;
-//   INVALID_ARGUMENT, RESOURCE_EXHAUSTED the draft is deleted, never resent; a limit also stops the drain on the backoff;
+//   INVALID_ARGUMENT, RESOURCE_EXHAUSTED the draft is deleted, never resent; a limit also pauses ALL sending for 1 h,
+//                                        kept in localStorage so a reload keeps it (the server's device limit is hourly);
+//   UNIMPLEMENTED                        kept; all sending pauses for 24 h, kept the same way (a route not rolled out);
 //   Unauthenticated, FailedPrecondition  kept; the drain stops until its next trigger (a sign-in);
 //   anything else (5xx, offline, timeout) kept; the drain stops and runs again on a full-jitter backoff.
+// A pause or a backoff holds every trigger, not only its own timer.
 // A draft the contract would refuse is deleted unsent. Runs on start, on the browser's online event, after a new
 // draft, and when asked; drains never overlap in a page (a drain asked for meanwhile runs once more after it), and
 // pages take turns through a Web Lock when the browser has them. Nothing here throws or rejects into the app, and
@@ -25,7 +28,22 @@ import { draftReport } from './keep';
 
 /** A Submit that has not answered by then counts as failed and is retried on the backoff. */
 export const SUBMIT_TIMEOUT_MS = 30_000;
+/** After RESOURCE_EXHAUSTED nothing is sent for this long: the server's per-device limit is hourly. */
+export const REPORT_LIMIT_PAUSE_MS = 60 * 60 * 1000;
+/** After UNIMPLEMENTED (the route is not rolled out yet) nothing is sent for a day. */
+export const REPORT_UNIMPLEMENTED_PAUSE_MS = 24 * 60 * 60 * 1000;
+/** Where a limit's pause is kept, so a reload keeps it: the device's (the limit is per device), a time only. */
+export const REPORT_PAUSE_KEY = 'fc-report-pause';
+const PAUSE_KEY = REPORT_PAUSE_KEY;
 const LOCK = 'fc-report-send';
+
+function pageStorage(): Storage | undefined {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
 
 interface Timers {
   setTimeout(fn: () => void, ms: number): unknown;
@@ -43,6 +61,8 @@ export interface ReportSenderDeps {
   /** Where "online" fires. */
   window?: EventTarget;
   locks?: LockManagerLike;
+  /** Where a pause is kept across reloads: the page's localStorage when absent; null keeps it in memory only. */
+  storage?: Storage | null;
 }
 
 export interface ReportSender {
@@ -51,13 +71,14 @@ export interface ReportSender {
   stop(): void;
 }
 
-type Outcome = 'sent' | 'dropped' | 'limited' | 'paused' | 'retry' | 'aborted';
+type Outcome = 'sent' | 'dropped' | 'limited' | 'unimplemented' | 'paused' | 'retry' | 'aborted';
 
 function outcomeOf(err: unknown, aborted: boolean): Outcome {
   if (aborted) return 'aborted';
   if (err instanceof ConnectError) {
     if (err.code === Code.InvalidArgument) return 'dropped';
     if (err.code === Code.ResourceExhausted) return 'limited';
+    if (err.code === Code.Unimplemented) return 'unimplemented';
     if (err.code === Code.Unauthenticated || err.code === Code.FailedPrecondition) return 'paused';
   }
   return 'retry';
@@ -68,10 +89,13 @@ export function createReportSender(deps: ReportSenderDeps): ReportSender {
   const timers: Timers = deps.timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id as number) };
   const random = deps.random ?? Math.random;
   const locks = deps.locks ?? defaultLocks();
+  const storage = deps.storage === undefined ? pageStorage() : (deps.storage ?? undefined);
   let running: Promise<void> | undefined;
   let again = false;
   let attempt = 0;
   let retryTimer: unknown;
+  /** No Submit before this time (a backoff in this page, or a pause from the store). */
+  let holdUntil = 0;
   let stopped = false;
   /** Auto-sends not yet answered, by account: an off aborts them. A tapped draft is never in here. */
   const inFlight = new Map<AbortController, string>();
@@ -90,12 +114,58 @@ export function createReportSender(deps: ReportSenderDeps): ReportSender {
 
   const onOnline = () => void drain();
 
-  function schedule(): void {
-    if (stopped || retryTimer !== undefined) return;
+  /** The pause a limit or a missing route left, kept across reloads (0: none). */
+  function storedPause(): number {
+    try {
+      const until = Number(storage?.getItem(PAUSE_KEY) ?? 0);
+      return Number.isFinite(until) ? until : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Arms the one timer for `ms` from now; a hold already armed for longer is kept. Its firing ends the hold. */
+  function arm(ms: number, until: number): void {
+    if (stopped) return;
+    if (retryTimer !== undefined) {
+      if (holdUntil >= until) return;
+      timers.clearTimeout(retryTimer);
+    }
+    holdUntil = Math.max(holdUntil, until);
     retryTimer = timers.setTimeout(() => {
       retryTimer = undefined;
+      // the time has passed (a timer never fires early): the hold, and the stored pause it was armed for, end
+      if (storedPause() <= holdUntil) {
+        try {
+          storage?.removeItem(PAUSE_KEY);
+        } catch {
+          // left: it is in the past by now
+        }
+      }
+      holdUntil = 0;
       void drain();
-    }, backoffDelay(attempt++, random));
+    }, ms);
+  }
+
+  /** No Submit for `ms`, on any trigger; `persist` keeps it across reloads (a limit, a missing route). */
+  function hold(ms: number, persist: boolean): void {
+    const until = now() + ms;
+    if (persist) {
+      try {
+        if (storedPause() < until) storage?.setItem(PAUSE_KEY, String(until));
+      } catch {
+        // this page still holds it
+      }
+    }
+    arm(ms, until);
+  }
+
+  /** Whether a hold is on now; if so the timer that ends it is armed. */
+  function held(): boolean {
+    const until = Math.max(holdUntil, storedPause());
+    if (now() >= until) return false;
+    arm(until - now(), until);
+    return true;
   }
 
   async function sendOne(draft: ReportDraft, sub: string): Promise<Outcome> {
@@ -118,6 +188,8 @@ export function createReportSender(deps: ReportSenderDeps): ReportSender {
   }
 
   async function pass(): Promise<void> {
+    // every trigger (start, online, a new draft, a sign-in, a tap) waits out a limit's pause and a backoff
+    if (held()) return;
     const sub = deps.sub();
     const db = await deps.db();
     await sweepDrafts(db, now());
@@ -132,10 +204,9 @@ export function createReportSender(deps: ReportSenderDeps): ReportSender {
       const outcome = await sendOne(draft, sub);
       if (outcome === 'sent' || outcome === 'dropped' || outcome === 'limited') await deleteDraft(db, draft.id);
       if (outcome === 'sent' || outcome === 'dropped') attempt = 0;
-      if (outcome === 'limited' || outcome === 'retry') {
-        schedule();
-        return;
-      }
+      if (outcome === 'limited') return hold(REPORT_LIMIT_PAUSE_MS, true);
+      if (outcome === 'unimplemented') return hold(REPORT_UNIMPLEMENTED_PAUSE_MS, true);
+      if (outcome === 'retry') return hold(backoffDelay(attempt++, random), false);
       if (outcome === 'paused') return;
     }
   }

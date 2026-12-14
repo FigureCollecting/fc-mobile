@@ -1,6 +1,8 @@
 // LGMOB-2 U3a: the page's error reports start only in a build with VITE_ERROR_REPORTS=true (M11); then the window
 // listeners, the capture sink and the sender run on the page's one session, and the sender drains once it is signed in.
 import { signal } from '@preact/signals';
+import { create, toJson } from '@bufbuild/protobuf';
+import { ClientReportSchema } from '@figurecollecting/fc-api-contract';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthStatus } from '../../auth/statusGate';
@@ -9,9 +11,16 @@ import { openLocalDb, type LocalDb } from '../../storage/localDb';
 const status = signal<AuthStatus>('loading');
 let db: LocalDb;
 const fetchCalls: string[] = [];
+/** Like AuthSession: sub() is undefined until start() has read the stored account. */
+let subOf: () => string | undefined = () => (status.peek() === 'signed-in' ? 'user-a' : undefined);
+let startGate: Promise<void> = Promise.resolve();
 const session = {
   status,
-  sub: () => (status.peek() === 'signed-in' ? 'user-a' : undefined),
+  sub: () => subOf(),
+  start: async () => {
+    await startGate;
+    return status.peek();
+  },
   localDb: () => Promise.resolve(db),
   fetch: async (input: string) => {
     fetchCalls.push(input);
@@ -22,8 +31,11 @@ const getAuthSession = vi.fn(() => session);
 vi.mock('../../auth', () => ({ getAuthSession: () => getAuthSession() }));
 
 beforeEach(async () => {
+  localStorage.clear();
   db = await openLocalDb({ factory: new IDBFactory() });
   status.value = 'loading';
+  subOf = () => (status.peek() === 'signed-in' ? 'user-a' : undefined);
+  startGate = Promise.resolve();
   fetchCalls.length = 0;
   getAuthSession.mockClear();
   vi.stubEnv('VITE_BUILD_ID', 'sha-e774239');
@@ -83,5 +95,47 @@ describe('startErrorReports', () => {
     const remove = vi.spyOn(window, 'removeEventListener');
     stop();
     expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('S1: a failure while a signed-in session is still starting is owned by its account, never null', async () => {
+    vi.stubEnv('VITE_ERROR_REPORTS', 'true');
+    status.value = 'signed-in';
+    let started = false;
+    let open!: () => void;
+    startGate = new Promise<void>((r) => (open = r)).then(() => {
+      started = true;
+    });
+    subOf = () => (started ? 'user-a' : undefined);
+    const { startErrorReports } = await import('../start');
+    const { listDrafts } = await import('../drafts');
+    const stop = startErrorReports(window);
+    window.dispatchEvent(new ErrorEvent('error', { error: new RangeError('boot') }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(await listDrafts(db)).toEqual([]);
+    open();
+    await vi.waitFor(async () => expect((await listDrafts(db)).map((d) => d.owner)).toEqual(['user-a']));
+    stop();
+  });
+
+  it('C34: a session that needs a sign-in again sends nothing, though it still names its account', async () => {
+    vi.stubEnv('VITE_ERROR_REPORTS', 'true');
+    status.value = 'reauth-required';
+    subOf = () => 'user-a';
+    const { startErrorReports } = await import('../start');
+    const message = toJson(
+      ClientReportSchema,
+      create(ClientReportSchema, {
+        reportId: 'RAAAAAAA1', kind: 1, errorClass: 1, connectCode: 17, route: 1, buildId: 'sha-e774239', device: 1,
+        minute: Math.floor(Date.now() / 60_000),
+      }),
+    );
+    await db.put('report_drafts', { id: 'RAAAAAAA1', owner: 'user-a', created_ms: Date.now(), bytes: 1, consent: 'tapped', message });
+    const stop = startErrorReports(window);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fetchCalls).toEqual([]);
+    // control: the same draft goes once the session is signed in
+    status.value = 'signed-in';
+    await vi.waitFor(() => expect(fetchCalls).toEqual(['/api/coordinator.v1.ReportService/Submit']));
+    stop();
   });
 });

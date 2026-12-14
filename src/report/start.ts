@@ -2,8 +2,10 @@
 // nothing at all: no session, no listener, no sender. With it: the window listeners at once, then, once the auth
 // chunk has loaded (it stays a lazy chunk, as OidcSession loads it), the capture sink on the page's session and
 // local store, and the sender on the coordinator transport, which drains at start, on online, after a new draft and
-// each time the session turns signed-in. A failure before the session is there is drafted once it is. No UI: U3b's
-// sheet and Settings switch drive consent.
+// each time the session turns signed-in (each held by the sender's pause and backoff). A failure before the session
+// has started is held in memory until the session has read its stored account, then drafted as that account's (or
+// as nobody's only if nobody is signed in); if the session cannot start, it is dropped. No UI: U3b's sheet and
+// Settings switch drive consent.
 import { effect } from '@preact/signals';
 import { createClient } from '@connectrpc/connect';
 import { ReportService } from '@figurecollecting/fc-api-contract';
@@ -15,14 +17,17 @@ import { createReportSender, type ReportSender } from './sender';
 
 export function startErrorReports(win: Window): () => void {
   if (!errorReportsEnabled()) return () => {};
-  let session: AuthSession | undefined;
   let sender: ReportSender | undefined;
   let stopEffect: (() => void) | undefined;
   let done = false;
-  const ready = import('../auth').then(({ getAuthSession }) => (session = getAuthSession()));
+  const ready: Promise<AuthSession> = import('../auth').then(({ getAuthSession }) => getAuthSession());
   configureReportCapture({
     db: () => ready.then((s) => s.localDb()),
-    sub: () => session?.sub(),
+    // the account once the session has read it (start() is shared with the page's boot; a failed one is retried)
+    sub: () => ready.then(async (s) => {
+      await s.start();
+      return s.sub();
+    }),
     onDraft: () => void sender?.drain(),
     storage: win.localStorage,
   });

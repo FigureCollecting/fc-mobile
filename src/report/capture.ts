@@ -30,8 +30,12 @@ const DAY_MS = 86_400_000;
 
 export interface CaptureDeps {
   db: () => Promise<LocalDb>;
-  /** The signed-in account, undefined when none is. */
-  sub: () => string | undefined;
+  /**
+   * The signed-in account, undefined when none is. A promise while the session is still starting: the capture waits
+   * for it (held in memory), so a failure at boot is never drafted as nobody's while an account is signed in; if it
+   * rejects, the capture is dropped.
+   */
+  sub: () => string | undefined | Promise<string | undefined>;
   now?: () => number;
   /** A new draft was kept (the sender may send it, U3b may ask about it). */
   onDraft?: () => void;
@@ -73,9 +77,24 @@ export function markReported(err: unknown): void {
   if (typeof err === 'object' && err !== null) seen.add(err);
 }
 
+/**
+ * A chunk the browser could not fetch: a failed dynamic import (Chromium, WebKit, Firefox wording) or Vite's preload
+ * helper. Offline it is the network; online it is a deploy the page is older than. Never a draft, on any source. The
+ * message is read here for this test alone and never kept.
+ */
+const FAILED_IMPORT = /^(Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS)/;
+
+export function failedImport(err: unknown): boolean {
+  const message = (err as { message?: unknown } | null)?.message;
+  return err instanceof Error && typeof message === 'string' && FAILED_IMPORT.test(message);
+}
+
 function drafts(err: unknown, kind: CaptureKind): boolean {
+  if (failedImport(err)) return false;
   if (classify(err) === 'error') return true;
-  return (kind === 'window' || kind === 'render') && err instanceof TypeError && err.name === 'TypeError';
+  // D2: a plain TypeError thrown on the window or in a render is a code bug, but only while the browser says it is
+  // online; offline it may be the network after all, so it waits for a failure seen online.
+  return (kind === 'window' || kind === 'render') && err instanceof TypeError && err.name === 'TypeError' && navigator.onLine;
 }
 
 /** Today's count of new drafts, from storage (or this page's memory when storage refuses). */
@@ -111,24 +130,31 @@ export function captureFailure(err: unknown, kind: CaptureKind): Promise<void> {
     if ((object && seen.has(err)) || !drafts(err, kind)) return Promise.resolve();
     if (object) seen.add(err);
     const now = (sink.now ?? Date.now)();
-    const owner = sink.sub() ?? null;
+    const sub = sink.sub();
     const page: PageState = {
       kind,
-      owner,
+      owner: null,
       now,
       pathname: location.pathname,
       origin: location.origin,
       loaded: loadedScripts(document, typeof performance === 'undefined' ? undefined : performance, location.origin),
-      // A signed-out draft never carries ids: none of them was minted for an account that will answer it.
-      traces: owner === null ? [] : recentTraces(),
+      // taken now; dropped below if the draft turns out to be nobody's
+      traces: recentTraces(),
       buildId: String(import.meta.env.VITE_BUILD_ID ?? ''),
       online: navigator.onLine,
       userAgent: navigator.userAgent,
       maxTouchPoints: navigator.maxTouchPoints ?? 0,
     };
-    return keep(sink, err, page).catch(() => {
-      stats.failed++;
-    });
+    return Promise.resolve(sub)
+      .then((owner) => {
+        page.owner = owner ?? null;
+        // A signed-out draft never carries ids: none of them was minted for an account that will answer it.
+        if (page.owner === null) page.traces = [];
+        return keep(sink, err, page);
+      })
+      .catch(() => {
+        stats.failed++;
+      });
   } catch {
     stats.failed++;
     return Promise.resolve();

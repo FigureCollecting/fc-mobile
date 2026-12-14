@@ -46,6 +46,7 @@ describe('every place the app keeps something is known to the account policy', (
       'pwa/InstallBanner.tsx DISMISSED_KEY', // the device's
       'pwa/storage.ts LAST_BUILD_KEY', // the device's
       'report/capture.ts DAY_KEY', // the device's: a day and a count of error-report drafts, nothing of an account
+      'report/sender.ts PAUSE_KEY', // the device's: until when error reports wait (the server's limit is per device)
       'stores/navHint.ts key', // the device's
       'stores/theme.ts STORAGE_KEY', // the device's look
     ]);

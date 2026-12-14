@@ -23,6 +23,10 @@ import {
 } from '../capture';
 import { listDrafts, REPORT_REPEAT_WINDOW_MS } from '../drafts';
 import { draftReport, KINDS } from '../keep';
+import { clearTraces, noteTrace, recentTraces } from '../traces';
+import { lazy, Suspense } from 'preact/compat';
+
+const TRACE = '4bf92f3577b34da6a3ce929d0e0e4736';
 
 const ORIGIN = window.location.origin;
 const T0 = Date.UTC(2026, 8, 26, 12, 0, 0);
@@ -139,12 +143,86 @@ describe('M1 each source drafts exactly once for a failure classify() calls an e
     expect((await listDrafts(db)).some((d) => draftReport(d).kind === ReportKind.RENDER)).toBe(true);
   });
 
-  it('a signed-out failure drafts with no owner and no traces', async () => {
+  it('a signed-out failure drafts with no owner and no traces, though the ring holds an id; signed in, it carries it', async () => {
+    // ids on (a diag build, a region that defaults them on, the choice stored on) and one id in the ring
+    vi.stubEnv('VITE_DIAG_IDS', 'true');
+    localStorage.setItem('fc-diag-ids', 'on');
+    noteTrace(TRACE);
+    expect(recentTraces()).toEqual([TRACE]);
     configureReportCapture({ db: async () => db, sub: () => undefined, now: () => now, storage: localStorage });
     await captureFailure(new Error('x'), 'window');
     const [d] = await listDrafts(db);
     expect(d!.owner).toBeNull();
     expect(draftReport(d!).traces).toEqual([]);
+    configureReportCapture({ db: async () => db, sub: () => 'user-a', now: () => now, storage: localStorage });
+    await captureFailure(new Error('y'), 'render');
+    const signedIn = (await listDrafts(db)).find((x) => x.owner === 'user-a')!;
+    expect(draftReport(signedIn).traces).toEqual([TRACE]);
+    clearTraces();
+  });
+
+  it('S1: an owner known only later (the session still starting) is awaited; the draft is never owner null meanwhile', async () => {
+    let resolve!: (sub: string | undefined) => void;
+    const known = new Promise<string | undefined>((r) => (resolve = r));
+    configureReportCapture({ db: async () => db, sub: () => known, now: () => now, storage: localStorage });
+    const kept = captureFailure(new RangeError('boot'), 'window');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await listDrafts(db)).toEqual([]);
+    resolve('user-a');
+    await kept;
+    expect((await listDrafts(db)).map((d) => d.owner)).toEqual(['user-a']);
+  });
+
+  it('S1: an owner that cannot be known (the session would not start) drops the capture, counted', async () => {
+    configureReportCapture({ db: async () => db, sub: () => Promise.reject(new Error('no store')), now: () => now, storage: localStorage });
+    await captureFailure(new RangeError('boot'), 'window');
+    expect(await listDrafts(db)).toEqual([]);
+    expect(captureStats().failed).toBe(1);
+  });
+});
+
+describe('B1 a chunk the browser could not fetch is never drafted, on any source', () => {
+  // fresh objects each time: one already drafted would be skipped as seen, which proves nothing
+  const failedImports = () => [
+    new TypeError('Failed to fetch dynamically imported module: https://app/assets/FigureDetail-AbCdEf12.js'), // Chromium
+    new TypeError('Importing a module script failed.'), // WebKit
+    new TypeError('error loading dynamically imported module: https://app/assets/x-AbCdEf12.js'), // Firefox
+    new Error('Unable to preload CSS for /assets/FigureDetail-AbCdEf12.css'), // Vite's preload helper
+  ];
+
+  it.each(['window', 'rejection', 'render', 'sync', 'rpc'] as const)('online, source %s: 0 drafts', async (kind) => {
+    for (const err of failedImports()) await captureFailure(err, kind);
+    expect(await listDrafts(db)).toEqual([]);
+  });
+
+  it('offline: a lazy() route whose chunk cannot be fetched makes no draft', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const Detail = lazy(() => Promise.reject(failedImports()[0]) as Promise<{ default: () => null }>);
+    render(
+      <ErrorBoundary>
+        <Suspense fallback={<p>loading</p>}>
+          <Detail />
+        </Suspense>
+      </ErrorBoundary>,
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await listDrafts(db)).toEqual([]);
+  });
+
+  it("offline: D2's TypeError exception is off (a code bug's TypeError waits for a failure seen online)", async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    await captureFailure(new TypeError("Cannot read properties of undefined (reading 'x')"), 'window');
+    await captureFailure(new TypeError('x is not a function'), 'render');
+    expect(await listDrafts(db)).toEqual([]);
+    // an Error that is not a TypeError is still drafted offline (classify calls it an error)
+    await captureFailure(new RangeError('bad'), 'render');
+    expect(await listDrafts(db)).toHaveLength(1);
+  });
+
+  it('online: a TypeError subclass with its own name is not taken for a code bug (only a plain TypeError is)', async () => {
+    await captureFailure(Object.assign(new TypeError('x'), { name: 'FetchFailed' }), 'window');
+    expect(await listDrafts(db)).toEqual([]);
   });
 });
 

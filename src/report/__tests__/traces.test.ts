@@ -35,15 +35,17 @@ describe('the trace ring', () => {
     expect(t.recentTraces()).toEqual([]);
   });
 
-  it('gives none while ids are off, and the off empties it', () => {
+  it('gives none while ids are off', () => {
     t.noteTrace(id(1));
     ids.setDiagIds(false);
     expect(t.recentTraces()).toEqual([]);
+  });
+
+  it('the off itself empties the ring: with no read while off, an id from before it never comes back once on (S3a)', () => {
+    t.noteTrace(id(1));
+    ids.setDiagIds(false);
     ids.setDiagIds(true);
-    // the off's clear is still owed: still none
-    expect(t.recentTraces()).toEqual([]);
     ids.diagIdsClearDone(ids.diagIdsClearPending()!);
-    // and the off emptied the ring: nothing comes back
     expect(t.recentTraces()).toEqual([]);
   });
 

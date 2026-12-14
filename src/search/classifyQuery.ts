@@ -29,7 +29,7 @@ const HAS_SCHEME = /^https?:\/\//i;
  * A link with no scheme: one that starts "www.", or an MFC host and a path. Any other dotted word with a slash is a name
  * ("S.H.Figuarts/Goku", "pop.up.parade/miku"), never a link.
  */
-const BARE_LINK = /^(?:www\.[^/]+|(?:[a-z0-9-]+\.)*myfigurecollection\.net)\//i;
+const BARE_LINK = /^(?:www\.[^/]+|(?:[a-z0-9-]+\.)*myfigurecollection\.net\.?)\//i;
 
 /** A GTIN-8, UPC-A (12), JAN/EAN-13 or GTIN-14, zero-padded to 14 digits; null for anything else. */
 export function toGtin14(input: string): string | null {
@@ -63,10 +63,15 @@ function asUrl(text: string): URL | null {
   }
 }
 
+/** N1: the spine holds MFC ids without leading zeros ("01144" is 1144; a lone "0" stays). */
+const mfcId = (digits: string): string => digits.replace(/^0+(?=\d)/, '');
+
 function mfcItem(url: URL): string | null {
-  const host = url.hostname;
+  // N2: a fully qualified host may end in a dot ("myfigurecollection.net.").
+  const host = url.hostname.replace(/\.$/, '');
   if (host !== MFC_HOST && !host.endsWith(`.${MFC_HOST}`)) return null;
-  return MFC_ITEM_PATH.exec(url.pathname)?.[1] ?? null;
+  const id = MFC_ITEM_PATH.exec(url.pathname)?.[1];
+  return id === undefined ? null : mfcId(id);
 }
 
 export function classifyQuery(input: string): Intent[] {
@@ -75,7 +80,7 @@ export function classifyQuery(input: string): Intent[] {
   const gtin14 = barcode(text);
   if (gtin14 !== null) return [{ kind: 'barcode', gtin14 }];
   const id = MFC_ID.exec(text)?.[1];
-  if (id !== undefined) return [{ kind: 'mfc', nativeId: id }];
+  if (id !== undefined) return [{ kind: 'mfc', nativeId: mfcId(id) }];
   const url = asUrl(text);
   if (url !== null) {
     const item = mfcItem(url);

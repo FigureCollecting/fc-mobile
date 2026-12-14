@@ -33,8 +33,8 @@ import type { LocalDb } from './localDb';
 import { RECENTS_KEY, eraseRecents } from './accountRecents';
 import { CARD_SCHEMA_VERSION, type FacetRecord, type FacetValue, type OutboxEntry, type OutboxState, type ProductRecord, type SyncMeta } from './records';
 import { readTx, runTx, type WriteTx } from './tx';
-import { buildPayload, deviceTimeZone, readPayload } from '../sync/payload';
-import { ENTRY_LIMITS, checkEntry, entryCopyId, labelHeadId } from './labelledFigure';
+import { buildPayload, deviceTimeZone } from '../sync/payload';
+import { checkEntry, entryCopyId, entryHeadId } from './labelledFigure';
 import type { FigureLabel } from '../local/figures';
 import { emptyFacet, floorOf, isNewer, mergeRemote, show, toFacetValue, type RemoteEvent } from '../sync/facetMerge';
 import { indexFacet } from '../sync/facetIndex';
@@ -141,12 +141,12 @@ export type IntentErrorCode = 'no_copy' | 'kind_mismatch' | 'no_collection' | 'n
 /** ADD-SEARCH U2: a figure no store lists, as its owner creates it (sync.proto rule 6 LABELS, REFERENCES). */
 export interface LabelledFigureInput {
   label: FigureLabel;
-  /** Web links as typed: kept, never fetched; merged after the links the figure already has. */
+  /** Web links as typed: kept, never fetched. */
   refs?: readonly string[];
-  /** Added to the figure's note (a barcode the field read, say). */
+  /** The figure's note (a barcode the field read, say). */
   note?: string;
   status: OccurrenceStatus;
-  /** The form this create came from: a second submit of it names the same copy and writes nothing. */
+  /** The form this create came from: it names the head and the copy, so a second submit of it writes nothing. */
   draftId: string;
 }
 
@@ -319,40 +319,26 @@ export class UserStore {
   }
 
   /**
-   * ADD-SEARCH U2: a figure no store lists, with one copy, as ONE group: its label, its links (merged after
-   * the ones it has) and note when given, then the copy's head and status. The head is minted from the
-   * folded label (labelledFigure.ts), the copy from the form, so a re-run of a form writes nothing. Anything
-   * over the contract's limits is refused before a write (invalid_entry). The links are never fetched.
+   * ADD-SEARCH U2: a NEW figure no store lists, with one copy, as ONE group: its label, its links and note
+   * when given, then the copy's head and status. Head and copy are minted from the form (labelledFigure.ts),
+   * so a re-run of a form writes nothing and every other form is another figure, whatever its name. Anything
+   * over the contract's limits, or a name that shows as nothing, is refused before a write (invalid_entry).
+   * The links are never fetched.
    */
   async createLabelledFigure(input: LabelledFigureInput): Promise<LabelledFigureResult> {
     const { entry } = checkEntry({ ...input.label, links: input.refs ?? [], ...(input.note !== undefined && { note: input.note }) });
     if (entry === undefined) throw new IntentError('invalid_entry', 'the entry is over a limit or has no name');
     // Minted before the transaction: an IndexedDB transaction closes across a non-IDB await.
-    const headId = await labelHeadId(this.sub, entry.label);
+    const headId = await entryHeadId(this.sub, input.draftId);
     const occId = await entryCopyId(this.sub, input.draftId);
     let created = false;
-    await this.mutate((view, rows) => {
+    await this.mutate((view) => {
       if (view.copies.some((c) => c.occ_id === occId)) return [];
       created = true;
-      const live = (field: 'refs' | 'note') => {
-        const rec = rows.find((r) => r.facet_key === ufFacetKey(headId, field));
-        return rec?.value?.op === 'upsert' ? readPayload(`uf/${field}`, rec.value.payload) : undefined;
-      };
+      // A new head: it has no links or note to merge with.
       const writes: FacetWrite[] = [{ key: ufFacetKey(headId, 'label'), fields: { ...entry.label } }];
-      if (entry.links.length > 0) {
-        const had = (live('refs')?.links ?? []) as { url: string }[];
-        const links = [...had, ...entry.links.filter((l) => !had.some((h) => h.url === l.url))];
-        if (links.length > ENTRY_LIMITS.links) throw new IntentError('invalid_entry', `the figure would have ${links.length} links`);
-        writes.push({ key: ufFacetKey(headId, 'refs'), fields: { links } });
-      }
-      if (entry.note !== undefined) {
-        const had = live('note')?.note as string | undefined;
-        if (had === undefined || !had.includes(entry.note)) {
-          const note = had === undefined ? entry.note : `${had}\n${entry.note}`;
-          if ([...note].length > ENTRY_LIMITS.note) throw new IntentError('invalid_entry', 'the note would be over its limit');
-          writes.push({ key: ufFacetKey(headId, 'note'), fields: { note } });
-        }
-      }
+      if (entry.links.length > 0) writes.push({ key: ufFacetKey(headId, 'refs'), fields: { links: entry.links } });
+      if (entry.note !== undefined) writes.push({ key: ufFacetKey(headId, 'note'), fields: { note: entry.note } });
       writes.push({ key: occFacetKey(occId, 'head'), fields: { head_id: headId } }, { key: occFacetKey(occId, 'status'), fields: { status: input.status } });
       return writes;
     });
@@ -508,7 +494,7 @@ export class UserStore {
   // The facets, their outbox entries (one group) and the HLC state commit together:
   // a reload never sees one without the others, and a failure (quota, a refused
   // payload or intent included) leaves no edit that looks applied.
-  private async mutate(plan: (view: LocalView, rows: FacetRecord[]) => FacetWrite[]): Promise<WriteResult[]> {
+  private async mutate(plan: (view: LocalView) => FacetWrite[]): Promise<WriteResult[]> {
     const at = new Date(this.clock.wallMs());
     const tz = deviceTimeZone(this.timeZone);
     return runTx(this.db, ['facets', 'outbox', 'sync_meta'], async (tx) => {
@@ -517,7 +503,7 @@ export class UserStore {
       const meta = await this.readMeta(tx);
       // A plain write needs no view; an intent reads every row of this user.
       const rows = plan.length === 0 ? [] : await tx.objectStore('facets').getAll(this.subRange());
-      const out = await this.writeAll(tx, meta, plan(buildView(rows), rows), at, tz, trace);
+      const out = await this.writeAll(tx, meta, plan(buildView(rows)), at, tz, trace);
       await this.saveClock(tx, meta);
       return out;
     });

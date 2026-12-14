@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ENTRY_LIMITS, LABEL_ROOT_NS, checkEntry, entryCopyId, labelHeadId, linkUrl, uuidV5 } from '../labelledFigure';
+import { ENTRY_LIMITS, LABEL_ROOT_NS, checkEntry, entryCopyId, entryHeadId, linkUrl, uuidV5 } from '../labelledFigure';
 
 const UUID_V5 = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -14,28 +14,22 @@ describe('uuidV5 (RFC 9562)', () => {
   });
 });
 
-describe('labelHeadId: the head a created entry is held under', () => {
-  const label = { name: 'Hatsune Miku Coreful', maker: 'Taito' };
-
+describe('entryHeadId: the head a created entry is held under, minted from the form', () => {
   it('is a version-5 RFC variant uuid, so never a spine product id (gen_random_uuid = version 4)', async () => {
-    const head = await labelHeadId('user-a', label);
+    const head = await entryHeadId('user-a', 'draft-1');
     expect(head).toMatch(UUID_V5);
     // fc-aggregation migrations/0001_aggregation_base.sql:194: product.id DEFAULT gen_random_uuid() (version 4).
     expect(head[14]).not.toBe('4');
     expect(LABEL_ROOT_NS).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   });
 
-  it('is the same on a re-run, case, width and edge spaces folded', async () => {
-    const a = await labelHeadId('user-a', label);
-    expect(await labelHeadId('user-a', { name: '  hatsune miku COREFUL ', maker: 'ＴＡＩＴＯ' })).toBe(a);
-  });
-
-  it('differs per user, per field and per field boundary', async () => {
-    const a = await labelHeadId('user-a', label);
-    expect(await labelHeadId('user-b', label)).not.toBe(a);
-    expect(await labelHeadId('user-a', { ...label, edition: 'Luxury ver' })).not.toBe(a);
-    expect(await labelHeadId('user-a', { name: 'Hatsune Miku Coreful Taito' })).not.toBe(a);
-    expect(await labelHeadId('user-a', { name: 'Hatsune Miku Coreful', series: 'Taito' })).not.toBe(a);
+  it('is the same for one form (a re-run of it), and new for every other form or user, whatever the name', async () => {
+    const a = await entryHeadId('user-a', 'draft-1');
+    expect(await entryHeadId('user-a', 'draft-1')).toBe(a);
+    expect(await entryHeadId('user-a', 'draft-2')).not.toBe(a);
+    expect(await entryHeadId('user-b', 'draft-1')).not.toBe(a);
+    // Never the copy id of the same form.
+    expect(await entryCopyId('user-a', 'draft-1')).not.toBe(a);
   });
 
   it('mints the copy from the form, so a second submit of one form names the same copy', async () => {
@@ -54,6 +48,9 @@ describe('linkUrl: a typed link as the contract stores it', () => {
     ['  example.com/item/12  ', 'https://example.com/item/12'],
     ['https://例え.jp/パス', 'https://xn--r8jz45g.jp/%E3%83%91%E3%82%B9'],
     ['https://myfigurecollection.net/item/1144', 'https://myfigurecollection.net/item/1144'],
+    // N3: credentials in a link are never stored or synced.
+    ['https://user:pass@shop.example/a', 'https://shop.example/a'],
+    ['http://user@shop.example/', 'http://shop.example/'],
   ])('%s -> %s', (input, href) => {
     expect(linkUrl(input)).toBe(href);
   });
@@ -76,6 +73,34 @@ describe('checkEntry: the form as the contract carries it', () => {
 
   it('needs a name', () => {
     expect(checkEntry({ name: '   ' })).toEqual({ problems: [{ field: 'name', message: 'Give the figure a name.' }] });
+  });
+
+  // S1 (CHAL1 D3): a name that shows as nothing is no name.
+  it.each([
+    ['ZWSP', '​'],
+    ['ZWJ + ZWNJ', '‍‌'],
+    ['word joiner', '⁠'],
+    ['BOM', '﻿'],
+    ['a lone combining acute', '́'],
+    ['RTL override', '‮'],
+    ['Hangul filler', 'ㅤ'],
+    ['braille blank', '⠀'],
+    ['soft hyphen', '­'],
+    ['NUL', '\u0000'],
+    ['200 lone surrogates', '\uD800'.repeat(200)],
+    ['ideographic space and NBSP mixed with ZWSP', '　 ​'],
+  ])('refuses a name of only invisible characters: %s', (_, name) => {
+    expect(checkEntry({ name }).problems).toEqual([{ field: 'name', message: 'Give the figure a name.' }]);
+  });
+
+  it('keeps a name with one visible character among invisible ones, as typed', () => {
+    expect(checkEntry({ name: '​é​' }).entry?.label.name).toBe('​é​');
+    expect(checkEntry({ name: 'ミク' }).problems).toEqual([]);
+  });
+
+  it('S2: a web link over 2000 characters says so, not that it is no web link', () => {
+    const long = `https://example.com/${'a'.repeat(2000)}`;
+    expect(checkEntry({ name: 'x', links: [long] }).problems).toEqual([{ field: 'links', index: 0, message: 'At most 2000 characters.' }]);
   });
 
   it('counts code points, not UTF-16 units, at every limit', () => {

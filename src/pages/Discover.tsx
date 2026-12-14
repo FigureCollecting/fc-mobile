@@ -326,14 +326,19 @@ export function Discover() {
 
   // ADD-SEARCH U2: a figure no store lists, made from the form in one local write (offline too).
   const createEntry = useCallback(async (input: LabelledFigureInput) => {
+    let created: boolean;
     try {
-      await requireSession().engine.write((store) => store.createLabelledFigure(input));
+      ({ created } = await requireSession().engine.write((store) => store.createLabelledFigure(input)));
     } catch (err) {
-      showToast(`Could not add: ${(err as Error).message}`, 'error');
+      // The member reads a sentence; the log keeps the kind of failure, never what was typed.
+      const e = err as Error & { code?: string };
+      console.warn(`[add-search] create failed: ${[e.name, e.code].filter(Boolean).join(' ')}`);
+      showToast('Could not add the figure. Try again.', 'error');
       throw err;
     }
     setCreating(null);
-    showToast(`Added to ${TAB_LABEL[input.status]}`, 'success');
+    // "Added" only when this save wrote the figure (a re-run of a form already saved writes nothing).
+    if (created) showToast(`Added to ${TAB_LABEL[input.status]}`, 'success');
   }, []);
 
   // The catalog's hits below the local ones, without a figure the local hits already list: any head

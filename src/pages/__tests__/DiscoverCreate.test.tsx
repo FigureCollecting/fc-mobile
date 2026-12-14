@@ -19,7 +19,7 @@ import { headOf } from '../../sync/__tests__/engineSupport';
 import { shownCopies } from '../../sync/occurrences';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { toasts } from '../../stores/toast';
-import { labelHeadId } from '../../storage/labelledFigure';
+import { IntentError } from '../../storage/userStore';
 
 const FIELD = 'Name, character, maker, barcode or MFC link';
 const CREATE = 'Not in the list? Create an entry';
@@ -65,6 +65,12 @@ function setOnline(on: boolean) {
   });
 }
 
+/** The label a minted head carries on the device. */
+async function labelOf(r: LocalRig, head: string) {
+  const rec = await r.store.getFacet(ufFacetKey(head, 'label'));
+  return rec?.value?.op === 'upsert' ? (JSON.parse(rec.value.payload) as Record<string, unknown>) : null;
+}
+
 /** The copies of figures this device minted: a version-5 head (a seeded or catalog head is not one). */
 const labelledCopies = async (r: LocalRig) => shownCopies(await r.store.getView()).filter((c) => c.head_id![14] === '5');
 
@@ -108,8 +114,9 @@ describe('Discover: create an entry when nothing matches', () => {
     expect(r.clients.searchProducts).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'Hatsune Miku Taito' }), expect.anything());
 
     await user.click(within(g).getByRole('button', { name: 'Save as a new figure' }));
-    const head = await labelHeadId('user-a', { name: 'Hatsune Miku', maker: 'Taito' });
-    await waitFor(async () => expect((await labelledCopies(r)).map((c) => [c.head_id, c.status])).toEqual([[head, 'ordered']]));
+    await waitFor(async () => expect((await labelledCopies(r)).map((c) => c.status)).toEqual(['ordered']));
+    const [{ head_id: head }] = await labelledCopies(r);
+    expect(await labelOf(r, head!)).toMatchObject({ name: 'Hatsune Miku', maker: 'Taito' });
     await waitFor(() => expect(toasted()).toContain('success: Added to Ordered'));
     // At once in the local hits of the query still in the field.
     const local = await screen.findByRole('list', { name: 'Search results' });
@@ -229,22 +236,72 @@ describe('Discover: create an entry when nothing matches', () => {
     const save = within(guard()).getByRole('button', { name: 'Save as a new figure' });
     await user.dblClick(save);
     await waitFor(async () => expect(await labelledCopies(r)).toHaveLength(1));
-    const head = await labelHeadId('user-a', { name: 'Gift Prize' });
-    const refs = await r.store.getFacet(ufFacetKey(head, 'refs'));
+    const [{ head_id: head }] = await labelledCopies(r);
+    expect(await labelOf(r, head!)).toMatchObject({ name: 'Gift Prize' });
+    const refs = await r.store.getFacet(ufFacetKey(head!, 'refs'));
     expect(JSON.parse(refs!.value!.payload)).toMatchObject({ links: [{ url: 'https://gift.example/prize/42' }] });
     expect(new Set((await r.store.listOutbox()).map((e) => e.group)).size).toBe(1);
     expect(fetchSpy.mock.calls.filter(([u]) => String(u instanceof Request ? u.url : u).includes('gift.example'))).toEqual([]);
   });
 
-  it('a failed write says so and keeps the form', async () => {
+  it('S5 + M23: a failed write says so in plain words (the cause only in the log), and a second Save then writes', async () => {
     const r = await seeded();
-    vi.spyOn(r.store, 'createLabelledFigure').mockRejectedValue(new Error('quota exceeded'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const real = r.store.createLabelledFigure.bind(r.store);
+    vi.spyOn(r.store, 'createLabelledFigure').mockRejectedValueOnce(new IntentError('invalid_entry', 'the figure would have 11 links')).mockImplementation(real);
     renderWithProviders(<Discover />);
     const user = await openCreate('Gift');
     await user.click(within(form()).getByRole('button', { name: 'Next' }));
     await user.click(within(guard()).getByRole('button', { name: 'Save as a new figure' }));
-    await waitFor(() => expect(toasted()).toContain('error: Could not add: quota exceeded'));
-    expect(within(guard()).getByRole('button', { name: 'Save as a new figure' })).toBeEnabled();
+    await waitFor(() => expect(toasted()).toContain('error: Could not add the figure. Try again.'));
+    expect(toasted().join(' ')).not.toContain('11 links');
+    expect(warn).toHaveBeenCalledWith('[add-search] create failed: IntentError invalid_entry');
+    expect(String(warn.mock.calls)).not.toContain('Gift');
+    await user.click(within(guard()).getByRole('button', { name: 'Save as a new figure' }));
+    await waitFor(async () => expect(await labelledCopies(r)).toHaveLength(1));
+    await waitFor(() => expect(toasted()).toContain('success: Added to Owned'));
+  });
+
+  it('M31 + B1: two forms in one visit, the same name, make two figures', async () => {
+    const r = await seeded();
+    renderWithProviders(<Discover />);
+    const user = await paste('Gifted Prize');
+    for (let i = 0; i < 2; i++) {
+      await user.click(await screen.findByRole('button', { name: CREATE }));
+      await user.click(within(form()).getByRole('button', { name: 'Next' }));
+      await user.click(within(guard()).getByRole('button', { name: 'Save as a new figure' }));
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Is it one of these?' })).toBeNull());
+    }
+    await waitFor(async () => expect(new Set((await labelledCopies(r)).map((c) => c.head_id)).size).toBe(2));
+  });
+
+  it('S4: no "Added" when the write made nothing (a re-run of a form already saved)', async () => {
+    const r = await seeded();
+    vi.spyOn(r.store, 'createLabelledFigure').mockResolvedValue({ headId: 'h', occId: 'o', created: false });
+    renderWithProviders(<Discover />);
+    const user = await openCreate('Gift');
+    await user.click(within(form()).getByRole('button', { name: 'Next' }));
+    const before = toasted().length;
+    await user.click(within(guard()).getByRole('button', { name: 'Save as a new figure' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Is it one of these?' })).toBeNull());
+    expect(toasted().slice(before)).toEqual([]);
+  });
+
+  it('M25 + M26: at most 3 local candidates, and a catalog card already listed locally is not listed twice', async () => {
+    const r = await localRig();
+    await seedFigures(
+      r,
+      Array.from({ length: 5 }, (_, i) => ({ title: `Rem Figure ${i}`, manufacturer: 'Good Smile Company' })),
+    );
+    r.clients.searchProducts.mockResolvedValue(create(SearchProductsResponseSchema, { products: [card(0, 'Rem Figure 0'), card(30, 'Rem Catalog Only')] }));
+    renderWithProviders(<Discover />);
+    const user = await openCreate('Rem Figure');
+    await user.click(within(form()).getByRole('button', { name: 'Next' }));
+    const g = guard();
+    expect(await within(g).findByRole('button', { name: 'Rem Catalog Only' })).toBeInTheDocument();
+    const [local, catalog] = within(g).getAllByRole('list');
+    expect(within(local!).getAllByRole('button')).toHaveLength(3);
+    expect(within(catalog!).getAllByRole('button').map((b) => b.textContent)).toEqual(['Rem Catalog Only']);
   });
 
   it('goes back from the guard to the form, keeping what was typed, and closes', async () => {

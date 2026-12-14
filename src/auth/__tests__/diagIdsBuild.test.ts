@@ -13,6 +13,7 @@ import { DIAG_IDS_CLEAR_KEY, DIAG_IDS_KEY, diagIdsClearPending, diagIdsOn, diagI
 import { originTracesMayLeave } from '../originTraceGate';
 import { addTraceHeader, dropTraceIfOff, kActionTrace, newTraceId, traceInterceptor } from '../trace';
 import { APP_ORIGIN } from './fakes';
+import { stubTimeZone } from '../../test/diagIdsBuild';
 import { World } from './world';
 
 const TRACEPARENT = /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/;
@@ -21,7 +22,11 @@ const COMPARE = { seed: { case: 'gtin14' as const, value: '04580416940269' }, no
 
 const build = (on: boolean) => vi.stubEnv('VITE_DIAG_IDS', on ? 'true' : undefined);
 
-beforeEach(() => build(false));
+// A phone whose region defaults ids on (LG-M1), whatever zone the host runs in.
+beforeEach(() => {
+  build(false);
+  stubTimeZone('America/Chicago');
+});
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();

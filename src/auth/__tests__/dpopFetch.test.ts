@@ -189,6 +189,9 @@ describe('trace context: a random traceparent on our own API, and nowhere else',
       'https://images.figurecollecting.com/d/abc.webp',
       'https://auth.mindsignals1.com/application/o/token/',
       '//images.figurecollecting.com/d/abc.webp',
+      // CHAL1 S2: another origin's /api/ path: the origin check alone must stop these (mutant M26)
+      'https://images.figurecollecting.com/api/x',
+      'https://auth.mindsignals1.com/api/v3/core/users/me/',
     ]) {
       await expect(tab.fetch(url)).rejects.toBeInstanceOf(NetworkError);
     }
@@ -200,6 +203,8 @@ describe('trace context: a random traceparent on our own API, and nowhere else',
       'https://images.figurecollecting.com/d/abc.webp',
       'https://auth.mindsignals1.com/application/o/token/',
       'https://images.figurecollecting.com/d/abc.webp',
+      'https://images.figurecollecting.com/api/x',
+      'https://auth.mindsignals1.com/api/v3/core/users/me/',
       `${APP_ORIGIN}/assets/app.js`,
       `${APP_ORIGIN}/apix/auth/session`,
       `${APP_ORIGIN}/api`,

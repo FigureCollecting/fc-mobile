@@ -76,6 +76,7 @@ describe('the privacy text (src/content/privacy.md)', () => {
       'Your collection',
       'Pictures',
       'Server logs',
+      'Diagnostic ids',
       'Where it is kept',
       'What we never do',
       'Getting an account',
@@ -92,7 +93,40 @@ describe('the privacy text (src/content/privacy.md)', () => {
   it('names the contact address where it tells the reader to write, and no other address', () => {
     const withAddress = PRIVACY.sections.filter((s) => JSON.stringify(s.blocks).includes(CONTACT_ADDRESS)).map((s) => s.heading);
     expect(withAddress).toEqual(['A copy of your data, or deleting it', 'Contact']);
-    expect(FILE.match(/[\w.+-]+@[\w.-]+\.\w+/g)).toEqual([CONTACT_ADDRESS, CONTACT_ADDRESS]);
+    expect(FILE.match(/[\w.+-]+@[\w.-]+\.\w+/g)).toEqual([CONTACT_ADDRESS, CONTACT_ADDRESS, CONTACT_ADDRESS]);
+  });
+
+  // LG-M1: the diagnostic ids, in the words Ross approved on 11-14 (LGMOB desk item), the regional default, and
+  // the Art. 21(4) objection line.
+  it('carries the approved diagnostic ids paragraph verbatim, then the regional default', () => {
+    expect(PRIVACY.sections.find((s) => s.heading === 'Diagnostic ids')!.blocks).toEqual([
+      {
+        kind: 'p',
+        text: 'The app adds a random id to its requests to our own servers and to each change you make, so we can trace a problem. A new id is made for each sync, each online search or lookup, and each action (changes you make together share one). The id is made from nothing about your phone or your account, but our servers log it next to the request it arrived with, which they already link to your account. We use it only to find and fix faults, never for analytics or advertising. The id for a change stays on your phone with that change only until that change has synced. It is seen only by our services and, in transit, by our network provider (Cloudflare). You can turn it off in Settings, under Privacy, on each device; that stops new ids and removes them from every change on that device not yet sent, but not the normal log our servers keep of every request, which includes your account and IP address.',
+      },
+      {
+        kind: 'p',
+        text: 'If your device is set to a time zone in the EU, Norway, Iceland or Liechtenstein, or to one that names no place, the ids start off, and the app asks whether you want them on.',
+      },
+    ]);
+  });
+
+  it('tells the reader they can object to a use based on legitimate interests, at the contact address', () => {
+    expect(JSON.parse(section('Contact'))).toContainEqual({
+      kind: 'p',
+      text: `You can object to any use of your data based on our legitimate interests by writing to ${CONTACT_ADDRESS}.`,
+    });
+  });
+
+  it('says the central log copy exists now, for 14 days or less when it fills, not that it is being added', () => {
+    const logs = section('Server logs');
+    expect(logs).not.toMatch(/We are adding|will be kept/);
+    expect(logs).toMatch(/central copy of these logs/);
+    expect(logs).toMatch(/kept for 14 days, or less if it reaches its size limit/);
+  });
+
+  it('is the version of 13 December 2026', () => {
+    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 13 December 2026.' }]);
   });
 
   // Challenge round 1: sentences that were false or said less than is recorded. Each is pinned by what it must

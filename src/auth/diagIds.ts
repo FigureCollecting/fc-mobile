@@ -1,7 +1,12 @@
 // The "Diagnostic ids" switch: whether this device adds random diagnostic ids (trace.ts) to its
 // requests to our servers. The choice is kept per device in localStorage, never synced to the
-// account, and survives sign-out like the theme. Only a choice that differs from the default is
-// stored; no key means the default, which lives in diagIdsDefault() alone.
+// account, and survives sign-out like the theme. Every choice is stored, on as well as off, so it
+// outlives a change of default; no key means no choice, and the default lives in diagIdsDefault() alone.
+//
+// The default depends on the time zone the phone reports (Ross 11-14, "EU a"): off in the EU and the
+// EEA, and wherever the zone cannot be told; on elsewhere. The zone is read on the phone for this and
+// never sent for it. Where the default is off and no choice is stored, the app asks once, in one line
+// (diagIdsAskDue): yes stores on, no stores off, exactly as the switch does.
 //
 // diagIdsOn() reads storage on every call, with no cache, so a choice saved in any tab applies to
 // the next request in every tab. The one exception: while this page's last write was refused
@@ -27,6 +32,36 @@ export const DIAG_IDS_CLEAR_KEY = 'fc-diag-ids-clear-pending';
 const OFF = 'off';
 const ON = 'on';
 
+/**
+ * Where ids are off by default: the time zones of the EU27, Norway, Iceland and Liechtenstein, their
+ * outlying parts (Canaries, Madeira, Azores, Ceuta, northern Cyprus zone, Büsingen, Åland, Svalbard and
+ * Jan Mayen) and the EU's outermost regions in the Caribbean, South America and the Indian Ocean, with the
+ * old one-word names some browsers still report for them. Not Switzerland, the UK, Gibraltar, the Faroes,
+ * Monaco, Andorra, San Marino, the Vatican or Saint-Barthélemy, which are outside both.
+ */
+const EU_EEA_ZONES: ReadonlySet<string> = new Set([
+  'Europe/Vienna', 'Europe/Brussels', 'Europe/Sofia', 'Europe/Zagreb', 'Asia/Nicosia', 'Asia/Famagusta', 'Europe/Nicosia',
+  'Europe/Prague', 'Europe/Copenhagen', 'Europe/Tallinn', 'Europe/Helsinki', 'Europe/Mariehamn', 'Europe/Paris',
+  'Europe/Berlin', 'Europe/Busingen', 'Europe/Athens', 'Europe/Budapest', 'Europe/Dublin', 'Eire', 'Europe/Rome',
+  'Europe/Riga', 'Europe/Vilnius', 'Europe/Luxembourg', 'Europe/Malta', 'Europe/Amsterdam', 'Europe/Warsaw', 'Poland',
+  'Europe/Lisbon', 'Portugal', 'Atlantic/Azores', 'Atlantic/Madeira', 'Europe/Bucharest', 'Europe/Bratislava',
+  'Europe/Ljubljana', 'Europe/Madrid', 'Africa/Ceuta', 'Atlantic/Canary', 'Europe/Stockholm',
+  'Europe/Oslo', 'Arctic/Longyearbyen', 'Atlantic/Jan_Mayen', 'Atlantic/Reykjavik', 'Iceland', 'Europe/Vaduz',
+  'America/Guadeloupe', 'America/Martinique', 'America/Cayenne', 'Indian/Reunion', 'Indian/Mayotte', 'America/Marigot',
+]);
+
+/** A zone that names no place: UTC, GMT, Etc/*, and the one-word or abbreviated ones (CET, EET, Zulu…). */
+const NO_PLACE = /^Etc\/|^[^/]*$/;
+
+/** The time zone this phone reports, or undefined when it reports none or Intl fails. Read here, never sent. */
+function deviceTimeZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The Settings wording, in one place because it may still change. */
 export const DIAG_IDS_TEXT = {
   label: 'Diagnostic ids',
@@ -35,11 +70,23 @@ export const DIAG_IDS_TEXT = {
   hint: 'Set for this device only.',
   unsaved: "This browser can't save the choice",
   privacyLink: 'How we use your data',
+  /** Get Started, where ids are on (approved 11-14). */
+  getStarted: 'No ads or analytics. Random ids help us fix sync problems; you can turn them off in Settings.',
+  /** Get Started, where ids are off: the approved line's first sentence alone, so it never says they are on. */
+  getStartedOff: 'No ads or analytics.',
+  /** The one-line ask where the region default is off (LG-M1). */
+  ask: 'Random ids help us fix sync problems. Turn them on for this device?',
+  askYes: 'Turn on',
+  askNo: 'No thanks',
 } as const;
 
-/** The default when this device has made no choice. The only place it is decided. */
+/**
+ * The default when this device has made no choice. The only place it is decided: off where the phone's time zone
+ * is in the EU or the EEA, names no place, or cannot be read; on elsewhere. Read at each call.
+ */
 export function diagIdsDefault(): boolean {
-  return true;
+  const zone = deviceTimeZone();
+  return zone !== undefined && !EU_EEA_ZONES.has(zone) && !NO_PLACE.test(zone);
 }
 
 /** The last choice made on this page, and whether storage took it. */
@@ -66,12 +113,34 @@ export function setDiagIds(on: boolean): void {
   chosen = on;
   if (!on) markClearOwed();
   try {
-    if (on === diagIdsDefault()) localStorage.removeItem(DIAG_IDS_KEY);
-    else localStorage.setItem(DIAG_IDS_KEY, on ? ON : OFF);
+    localStorage.setItem(DIAG_IDS_KEY, on ? ON : OFF);
     saved = true;
   } catch {
     saved = false;
   }
+}
+
+/**
+ * Whether to show the one-line ask: a build with ids, a phone whose region default is off, no choice stored (or
+ * held on this page because storage refused it). Answering stores a choice, so the ask does not come back. A storage
+ * that cannot be read says nothing against it, so the ask is due there until it is answered on this page.
+ */
+export function diagIdsAskDue(): boolean {
+  if (!diagIdsEnabled() || !saved || diagIdsDefault()) return false;
+  try {
+    const stored = localStorage.getItem(DIAG_IDS_KEY);
+    return stored !== ON && stored !== OFF;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The ask's answer is a choice like the switch's: yes stores on, no stores off (and owes the clear an off owes), so a
+ * refusal stays a refusal wherever the phone goes next.
+ */
+export function answerDiagIdsAsk(yes: boolean): void {
+  setDiagIds(yes);
 }
 
 /** False while the last choice is held in memory only, because this browser would not store it. */

@@ -34,7 +34,7 @@ describe('Privacy page', () => {
   it('makes each contact address a mail link, and has no other link in the text', () => {
     renderWithProviders(<Privacy />, { initialPath: '/privacy' });
     const links = within(screen.getByRole('article')).getAllByRole('link');
-    expect(links).toHaveLength(2);
+    expect(links).toHaveLength(3);
     for (const link of links) {
       expect(link).toHaveAttribute('href', `mailto:${CONTACT_ADDRESS}`);
       expect(link).toHaveTextContent(CONTACT_ADDRESS);

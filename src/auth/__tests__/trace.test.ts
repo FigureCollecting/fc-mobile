@@ -121,6 +121,21 @@ describe('the Diagnostic ids switch', () => {
     return headers.get('traceparent');
   };
 
+  // CHAL1 S2 (mutant M26): the origin check alone stops another origin's /api/ path, the image host's included.
+  it('on: addTraceHeader adds none to another origin, even on an /api/ path', () => {
+    for (const url of [
+      'https://images.figurecollecting.com/api/x',
+      'https://auth.mindsignals1.com/api/v3/core/users/me/',
+      `${APP_ORIGIN}.evil.example/api/auth/devices`,
+      'http://localhost:9/api/auth/devices',
+    ]) {
+      const headers = new Headers();
+      addTraceHeader(headers, new URL(url), APP_ORIGIN);
+      expect(headers.get('traceparent'), url).toBeNull();
+    }
+    expect(plainCall()).toMatch(TRACEPARENT);
+  });
+
   it('off: a Connect call has no traceparent, and addTraceHeader adds none to /api/auth/devices', () => {
     setDiagIds(false);
     expect(connectCall()).toBeNull();

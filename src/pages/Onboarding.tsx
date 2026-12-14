@@ -3,6 +3,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Link } from 'wouter';
 import { PRIVACY_LINK_LABEL } from '../content/privacyText';
 import { PageDots } from '../components/ui/PageDots';
+import { DiagIdsAsk } from '../components/ui/DiagIdsAsk';
+import { DIAG_IDS_TEXT, diagIdsOn } from '../auth/diagIds';
 import { Style } from '../styles/Style';
 
 interface OnboardingProps {
@@ -59,6 +61,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
   const [page, setPage] = useState(0);
   const [direction, setDirection] = useState(0);
   const [inviteNote, setInviteNote] = useState(false);
+  const [diagIds, setDiagIdsShown] = useState(diagIdsOn);
   const constraintsRef = useRef<HTMLDivElement>(null);
   const isLast = page === SCREENS.length - 1;
 
@@ -163,6 +166,13 @@ export function Onboarding({ onComplete }: OnboardingProps) {
       {/* Dot indicators */}
       <div class="onboarding__footer">
         <PageDots total={SCREENS.length} active={page} onDotClick={goTo} />
+        {/* LG-M1: on Get Started, what the diagnostic ids are, saying they are on only where they are. */}
+        {isLast && (
+          <>
+            <p class="onboarding__ids">{diagIds ? DIAG_IDS_TEXT.getStarted : DIAG_IDS_TEXT.getStartedOff}</p>
+            <DiagIdsAsk on={diagIds} onAnswer={() => setDiagIdsShown(diagIdsOn())} />
+          </>
+        )}
         <Link class="onboarding__privacy" href="/privacy">
           {PRIVACY_LINK_LABEL}
         </Link>
@@ -364,6 +374,16 @@ const styles = `
   .onboarding__footer {
     flex-shrink: 0;
     padding-bottom: var(--space-6);
+  }
+
+  .onboarding__ids {
+    max-width: 22rem;
+    margin: var(--space-3) auto 0;
+    padding: 0 var(--space-4);
+    font-size: var(--font-sm);
+    line-height: var(--line-height-normal);
+    color: var(--text-secondary);
+    text-align: center;
   }
 
   .onboarding__privacy {

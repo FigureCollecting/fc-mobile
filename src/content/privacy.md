@@ -1,6 +1,6 @@
 # Privacy
 
-Version of 18 November 2026.
+Version of 13 December 2026.
 
 ## Who runs this
 
@@ -60,7 +60,13 @@ The app cannot upload a photo today. The only file it accepts is the collection 
 
 Our servers write a log line for each request. The web server that serves the app logs the time, the address asked for, the result and its size, the page that linked to it (the referrer), your browser's name and version (the user agent) and your IP address. The server behind the app logs the time, what was asked for, the result and the network address it came from. The sign-in server's lines also carry your sign-in name. These lines stay on the server that wrote them and are overwritten as the log fills up.
 
-We are adding one central copy of these logs so we can trace a problem. It will be kept for 14 days. In that copy IP addresses are cut short, email addresses are masked, and requests are marked with a request id, not with account details.
+We also keep one central copy of these logs so we can trace a problem. It is kept for 14 days, or less if it reaches its size limit. In that copy IP addresses are cut short, email addresses are masked, and requests are marked with a request id, not with account details.
+
+## Diagnostic ids
+
+The app adds a random id to its requests to our own servers and to each change you make, so we can trace a problem. A new id is made for each sync, each online search or lookup, and each action (changes you make together share one). The id is made from nothing about your phone or your account, but our servers log it next to the request it arrived with, which they already link to your account. We use it only to find and fix faults, never for analytics or advertising. The id for a change stays on your phone with that change only until that change has synced. It is seen only by our services and, in transit, by our network provider (Cloudflare). You can turn it off in Settings, under Privacy, on each device; that stops new ids and removes them from every change on that device not yet sent, but not the normal log our servers keep of every request, which includes your account and IP address.
+
+If your device is set to a time zone in the EU, Norway, Iceland or Liechtenstein, or to one that names no place, the ids start off, and the app asks whether you want them on.
 
 ## Where it is kept
 
@@ -91,5 +97,7 @@ Write to privacy@figurecollecting.com from the email address on your account. Ro
 ## Contact
 
 Questions, objections or anything that looks wrong: privacy@figurecollecting.com.
+
+You can object to any use of your data based on our legitimate interests by writing to privacy@figurecollecting.com.
 
 If this page changes, the date at the top changes with it.

@@ -28,7 +28,7 @@ import { renderWithProviders } from '../../test/testUtils';
 import { useAuthStore } from '../../stores/auth';
 import { DIAG_IDS_KEY, DIAG_IDS_TEXT, diagIdsClearPending, diagIdsDefault, diagIdsOn, setDiagIds } from '../../auth/diagIds';
 import { localSession, type LocalSession } from '../../local/session';
-import { inDiagIdsBuild } from '../../test/diagIdsBuild';
+import { inDiagIdsBuild, stubTimeZone } from '../../test/diagIdsBuild';
 
 const mockedGetCacheStats = getCacheStats as unknown as ReturnType<typeof vi.fn>;
 
@@ -289,6 +289,65 @@ describe('Settings privacy: the Diagnostic ids switch', () => {
       hint: 'Set for this device only.',
       unsaved: "This browser can't save the choice",
       privacyLink: 'How we use your data',
+      getStarted: 'No ads or analytics. Random ids help us fix sync problems; you can turn them off in Settings.',
+      getStartedOff: 'No ads or analytics.',
+      ask: 'Random ids help us fix sync problems. Turn them on for this device?',
+      askYes: 'Turn on',
+      askNo: 'No thanks',
+    });
+  });
+
+  // LG-M1: where the region default is off and nothing is stored, the Privacy section carries the one-line ask.
+  describe('the one-line ask (EU/EEA default off)', () => {
+    const askGroup = () => screen.queryByRole('group', { name: DIAG_IDS_TEXT.ask });
+
+    it('shows in the Privacy section, above an off switch, where the default is off', () => {
+      stubTimeZone('Europe/Berlin');
+      renderWithProviders(<Settings />, { initialPath: '/settings' });
+      const section = screen.getByRole('heading', { name: 'Privacy' }).closest('section')!;
+      expect(section).toContainElement(askGroup());
+      expect(diagSwitch()).toHaveAttribute('aria-checked', 'false');
+    });
+
+    it('is absent where the default is on, and where a choice is stored', () => {
+      const first = renderWithProviders(<Settings />, { initialPath: '/settings' });
+      expect(askGroup()).toBeNull();
+      first.unmount();
+      stubTimeZone('Europe/Berlin');
+      localStorage.setItem(DIAG_IDS_KEY, 'off');
+      renderWithProviders(<Settings />, { initialPath: '/settings' });
+      expect(askGroup()).toBeNull();
+    });
+
+    it('yes turns the switch on at once and the ask goes', async () => {
+      stubTimeZone('Europe/Berlin');
+      renderWithProviders(<Settings />, { initialPath: '/settings' });
+      await userEvent.setup().click(screen.getByRole('button', { name: DIAG_IDS_TEXT.askYes }));
+      expect(diagSwitch()).toHaveAttribute('aria-checked', 'true');
+      expect(diagIdsOn()).toBe(true);
+      expect(askGroup()).toBeNull();
+    });
+
+    it('no stores off, leaves the switch off, and the ask goes; the switch stays off in an on-zone', async () => {
+      stubTimeZone('Europe/Berlin');
+      const first = renderWithProviders(<Settings />, { initialPath: '/settings' });
+      await userEvent.setup().click(screen.getByRole('button', { name: DIAG_IDS_TEXT.askNo }));
+      expect(diagSwitch()).toHaveAttribute('aria-checked', 'false');
+      expect(localStorage.getItem(DIAG_IDS_KEY)).toBe('off');
+      expect(askGroup()).toBeNull();
+      first.unmount();
+      stubTimeZone('America/New_York');
+      renderWithProviders(<Settings />, { initialPath: '/settings' });
+      expect(diagSwitch()).toHaveAttribute('aria-checked', 'false');
+      expect(askGroup()).toBeNull();
+    });
+
+    it('a tap on the switch is a choice: the ask goes with it', async () => {
+      stubTimeZone('Europe/Berlin');
+      renderWithProviders(<Settings />, { initialPath: '/settings' });
+      await userEvent.setup().click(diagSwitch());
+      expect(diagSwitch()).toHaveAttribute('aria-checked', 'true');
+      expect(askGroup()).toBeNull();
     });
   });
 
@@ -325,7 +384,7 @@ describe('Settings privacy: the Diagnostic ids switch', () => {
     renderWithProviders(<Settings />, { initialPath: '/settings' });
     expect(diagSwitch()).toHaveAttribute('aria-checked', 'false');
     await user.click(diagSwitch());
-    expect(localStorage.getItem(DIAG_IDS_KEY)).toBeNull();
+    expect(localStorage.getItem(DIAG_IDS_KEY)).toBe('on');
     expect(diagIdsOn()).toBe(true);
     expect(diagSwitch()).toHaveAttribute('aria-checked', 'true');
   });
@@ -345,7 +404,7 @@ describe('Settings privacy: the Diagnostic ids switch', () => {
     await user.click(diagSwitch());
     expect(screen.queryByText(DIAG_IDS_TEXT.unsaved)).toBeNull();
     expect(diagSwitch()).toHaveAttribute('aria-checked', 'true');
-    expect(localStorage.getItem(DIAG_IDS_KEY)).toBeNull();
+    expect(localStorage.getItem(DIAG_IDS_KEY)).toBe('on');
   });
 
   it("still says the choice is not saved after leaving Settings and coming back", async () => {

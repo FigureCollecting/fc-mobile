@@ -18,7 +18,8 @@ vi.mock('../../sync/browser', async () => {
 
 import { Onboarding } from '../Onboarding';
 import { PRIVACY_LINK_LABEL } from '../../content/privacyText';
-import { DIAG_IDS_TEXT } from '../../auth/diagIds';
+import { DIAG_IDS_TEXT, diagIdsOn } from '../../auth/diagIds';
+import { inDiagIdsBuild, stubTimeZone } from '../../test/diagIdsBuild';
 import { LEGACY_SCREENS_ENABLED } from '../../config/features';
 import { App } from '../../app';
 import { renderWithProviders } from '../../test/testUtils';
@@ -177,5 +178,77 @@ describe('Onboarding page', () => {
       expect(mfc).toMatch(/import/i);
       expect(mfc).toMatch(/export/i);
     });
+  });
+});
+
+// LG-M1: the Get Started screen says what the ids are, next to the /privacy link, and only what is true on this device.
+describe('Get Started: the diagnostic ids line', () => {
+  const footer = () => document.querySelector('.onboarding__footer')!;
+  const askGroup = () => screen.queryByRole('group', { name: DIAG_IDS_TEXT.ask });
+  async function toGetStarted() {
+    const user = userEvent.setup();
+    renderWithProviders(<Onboarding onComplete={() => {}} />, { initialPath: '/' });
+    await user.click(screen.getAllByRole('tab')[3]!);
+    await screen.findByRole('button', { name: /create account/i });
+    return user;
+  }
+
+  describe('in the shipped build (ids on)', () => {
+    inDiagIdsBuild();
+
+    it('shows the approved line, verbatim, beside the privacy link, on Get Started only', async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<Onboarding onComplete={() => {}} />, { initialPath: '/' });
+      for (const dot of screen.getAllByRole('tab').slice(0, 3)) {
+        await user.click(dot);
+        expect(screen.queryByText(DIAG_IDS_TEXT.getStarted)).toBeNull();
+      }
+      await user.click(screen.getAllByRole('tab')[3]!);
+      const line = await screen.findByText(
+        'No ads or analytics. Random ids help us fix sync problems; you can turn them off in Settings.',
+      );
+      expect(footer()).toContainElement(line);
+      expect(footer()).toContainElement(screen.getByRole('link', { name: PRIVACY_LINK_LABEL }));
+      expect(askGroup()).toBeNull();
+    });
+
+    it('where the region default is off: "No ads or analytics." and the one-line ask; yes swaps in the approved line', async () => {
+      stubTimeZone('Europe/Berlin');
+      const user = await toGetStarted();
+      expect(footer()).toHaveTextContent(DIAG_IDS_TEXT.getStartedOff);
+      expect(screen.queryByText(DIAG_IDS_TEXT.getStarted)).toBeNull();
+      expect(footer()).toContainElement(askGroup());
+      await user.click(screen.getByRole('button', { name: DIAG_IDS_TEXT.askYes }));
+      expect(askGroup()).toBeNull();
+      expect(screen.getByText(DIAG_IDS_TEXT.getStarted)).toBeInTheDocument();
+      expect(diagIdsOn()).toBe(true);
+    });
+
+    it('no thanks keeps the short line and the ids off', async () => {
+      stubTimeZone('Europe/Berlin');
+      const user = await toGetStarted();
+      await user.click(screen.getByRole('button', { name: DIAG_IDS_TEXT.askNo }));
+      expect(askGroup()).toBeNull();
+      expect(screen.getByText(DIAG_IDS_TEXT.getStartedOff)).toBeInTheDocument();
+      expect(diagIdsOn()).toBe(false);
+      expect(localStorage.getItem('fc-diag-ids')).toBe('off');
+    });
+
+    it('this device turned ids off: the short line, no ask', async () => {
+      localStorage.setItem('fc-diag-ids', 'off');
+      await toGetStarted();
+      expect(screen.getByText(DIAG_IDS_TEXT.getStartedOff)).toBeInTheDocument();
+      expect(screen.queryByText(DIAG_IDS_TEXT.getStarted)).toBeNull();
+      expect(askGroup()).toBeNull();
+    });
+  });
+
+  it('a build without ids: the short line alone, no ask', async () => {
+    stubTimeZone('Europe/Berlin');
+    await toGetStarted();
+    expect(screen.getByText(DIAG_IDS_TEXT.getStartedOff)).toBeInTheDocument();
+    expect(screen.queryByText(DIAG_IDS_TEXT.getStarted)).toBeNull();
+    expect(askGroup()).toBeNull();
+    vi.restoreAllMocks();
   });
 });

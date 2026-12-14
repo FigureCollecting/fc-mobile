@@ -1,7 +1,7 @@
 import { useLocation } from 'wouter';
 import { hapticLight } from '../../utils/haptics';
 import { useChromeStore } from '../../stores/chrome';
-import { addAllowed, closeAdd, openAdd, useAddStore } from '../../stores/add';
+import { addAllowed, closeAdd, openAdd, requestFindFocus, useAddStore } from '../../stores/add';
 import { BottomSheet } from '../ui/BottomSheet';
 import { LEGACY_SCREENS_ENABLED } from '../../config/features';
 import { Style } from '../../styles/Style';
@@ -105,11 +105,12 @@ function AddSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
           </svg>
           <span>Import your MFC export</span>
         </button>
-        <button class="add-sheet__option" type="button" onClick={() => go('/discover')}>
+        <button class="add-sheet__option" type="button" onClick={() => { requestFindFocus(); go('/discover'); }}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--brand-400)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 6v12M8 6v12M11 6v12M15 6v12M19 6v12" />
+            <circle cx="11" cy="11" r="7" />
+            <path d="M21 21l-4.35-4.35" />
           </svg>
-          <span>Look up a barcode</span>
+          <span>Find or add a figure</span>
         </button>
         <Style css={`
           .add-sheet { display: flex; flex-direction: column; gap: var(--space-1); padding-bottom: var(--space-4); }

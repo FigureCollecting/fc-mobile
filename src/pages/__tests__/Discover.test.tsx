@@ -1,11 +1,19 @@
-// Search and add (WK-15): on-device search over the user's figures (offline too), 'add to
-// collection' from a result, and a barcode lookup through Compare, which is online only.
+// Search and add (WK-15, ADD-SEARCH U1): one field. On-device search over the user's figures
+// (offline too, each word in some field), 'add to collection' from a result, catalog search, and
+// an exact lookup of a barcode or MFC link through GetProducts, which is online only.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook, screen, waitFor, within } from '@testing-library/preact';
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { CompareResponseSchema, ProductCardSchema, SearchProductsResponseSchema, occFacetKey, type ProductCard } from '@figurecollecting/fc-api-contract';
+import {
+  GetProductsResponseSchema,
+  ProductCardSchema,
+  SearchProductsResponseSchema,
+  occFacetKey,
+  type GetProductsRequest,
+  type ProductCard,
+} from '@figurecollecting/fc-api-contract';
 
 vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
 
@@ -17,10 +25,22 @@ import { localSession } from '../../local/session';
 import { headOf } from '../../sync/__tests__/engineSupport';
 import { shownCopies } from '../../sync/occurrences';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
-import { toGtin14 } from '../../hooks/useBarcodeLookup';
 import { toasts } from '../../stores/toast';
+import { offerJog, useJogStore } from '../../stores/jog';
+import { requestFindFocus, useAddStore } from '../../stores/add';
+import { TAB_LABEL } from '../../components/collection/holdings';
 
 const toasted = () => toasts.value.map((t) => `${t.type}: ${t.message}`);
+
+/** The add preview sheet (SEARCH-TAP a): one figure, and Owned / Ordered / Wished. */
+const preview = () => screen.getByRole('group', { name: /^Add / });
+
+/** The preview once its add buttons take taps (B1: not while it is still opening under the finger). */
+async function armedSheet(): Promise<HTMLElement> {
+  const sheet = await screen.findByRole('group', { name: /^Add / });
+  await waitFor(() => expect(sheet).toHaveAttribute('data-armed', 'true'));
+  return sheet;
+}
 
 afterEach(() => {
   localSession.value = undefined;
@@ -35,9 +55,20 @@ async function seeded(): Promise<LocalRig> {
   return r;
 }
 
+/** ADD-SEARCH U1: the one field's placeholder. */
+const FIELD = 'Name, character, maker, barcode or MFC link';
+
 async function searchFor(q: string) {
   const user = userEvent.setup();
-  await user.type(screen.getByPlaceholderText(/search your figures/i), q);
+  await user.type(screen.getByPlaceholderText(FIELD), q);
+  return user;
+}
+
+/** Pastes text into the field at once, as a paste does (one input event). */
+async function paste(q: string) {
+  const user = userEvent.setup();
+  await user.click(screen.getByPlaceholderText(FIELD));
+  await user.paste(q);
   return user;
 }
 
@@ -64,8 +95,60 @@ describe('Discover: search on the device', () => {
   it('shows the search field and what it searches', async () => {
     await seeded();
     renderWithProviders(<Discover />);
-    expect(screen.getByPlaceholderText(/search your figures/i)).toBeInTheDocument();
-    expect(screen.getByText(/search your collection by name, maker, character, series or JAN/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(FIELD)).toBeInTheDocument();
+    expect(screen.getByText('Find a figure in your collection or the catalog by its name, character, maker, barcode or MFC link.')).toBeInTheDocument();
+    // ADD-SEARCH: one field; the separate barcode box is gone.
+    expect(screen.queryByLabelText('Barcode')).toBeNull();
+  });
+
+  it('ADD-SEARCH: shows what the field finds only while it is empty', async () => {
+    await seeded();
+    renderWithProviders(<Discover />);
+    const hint = 'Find a figure in your collection or the catalog by its name, character, maker, barcode or MFC link.';
+    const user = await paste('https://example.com/x');
+    expect(screen.queryByText(hint)).toBeNull();
+    await user.clear(screen.getByPlaceholderText(FIELD));
+    await user.click(document.body);
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+  });
+
+  it('ADD-SEARCH: takes the focus when the Add sheet sent the user here, and only then', async () => {
+    await seeded();
+    const first = renderWithProviders(<Discover />);
+    expect(screen.getByPlaceholderText(FIELD)).not.toHaveFocus();
+    first.unmount();
+    requestFindFocus();
+    renderWithProviders(<Discover />);
+    expect(screen.getByPlaceholderText(FIELD)).toHaveFocus();
+    expect(useAddStore.getState().focusFind).toBe(false);
+  });
+
+  it('ADD-SEARCH: finds "miku taito", a figure whose name has Miku and whose maker is Taito', async () => {
+    const r = await localRig();
+    await seedFigures(r, [
+      { title: 'Hatsune Miku Coreful Figure', manufacturer: 'Taito' },
+      { title: 'Hatsune Miku: Deep Sea Girl', manufacturer: 'Good Smile Company' },
+    ]);
+    renderWithProviders(<Discover />);
+    await searchFor('miku taito');
+    const items = within(await screen.findByRole('list', { name: 'Search results' })).getAllByRole('listitem');
+    expect(items.map((i) => i.querySelector('.discover-results__name')?.textContent)).toEqual(['Hatsune Miku Coreful Figure']);
+  });
+
+  it('ADD-SEARCH: typing never moves the camera (no jog, look, depth, tilt or reset of an offered case)', async () => {
+    await seeded();
+    const target = { start: vi.fn(() => true), aim: vi.fn(), stop: vi.fn(), reset: vi.fn() };
+    const withdraw = offerJog(target);
+    try {
+      renderWithProviders(<Discover />);
+      const user = await searchFor('miku 1/7 ←→↑↓');
+      await user.keyboard('{ArrowLeft}{ArrowRight}{ArrowUp}{ArrowDown}{Home}{End}{PageUp}{PageDown} {Enter}');
+      await screen.findByText(/no figure in your collection matches/i);
+      for (const fn of Object.values(target)) expect(fn).not.toHaveBeenCalled();
+      expect(useJogStore.getState().target).toBe(target);
+    } finally {
+      withdraw();
+    }
   });
 
   it('lists local hits, each with what the user holds of it, and makes no request', async () => {
@@ -85,7 +168,7 @@ describe('Discover: search on the device', () => {
     await seeded();
     renderWithProviders(<Discover />);
     const user = await searchFor('miku');
-    const field = screen.getByPlaceholderText(/search your figures/i);
+    const field = screen.getByPlaceholderText(FIELD);
     await screen.findByRole('list', { name: 'Search results' });
     expect(field).toHaveFocus();
     await user.keyboard('{Enter}');
@@ -119,7 +202,7 @@ describe('Discover: search on the device', () => {
     const user = await searchFor('spike');
     const item = (await screen.findByText('Spike Spiegel')).closest('li')!;
     await user.click(within(item).getByRole('button', { name: 'Add to collection' }));
-    await user.click(await screen.findByRole('button', { name: 'Add to Owned' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
     await waitFor(async () => expect(await kinds(r, headOf(1))).toEqual(['owned', 'wished']));
   });
 
@@ -136,7 +219,7 @@ describe('Discover: search on the device', () => {
     localStorage.setItem('fc-recent-searches', '["a private search"]');
     const r = await localRig({ status: 'loading' });
     renderWithProviders(<Discover />);
-    await userEvent.setup().click(screen.getByPlaceholderText(/search your figures/i));
+    await userEvent.setup().click(screen.getByPlaceholderText(FIELD));
     expect(screen.queryByText('a private search')).toBeNull();
     // The session's start clears before it settles (src/auth/session.ts).
     localStorage.removeItem('fc-recent-searches');
@@ -150,7 +233,7 @@ describe('Discover: search on the device', () => {
     localStorage.setItem('fc-recent-searches', '["my own search"]');
     const r = await localRig({ status: 'loading' });
     renderWithProviders(<Discover />);
-    await userEvent.setup().click(screen.getByPlaceholderText(/search your figures/i));
+    await userEvent.setup().click(screen.getByPlaceholderText(FIELD));
     expect(screen.queryByText('my own search')).toBeNull();
     act(() => {
       r.status.value = 'signed-in';
@@ -162,7 +245,7 @@ describe('Discover: search on the device', () => {
     localStorage.setItem('fc-fixture-mode', 'on');
     localStorage.setItem('fc-recent-searches', '["a demo search"]');
     renderWithProviders(<Discover />);
-    await userEvent.setup().click(screen.getByPlaceholderText(/search your figures/i));
+    await userEvent.setup().click(screen.getByPlaceholderText(FIELD));
     expect(await screen.findByText('a demo search')).toBeInTheDocument();
   });
 });
@@ -198,7 +281,7 @@ describe('Discover: catalog search (online)', () => {
     expect(items[0]).toHaveTextContent('Nendoroid Hatsune Miku');
     expect(items[0]).toHaveTextContent('Good Smile Company · Non-scale · 2026-12');
     expect(items[0]).not.toHaveTextContent('In your collection');
-    expect(within(items[0]!).getByRole('button', { name: 'Add to Owned' })).toBeInTheDocument();
+    expect(within(items[0]!).getByRole('button', { name: 'Add to collection' })).toBeInTheDocument();
     expect(r.clients.searchProducts).toHaveBeenCalledTimes(1);
     expect(r.clients.searchProducts).toHaveBeenCalledWith(
       expect.objectContaining({ query: 'miku', pageSize: 50, pageToken: '' }),
@@ -214,7 +297,9 @@ describe('Discover: catalog search (online)', () => {
     renderWithProviders(<Discover />);
     const user = await searchFor('miku');
     const catalog = await catalogList();
-    await user.click(within(catalog).getByRole('button', { name: 'Add to Owned' }));
+    // ADD-SEARCH (SEARCH-TAP a): the row opens its preview, whose buttons add.
+    await user.click(within(catalog).getByRole('button', { name: 'Nendoroid Hatsune Miku' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
     await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned']));
     expect((await r.store.getProduct(head))?.card.title?.value).toBe('Nendoroid Hatsune Miku');
     await waitFor(() => expect(toasted()).toContain('success: Added to Owned'));
@@ -417,16 +502,55 @@ describe('Discover: catalog search (online)', () => {
     await searchFor('miku');
     await new Promise((res) => setTimeout(res, 400));
     expect(r.clients.searchProducts).not.toHaveBeenCalled();
+    // S1: never silent: a name query says the catalog needs a connection.
+    expect(screen.getByText('Catalog search needs a connection. Your collection still works.')).toBeInTheDocument();
   });
 
-  it('hides the section quietly when the catalog is unavailable', async () => {
+  it('S1: offline, a name query says catalog search needs a connection; a query too short to send, or signed out, says nothing', async () => {
     const r = await seeded();
-    r.clients.searchProducts.mockRejectedValue(new ConnectError('not served', Code.Unimplemented));
+    goOffline();
+    try {
+      renderWithProviders(<Discover />);
+      const user = await searchFor('m');
+      await new Promise((res) => setTimeout(res, 50));
+      expect(screen.queryByText(/catalog search needs a connection/i)).toBeNull();
+      await user.type(screen.getByPlaceholderText(FIELD), 'iku taito');
+      expect(await screen.findByText('Catalog search needs a connection. Your collection still works.')).toBeInTheDocument();
+      act(() => {
+        r.status.value = 'signed-out';
+      });
+      await waitFor(() => expect(screen.queryByText(/catalog search needs a connection/i)).toBeNull());
+      expect(r.clients.searchProducts).not.toHaveBeenCalled();
+    } finally {
+      goOnline();
+    }
+  });
+
+  it.each([Code.Unavailable, Code.DeadlineExceeded, Code.Unimplemented])(
+    'ADD-SEARCH: says the catalog is offline, never silently, when it cannot answer (code %s), and tries again',
+    async (code) => {
+      const r = await seeded();
+      r.clients.searchProducts.mockRejectedValueOnce(new ConnectError('down', code)).mockResolvedValueOnce(catalogPage([catalogCard(21, { title: 'Racing Miku 2026' })]));
+      renderWithProviders(<Discover />);
+      const user = await searchFor('miku');
+      const section = await screen.findByRole('region', { name: 'In the catalog' });
+      expect(await within(section).findByText('Catalog search is offline right now. Your collection still works.')).toBeInTheDocument();
+      expect(screen.getByText('Hatsune Miku: Deep Sea Girl')).toBeInTheDocument();
+      expect(screen.queryByText(/catalog search failed/i)).toBeNull();
+      await user.click(within(section).getByRole('button', { name: 'Try again' }));
+      expect(within(await catalogList()).getByText('Racing Miku 2026')).toBeInTheDocument();
+    },
+  );
+
+  it('ADD-SEARCH: asks to sign in again when the catalog refuses the session (Unauthenticated)', async () => {
+    const r = await seeded();
+    r.clients.searchProducts.mockRejectedValue(new ConnectError('expired', Code.Unauthenticated));
     renderWithProviders(<Discover />);
-    await searchFor('miku');
-    await waitFor(() => expect(r.clients.searchProducts).toHaveBeenCalled());
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'In the catalog' })).toBeNull());
-    expect(screen.queryByText(/catalog search failed/i)).toBeNull();
+    const user = await searchFor('miku');
+    const section = await screen.findByRole('region', { name: 'In the catalog' });
+    expect(await within(section).findByText('Sign in again to search the catalog.')).toBeInTheDocument();
+    await user.click(within(section).getByRole('button', { name: 'Sign in' }));
+    expect(r.session.signIn).toHaveBeenCalledWith('/discover');
   });
 
   it('says a catalog search failed for another error, and tries again', async () => {
@@ -446,105 +570,319 @@ describe('Discover: catalog search (online)', () => {
     const user = await searchFor('racing');
     const catalog = await catalogList();
     vi.spyOn(r.engine, 'write').mockRejectedValueOnce(new Error('disk full'));
-    await user.click(within(catalog).getByRole('button', { name: 'Add to Owned' }));
+    await user.click(within(catalog).getByRole('button', { name: 'Add to collection' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
     await waitFor(() => expect(toasted()).toContain('error: Could not add: disk full'));
   });
 });
 
-describe('Discover: barcode lookup through Compare (online only)', () => {
-  it('reads a JAN as a GTIN-14 and refuses what is not a barcode', () => {
-    expect(toGtin14('4580416940986')).toBe('04580416940986');
-    expect(toGtin14(' 4580-4169-40986 ')).toBe('04580416940986');
-    expect(toGtin14('012345678905')).toBe('00012345678905');
-    expect(toGtin14('96385074')).toBe('00000096385074');
-    expect(toGtin14('04580416940986')).toBe('04580416940986');
-    expect(toGtin14('12345')).toBeNull();
-    expect(toGtin14('abc')).toBeNull();
+/** GetProducts as the coordinator answers an identifier: the cards found, and the refs nothing matched. */
+const productsPage = (cards: ProductCard[], unresolved: GetProductsRequest['refs'] = []) => create(GetProductsResponseSchema, { products: cards, unresolved });
+const GTIN = '04580416940986';
+const gtinRef = { ref: { case: 'gtin14', value: GTIN } };
+const mfcRef = (nativeId: string) => ({ ref: { case: 'sourceItem', value: expect.objectContaining({ site: 'mfc', nativeId }) } });
+const exactMatch = () => screen.findByRole('region', { name: 'Exact match' });
+
+describe('Discover: an identifier in the field (ADD-SEARCH U1), online only', () => {
+  it('looks a typed barcode up with GetProducts{gtin14} once typing pauses, and shows the Exact match card', async () => {
+    const r = await seeded();
+    r.clients.getProducts.mockResolvedValue(productsPage([catalogCard(7, { title: 'Coreful Hatsune Miku', manufacturer: 'Taito', scale: 'Non-scale' })]));
+    renderWithProviders(<Discover />);
+    await searchFor('4580416940986');
+    const exact = await exactMatch();
+    expect(within(exact).getByText('Coreful Hatsune Miku')).toBeInTheDocument();
+    expect(within(exact).getByText('Taito · Non-scale')).toBeInTheDocument();
+    expect(r.clients.getProducts).toHaveBeenCalledTimes(1);
+    expect(r.clients.getProducts).toHaveBeenCalledWith({ refs: [gtinRef] }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(r.clients.searchProducts).not.toHaveBeenCalled();
+    expect(r.clients.compare).not.toHaveBeenCalled();
+    // The local search still runs on the JAN field: the user's own figure with that barcode.
+    expect(within(screen.getByRole('list', { name: 'Search results' })).getByText('Hatsune Miku: Deep Sea Girl')).toBeInTheDocument();
   });
 
-  it('finds the figure a barcode names and adds it, its card kept for offline', async () => {
+  it('S3: a barcode typed digit by digit is looked up once, whole, though its 8- and 12-digit prefixes are barcodes too', async () => {
+    const r = await seeded();
+    r.clients.getProducts.mockResolvedValue(productsPage([]));
+    renderWithProviders(<Discover />);
+    // 96385074 and 963850740000 are valid GTIN-8 / UPC-A codes on the way to the JAN 9638507400002.
+    await userEvent.setup({ delay: 20 }).type(screen.getByPlaceholderText(FIELD), '9638507400002');
+    await waitFor(() => expect(r.clients.getProducts).toHaveBeenCalled());
+    await new Promise((res) => setTimeout(res, 600));
+    expect(r.clients.getProducts.mock.calls.map((c: unknown[]) => c[0])).toEqual([{ refs: [{ ref: { case: 'gtin14', value: '09638507400002' } }] }]);
+  });
+
+  it('adds the Exact match from its preview, its card kept for offline', async () => {
     const r = await seeded();
     const head = headOf(7);
-    r.server.seedProducts([head]);
-    r.clients.compare.mockResolvedValue(create(CompareResponseSchema, { resultJson: JSON.stringify({ heads: [{ head }], related: [] }) }));
+    r.clients.getProducts.mockResolvedValue(productsPage([catalogCard(7, { title: 'Coreful Hatsune Miku' })]));
     renderWithProviders(<Discover />);
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Barcode'), '4580416940986');
-    await user.click(screen.getByRole('button', { name: 'Look up' }));
-    const hit = await screen.findByRole('region', { name: 'Barcode result' });
-    expect(r.clients.compare).toHaveBeenCalledWith(
-      expect.objectContaining({ seed: { case: 'gtin14', value: '04580416940986' } }),
-      expect.anything(),
-    );
-    expect(within(hit).getByText(`Figure ${head.slice(0, 8)}`)).toBeInTheDocument();
-    await user.click(within(hit).getByRole('button', { name: 'Add to Ordered' }));
+    const user = await searchFor('4580416940986');
+    await user.click(within(await exactMatch()).getByRole('button', { name: 'Coreful Hatsune Miku' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Ordered' }));
     await waitFor(async () => expect(await kinds(r, head)).toEqual(['ordered']));
-    expect((await r.store.getProduct(head))?.card.title?.value).toBe(`Figure ${head.slice(0, 8)}`);
-    expect(await within(hit).findByText('In your collection: Ordered ×1')).toBeInTheDocument();
+    expect((await r.store.getProduct(head))?.card.title?.value).toBe('Coreful Hatsune Miku');
+    expect(await within(await exactMatch()).findByText('In your collection: Ordered ×1')).toBeInTheDocument();
   });
 
-  it('names an untitled barcode hit by its maker and scale, before "Untitled figure"', async () => {
+  it('says so when no figure in the catalog carries the barcode', async () => {
     const r = await seeded();
-    const head = headOf(8);
-    r.server.products.set(
-      head,
-      create(ProductCardSchema, {
-        headId: head,
-        requestedAs: [{ ref: { case: 'headId', value: head } }],
-        manufacturer: { value: 'Good Smile Company', asOf: CARD_AS_OF },
-        scale: { value: '1/8', asOf: CARD_AS_OF },
-      }),
-    );
-    r.clients.compare.mockResolvedValue(create(CompareResponseSchema, { resultJson: JSON.stringify({ heads: [{ head }], related: [] }) }));
+    r.clients.getProducts.mockResolvedValue(productsPage([], [gtinRef as never]));
     renderWithProviders(<Discover />);
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Barcode'), '4580416940986');
-    await user.click(screen.getByRole('button', { name: 'Look up' }));
-    const hit = await screen.findByRole('region', { name: 'Barcode result' });
-    expect(hit.querySelector('.discover-results__name')?.textContent).toBe('Good Smile Company 1/8');
+    await searchFor('4580416940986');
+    expect(await screen.findByText('No figure in the catalog carries this barcode.')).toBeInTheDocument();
   });
 
-  it('says so when no figure carries the barcode', async () => {
+  it('searches a barcode with a bad check digit as text: digits can be part of a name', async () => {
     const r = await seeded();
-    r.clients.compare.mockResolvedValue(create(CompareResponseSchema, { resultJson: JSON.stringify({ heads: [] }) }));
     renderWithProviders(<Discover />);
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Barcode'), '4580416940986');
-    await user.click(screen.getByRole('button', { name: 'Look up' }));
-    expect(await screen.findByText('No figure carries this barcode.')).toBeInTheDocument();
+    await searchFor('4580416940987');
+    await waitFor(() => expect(r.clients.searchProducts).toHaveBeenCalledWith(expect.objectContaining({ query: '4580416940987' }), expect.anything()));
     expect(r.clients.getProducts).not.toHaveBeenCalled();
   });
 
-  it('reports a lookup that failed', async () => {
+  it.each([
+    ['https://myfigurecollection.net/item/1144', '1144'],
+    ['http://www.myfigurecollection.net/item/987/?tab=pics', '987'],
+    ['mfc:1144', '1144'],
+  ])('looks %s up with GetProducts{source_item mfc}, and shows the Exact match card', async (input, nativeId) => {
     const r = await seeded();
-    r.clients.compare.mockRejectedValue(new Error('unavailable'));
+    r.clients.getProducts.mockResolvedValue(productsPage([catalogCard(9, { title: 'Rem: Crystal Dress Ver.' })]));
     renderWithProviders(<Discover />);
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Barcode'), '4580416940986');
-    await user.click(screen.getByRole('button', { name: 'Look up' }));
-    expect(await screen.findByText(/lookup failed/i)).toBeInTheDocument();
+    await paste(input);
+    expect(within(await exactMatch()).getByText('Rem: Crystal Dress Ver.')).toBeInTheDocument();
+    expect(r.clients.getProducts).toHaveBeenCalledTimes(1);
+    expect(r.clients.getProducts).toHaveBeenCalledWith({ refs: [mfcRef(nativeId)] }, expect.anything());
+    expect(r.clients.searchProducts).not.toHaveBeenCalled();
   });
 
-  it('asks for a barcode it can read', async () => {
+  it('says "not found" for an MFC link the catalog does not hold, without a crash', async () => {
     const r = await seeded();
+    r.clients.getProducts.mockResolvedValue(productsPage([], [{ ref: { case: 'sourceItem', value: { site: 'mfc', nativeId: '99999999' } } } as never]));
     renderWithProviders(<Discover />);
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText('Barcode'), '123');
-    await user.click(screen.getByRole('button', { name: 'Look up' }));
-    expect(await screen.findByText('Enter the 8, 12, 13 or 14 digits under the barcode.')).toBeInTheDocument();
-    expect(r.clients.compare).not.toHaveBeenCalled();
+    await paste('https://myfigurecollection.net/item/99999999');
+    expect(await screen.findByText('No figure in the catalog matches this MFC link.')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Exact match' })).toBeNull();
+    expect(screen.getByPlaceholderText(FIELD)).toHaveValue('https://myfigurecollection.net/item/99999999');
   });
 
-  it('is off while offline', async () => {
+  it('never fetches a pasted URL: no request at all for a link it cannot look up, and no fetch of an MFC link', async () => {
+    const r = await seeded();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const xhrOpen = vi.spyOn(XMLHttpRequest.prototype, 'open');
+    try {
+      renderWithProviders(<Discover />);
+      await paste('https://example.com/products/abc?x=1');
+      expect(await screen.findByText('Only an MFC item link can be looked up. Search by name instead.')).toBeInTheDocument();
+      await new Promise((res) => setTimeout(res, 400));
+      expect(r.clients.getProducts).not.toHaveBeenCalled();
+      expect(r.clients.searchProducts).not.toHaveBeenCalled();
+      await userEvent.setup().clear(screen.getByPlaceholderText(FIELD));
+      await paste('https://myfigurecollection.net/item/1144');
+      await waitFor(() => expect(r.clients.getProducts).toHaveBeenCalledTimes(1));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(xhrOpen).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      xhrOpen.mockRestore();
+    }
+  });
+
+  it.each([
+    [Code.Unavailable, 'Catalog search is offline right now. Your collection still works.'],
+    [Code.DeadlineExceeded, 'Catalog search is offline right now. Your collection still works.'],
+    [Code.Unauthenticated, 'Sign in again to search the catalog.'],
+    [Code.Internal, 'Lookup failed.'],
+  ])('says why a lookup could not answer (code %s)', async (code, note) => {
+    const r = await seeded();
+    r.clients.getProducts.mockRejectedValue(new ConnectError('no', code));
+    renderWithProviders(<Discover />);
+    await searchFor('4580416940986');
+    expect(await screen.findByText(note)).toBeInTheDocument();
+  });
+
+  it('shows nothing for a lookup refused because the local store needs a reload (the app asks for the reload)', async () => {
+    const r = await seeded();
+    r.clients.getProducts.mockRejectedValue(new ConnectError('reload', Code.FailedPrecondition));
+    renderWithProviders(<Discover />);
+    await searchFor('4580416940986');
+    await waitFor(() => expect(r.clients.getProducts).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByText(/looking up the barcode/i)).toBeNull());
+    expect(screen.queryByRole('region', { name: 'Exact match' })).toBeNull();
+    expect(screen.queryByText(/lookup failed|offline right now|sign in again/i)).toBeNull();
+  });
+
+  it('tries a failed lookup again', async () => {
+    const r = await seeded();
+    r.clients.getProducts.mockRejectedValueOnce(new ConnectError('no', Code.Unavailable)).mockResolvedValueOnce(productsPage([catalogCard(7, { title: 'Coreful Hatsune Miku' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('4580416940986');
+    await screen.findByText('Catalog search is offline right now. Your collection still works.');
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(within(await exactMatch()).getByText('Coreful Hatsune Miku')).toBeInTheDocument();
+  });
+
+  it('gives up on a lookup that does not answer in time and says the catalog is offline', async () => {
+    const r = await seeded();
+    // setTimeout only: the fake IndexedDB keeps its own (setImmediate) scheduling.
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let signal: AbortSignal | undefined;
+      r.clients.getProducts.mockImplementation((_req: unknown, opts: { signal: AbortSignal }) => {
+        signal = opts.signal;
+        return new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+      });
+      renderWithProviders(<Discover />);
+      await paste('4580416940986');
+      await waitFor(() => expect(signal).toBeDefined());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(signal!.aborted).toBe(true);
+      expect(await screen.findByText('Catalog search is offline right now. Your collection still works.')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offline, says an identifier needs a connection and still shows the local results', async () => {
     const r = await seeded();
     goOffline();
     try {
       renderWithProviders(<Discover />);
-      expect(screen.getByRole('button', { name: 'Look up' })).toBeDisabled();
-      expect(screen.getByText('Barcode lookup needs a connection.')).toBeInTheDocument();
-      expect(r.clients.compare).not.toHaveBeenCalled();
+      const user = await searchFor('4580416940986');
+      expect(await screen.findByText('Barcode lookup needs a connection.')).toBeInTheDocument();
+      expect(within(await screen.findByRole('list', { name: 'Search results' })).getByText('Hatsune Miku: Deep Sea Girl')).toBeInTheDocument();
+      await user.clear(screen.getByPlaceholderText(FIELD));
+      await paste('mfc:1144');
+      expect(await screen.findByText('Looking up an MFC link needs a connection.')).toBeInTheDocument();
+      await new Promise((res) => setTimeout(res, 400));
+      expect(r.clients.getProducts).not.toHaveBeenCalled();
     } finally {
       goOnline();
     }
+  });
+
+  it('sends nothing while signed out', async () => {
+    const r = await seeded();
+    r.status.value = 'signed-out';
+    renderWithProviders(<Discover />);
+    await searchFor('4580416940986');
+    await new Promise((res) => setTimeout(res, 400));
+    expect(r.clients.getProducts).not.toHaveBeenCalled();
+  });
+});
+
+describe('Discover: the add preview (SEARCH-TAP a)', () => {
+  it('shows the figure with its maker, scale and release, and what the user holds of it', async () => {
+    const r = await seeded();
+    r.clients.searchProducts.mockResolvedValue(catalogPage([catalogCard(1, { title: 'Spike Spiegel', manufacturer: 'Bandai Spirits', scale: '1/8', releaseYm: '2026-03' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('cowboy');
+    await user.click(within(await catalogList()).getByRole('button', { name: 'Spike Spiegel' }));
+    const sheet = preview();
+    expect(within(sheet).getByRole('heading', { name: 'Add Spike Spiegel' })).toBeInTheDocument();
+    expect(within(sheet).getByText('Bandai Spirits · 1/8 · 2026-03')).toBeInTheDocument();
+    expect(within(sheet).getByText('In your collection: Wished ×1')).toBeInTheDocument();
+    expect(within(sheet).getAllByRole('button', { name: /^Add to / }).map((b) => b.textContent)).toEqual(['Add to Owned', 'Add to Ordered', 'Add to Wished']);
+  });
+
+  it.each(['owned', 'ordered', 'wished'] as const)('Add to %s on a catalog row makes exactly one copy with that status', async (kind) => {
+    const r = await seeded();
+    const head = headOf(21);
+    r.clients.searchProducts.mockResolvedValue(catalogPage([catalogCard(21, { title: 'Racing Miku 2026' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('racing');
+    await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: `Add to ${TAB_LABEL[kind]}` }));
+    await waitFor(async () => expect(await kinds(r, head)).toEqual([kind]));
+    expect(screen.queryByRole('group', { name: /^Add / })).toBeNull();
+  });
+
+  it('a double tap on an add button makes one copy', async () => {
+    const r = await seeded();
+    const head = headOf(21);
+    r.clients.searchProducts.mockResolvedValue(catalogPage([catalogCard(21, { title: 'Racing Miku 2026' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('racing');
+    await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
+    const button = within(await armedSheet()).getByRole('button', { name: 'Add to Wished' });
+    const wishedToasts = () => toasted().filter((t) => t === 'success: Added to Wished').length;
+    const before = wishedToasts();
+    // Two clicks in one task: the second lands before the sheet could close.
+    act(() => {
+      button.click();
+      button.click();
+    });
+    await waitFor(() => expect(wishedToasts()).toBe(before + 1));
+    await r.engine.trigger('write');
+    expect(await kinds(r, head)).toEqual(['wished']);
+    await new Promise((res) => setTimeout(res, 100));
+    expect(wishedToasts()).toBe(before + 1);
+  });
+
+  it('B1: a tap that lands on an add button while the sheet is still opening (a double tap on the row) adds nothing', async () => {
+    const r = await seeded();
+    const head = headOf(21);
+    r.clients.searchProducts.mockResolvedValue(catalogPage([catalogCard(21, { title: 'Racing Miku 2026' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('racing');
+    await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
+    const sheet = preview();
+    expect(sheet).toHaveAttribute('data-armed', 'false');
+    // The second tap of a double tap: pointer down and click within ~200 ms of the sheet opening.
+    const owned = within(sheet).getByRole('button', { name: 'Add to Owned' });
+    fireEvent.pointerDown(owned);
+    fireEvent.click(owned);
+    await new Promise((res) => setTimeout(res, 50));
+    expect(await kinds(r, head)).toEqual([]);
+    expect(preview()).toBeInTheDocument();
+    // Once open, a tap adds.
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
+    await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned']));
+  });
+
+  it('B1: a press that began before the sheet had opened adds nothing, even when it lifts after (pointer-down time decides)', async () => {
+    const r = await seeded();
+    const head = headOf(21);
+    r.clients.searchProducts.mockResolvedValue(catalogPage([catalogCard(21, { title: 'Racing Miku 2026' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('racing');
+    await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
+    const owned = within(preview()).getByRole('button', { name: 'Add to Owned' });
+    fireEvent.pointerDown(owned);
+    await armedSheet();
+    fireEvent.click(owned);
+    await new Promise((res) => setTimeout(res, 50));
+    expect(await kinds(r, head)).toEqual([]);
+    // A fresh press after it opened does add, keyboard (no pointer) included.
+    fireEvent.click(owned);
+    await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned']));
+  });
+
+  it('adds again when the preview is opened again', async () => {
+    const r = await seeded();
+    const head = headOf(21);
+    r.clients.searchProducts.mockResolvedValue(catalogPage([catalogCard(21, { title: 'Racing Miku 2026' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('racing');
+    await user.click(within(await catalogList()).getByRole('button', { name: 'Racing Miku 2026' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
+    await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned']));
+    // Held now, the figure moves to the local hits; its own add opens the same sheet.
+    const local = await screen.findByRole('list', { name: 'Search results' });
+    await user.click(within((await within(local).findByText('Racing Miku 2026')).closest('li')!).getByRole('button', { name: 'Add to collection' }));
+    await user.click(within(await armedSheet()).getByRole('button', { name: 'Add to Owned' }));
+    await waitFor(async () => expect(await kinds(r, head)).toEqual(['owned', 'owned']));
+  });
+
+  it('closes without adding', async () => {
+    const r = await seeded();
+    r.clients.searchProducts.mockResolvedValue(catalogPage([catalogCard(21, { title: 'Racing Miku 2026' })]));
+    renderWithProviders(<Discover />);
+    const user = await searchFor('racing');
+    await user.click(within(await catalogList()).getByRole('button', { name: 'Add to collection' }));
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: /^Add / })).toBeNull());
+    expect(await kinds(r, headOf(21))).toEqual([]);
   });
 });

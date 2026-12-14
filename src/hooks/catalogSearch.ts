@@ -5,9 +5,10 @@
 // disposing cancels the search in flight, and its late answer is never shown. Pages hold at most 50
 // figures; next_page_token is followed on request, and ANY INVALID_ARGUMENT on a later page (the
 // usual one is a stale token, TOKEN_EXPIRED_OR_REBASED; its ErrorInfo is not read) restarts once
-// from page one. A catalog that cannot answer (unreachable, not served yet, signed out, too slow)
-// hides the section without a message, on page one and on that restart alike; only another error
-// says the search failed.
+// from page one. ADD-SEARCH: nothing fails silently any more. A catalog that cannot answer
+// (unreachable, not served, too slow) says so ('unavailable'), a refused session asks for a sign-in
+// ('signin'), on page one and on that restart alike; only a store that needs a reload hides the
+// section (the app asks for the reload); any other error says the search failed.
 import { Code, ConnectError } from '@connectrpc/connect';
 import type { ProductCard, SearchProductsResponse } from '@figurecollecting/fc-api-contract';
 
@@ -20,8 +21,8 @@ export const CATALOG_TIMEOUT_MS = 15_000;
 
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const EDGE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
-/** Codes that mean the catalog cannot answer now: the section hides, without a message. */
-const QUIET = new Set([Code.Unavailable, Code.Unimplemented, Code.Unauthenticated, Code.FailedPrecondition, Code.DeadlineExceeded]);
+/** Codes that mean the catalog cannot answer now: the section says so. */
+const UNAVAILABLE = new Set([Code.Unavailable, Code.Unimplemented, Code.DeadlineExceeded]);
 
 /** The query as the spine reads it, or null when it is not one to send. */
 export function catalogQuery(input: string): string | null {
@@ -32,9 +33,11 @@ export function catalogQuery(input: string): string | null {
 }
 
 export type CatalogView =
-  | { kind: 'hidden'; reason: 'idle' | 'offline' | 'unavailable' }
+  | { kind: 'hidden'; reason: 'idle' | 'offline' | 'reload' }
   | { kind: 'searching'; query: string }
   | { kind: 'hits'; query: string; hits: ProductCard[]; more: boolean; loadingMore: boolean; moreFailed: boolean }
+  | { kind: 'unavailable'; query: string }
+  | { kind: 'signin'; query: string }
   | { kind: 'failed'; query: string };
 
 export interface CatalogSearchDeps {
@@ -109,10 +112,10 @@ export class CatalogSearch {
     void this.#next(v.query);
   }
 
-  /** Search again after a failure. */
+  /** Search again after a failure, or after the catalog was unavailable. */
   retry(): void {
     const v = this.#view;
-    if (this.#disposed || v.kind !== 'failed') return;
+    if (this.#disposed || (v.kind !== 'failed' && v.kind !== 'unavailable')) return;
     this.#show({ kind: 'searching', query: v.query });
     void this.#first(v.query);
   }
@@ -144,7 +147,10 @@ export class CatalogSearch {
   }
 
   #failed(query: string, code: Code): void {
-    this.#show(QUIET.has(code) ? { kind: 'hidden', reason: 'unavailable' } : { kind: 'failed', query });
+    if (UNAVAILABLE.has(code)) return this.#show({ kind: 'unavailable', query });
+    if (code === Code.Unauthenticated) return this.#show({ kind: 'signin', query });
+    if (code === Code.FailedPrecondition) return this.#show({ kind: 'hidden', reason: 'reload' });
+    this.#show({ kind: 'failed', query });
   }
 
   #page(query: string, have: ProductCard[], page: SearchProductsResponse): void {
@@ -167,7 +173,7 @@ export class CatalogSearch {
     this.#timers.clearTimeout(timeout);
     if (this.#inFlight !== mine) return undefined;
     this.#inFlight = undefined;
-    // Our own timeout aborted it: the catalog was too slow, which hides the section quietly.
+    // Our own timeout aborted it: the catalog was too slow, which says it is unavailable.
     if (abort.signal.aborted) return { ok: false, code: Code.DeadlineExceeded };
     return outcome;
   }

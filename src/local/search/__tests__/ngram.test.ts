@@ -88,13 +88,44 @@ describe('NgramIndex', () => {
     expect(copy.size).toBe(DOCS.length);
   });
 
-  it('agrees with a plain substring scan on any text and query (property)', () => {
+  it('ADD-SEARCH: finds a query whose words sit in different fields ("miku taito": name and maker)', () => {
+    const prize = NgramIndex.build([
+      { id: 'coreful', fields: ['Hatsune Miku Coreful Figure', 'Taito', '初音ミク', 'Vocaloid', ''] },
+      { id: 'other', fields: ['Hatsune Miku: Deep Sea Girl', 'Good Smile Company', '初音ミク', 'Vocaloid', ''] },
+      { id: 'taito-rem', fields: ['Rem Coreful Figure', 'Taito', 'レム', 'Re:Zero', ''] },
+    ]);
+    expect(prize.search('miku taito')).toEqual(['coreful']);
+    expect(prize.search('TAITO  miku')).toEqual(['coreful']);
+    expect(prize.search('taito coreful')).toEqual(['coreful', 'taito-rem']);
+    expect(prize.search('miku ミク')).toEqual(['coreful', 'other']);
+    expect(prize.search('miku sega')).toEqual([]);
+  });
+
+  it('ADD-SEARCH: ranks the whole query inside one field before words spread over fields', () => {
+    const spread = NgramIndex.build([
+      { id: 'words', fields: ['Deep figure', 'Sea Works'] },
+      { id: 'phrase-maker', fields: ['Other figure', 'Deep Sea Works'] },
+      { id: 'phrase-title', fields: ['Deep Sea Girl'] },
+    ]);
+    expect(spread.search('deep sea')).toEqual(['phrase-title', 'phrase-maker', 'words']);
+  });
+
+  it('ADD-SEARCH: ranks words found in earlier fields first among spread hits', () => {
+    const spread = NgramIndex.build([
+      { id: 'late', fields: ['x', 'miku', 'taito'] },
+      { id: 'early', fields: ['miku', 'taito', 'x'] },
+    ]);
+    expect(spread.search('taito miku')).toEqual(['early', 'late']);
+  });
+
+  it('agrees with a plain scan, each word of the query in some field, on any text and query (property)', () => {
     const text = fc.string({ unit: fc.constantFrom('a', 'b', 'c', ' ', 'ミ', 'み', 'ク', '初', '音', '1', '2'), maxLength: 12 });
     fc.assert(
       fc.property(fc.array(fc.array(text, { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 6 }), text, (fieldsList, query) => {
         const docs = fieldsList.map((fields, i) => ({ id: `d${i}`, fields }));
         const q = normalize(query);
-        const expected = q === '' ? [] : docs.filter((d) => d.fields.some((f) => normalize(f).includes(q))).map((d) => d.id);
+        const words = q === '' ? [] : q.split(' ');
+        const expected = words.length === 0 ? [] : docs.filter((d) => words.every((w) => d.fields.some((f) => normalize(f).includes(w)))).map((d) => d.id);
         expect(NgramIndex.build(docs).search(query).sort()).toEqual(expected.sort());
       }),
       { numRuns: 300 },

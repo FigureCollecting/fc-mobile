@@ -47,7 +47,7 @@ function answerLists(r: LocalRig, rows: (i: number) => Row[] = rowsOf) {
 
 async function searchFor(q: string) {
   const user = userEvent.setup();
-  await user.type(screen.getByPlaceholderText(/search your figures/i), q);
+  await user.type(screen.getByPlaceholderText('Name, character, maker, barcode or MFC link'), q);
 }
 const rows = async () => within(await screen.findByRole('list', { name: 'Search results' })).getAllByRole('listitem');
 const thumbOf = (row: HTMLElement) => row.querySelector<HTMLElement>('.search-thumb');

@@ -1,19 +1,28 @@
-import { useState, useCallback, useLayoutEffect, useRef, useMemo } from 'preact/hooks';
+// The Search page (WK-15, WK-17; ADD-SEARCH U1): ONE field finds a figure in the user's collection
+// (on the device, offline too) and in the catalog. classifyQuery reads what the text asks for: a
+// barcode or an MFC item link/id is looked up exactly (GetProducts), anything else is searched
+// (SearchProducts). A pasted link is only parsed, never fetched. A catalog row opens a preview
+// sheet with Owned / Ordered / Wished (SEARCH-TAP a: `pick` is the one place a row's tap is
+// decided, so b, a one-tap add, is a change there).
+import { useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo } from 'preact/hooks';
+import { createPortal } from 'preact/compat';
 import { useLocation } from 'wouter';
 import type { CollectionStatus } from '@figurecollecting/fc-shared';
 import type { CardText, ProductCard } from '@figurecollecting/fc-api-contract';
 import { SlimHeader } from '../components/layout/SlimHeader';
 import { BottomSheet } from '../components/ui/BottomSheet';
+import { SETTLE_MS } from '../components/ui/sheetDrag';
 import { useSearch } from '../hooks/useSearch';
 import { useCatalogSearch } from '../hooks/useCatalogSearch';
 import { SyncBadge } from '../components/sync/SyncBadge';
 import { useCollection } from '../hooks/useCollection';
 import { useCopyActions } from '../hooks/useFigureMutations';
-import { useBarcodeLookup, BarcodeFormatError } from '../hooks/useBarcodeLookup';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { useSearchThumbs } from '../hooks/useSearchThumbs';
+import { useExactMatch, type ExactView, type Identifier } from '../hooks/useExactMatch';
+import { useSearchThumbs, type SearchThumb as Thumb } from '../hooks/useSearchThumbs';
 import { SearchThumb, searchThumbCss } from '../components/ui/SearchThumb';
-import { requireSession } from '../local/session';
+import { localSession, requireSession } from '../local/session';
+import { classifyQuery } from '../search/classifyQuery';
+import { takeFindFocus } from '../stores/add';
 import { useAuthPhase } from '../local/useLocal';
 import { isFixtureMode } from '../dev-fixtures/fixtures';
 import type { LocalFigure } from '../local/figures';
@@ -57,20 +66,147 @@ function heldSummary(figures: LocalFigure[], headId: string): string {
 const shown = (t: CardText | undefined): string | undefined => (t?.value ? t.value : undefined);
 
 
-/** Add one copy of a figure to a tab: a local write, offline too. */
-function AddSheet({ open, name, onAdd, onClose }: { open: boolean; name: string; onAdd: (kind: CollectionStatus) => void; onClose: () => void }) {
-  return (
-    <BottomSheet open={open} onClose={onClose} snapPoint="half">
-      <div class="add-sheet">
-        <h2 class="add-sheet__title">{`Add ${name}`}</h2>
-        {ADD_KINDS.map((kind) => (
-          <button key={kind} type="button" class="add-sheet__kind" onClick={() => onAdd(kind)}>
-            {`Add to ${TAB_LABEL[kind]}`}
-          </button>
-        ))}
-      </div>
-    </BottomSheet>
+/** "Good Smile Company · 1/7 · 2026-03": a catalog card's maker, scale and release, each only when present. */
+const cardMeta = (card: ProductCard): string => [shown(card.manufacturer), shown(card.scale), shown(card.releaseYm)].filter(Boolean).join(' · ');
+
+/** B1: how long after opening the add buttons ignore a press: past the sheet's open (SETTLE_MS) and a double tap's gap. */
+const ADD_ARM_MS = Math.max(350, SETTLE_MS + 110);
+
+/** The figure the add sheet is open for; a catalog figure brings its card, kept so the copy shows offline at once. */
+interface Adding {
+  headId: string;
+  name: string;
+  card?: ProductCard;
+}
+
+/**
+ * Add one copy of a figure to a tab: a local write, offline too. For a catalog figure it is the preview (SEARCH-TAP a):
+ * photo, maker · scale · release and what the user holds. One add per opening: a double tap adds once.
+ * B1: the sheet opens with Add to Owned under the finger that tapped the row, so a press that began before ADD_ARM_MS
+ * after opening (the second tap of a double tap) adds nothing; data-armed says when its buttons take taps.
+ */
+function AddSheet({ adding, thumb, holding, onAdd, onClose }: { adding: Adding | null; thumb: Thumb | undefined; holding: string; onAdd: (a: Adding, kind: CollectionStatus) => void; onClose: () => void }) {
+  const added = useRef<Adding | null>(null);
+  const openedAt = useRef(0);
+  const pressedAt = useRef<number | null>(null);
+  const [armed, setArmed] = useState(false);
+  useLayoutEffect(() => {
+    setArmed(false);
+    pressedAt.current = null;
+    if (adding === null) return;
+    openedAt.current = performance.now();
+    const timer = setTimeout(() => setArmed(true), ADD_ARM_MS);
+    return () => clearTimeout(timer);
+  }, [adding]);
+  const meta = adding?.card === undefined ? '' : cardMeta(adding.card);
+  // Portaled: the route's container has will-change: transform (AnimatedRoutes), which would make the sheet's
+  // position: fixed relative to the page, below its fold on a long list of results, instead of the window.
+  return createPortal(
+    <BottomSheet open={adding !== null} onClose={onClose} snapPoint="half">
+      {adding !== null && (
+        <div class="add-sheet" role="group" aria-label={`Add ${adding.name}`} data-armed={armed ? 'true' : 'false'}>
+          <div class="add-sheet__figure">
+            {adding.card !== undefined && <SearchThumb thumb={thumb} />}
+            <div class="discover-results__text">
+              <h2 class="add-sheet__title">{`Add ${adding.name}`}</h2>
+              {meta !== '' && <span class="discover-results__meta">{meta}</span>}
+              {holding !== '' && <span class="discover-results__held">{`In your collection: ${holding}`}</span>}
+            </div>
+          </div>
+          {ADD_KINDS.map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              class="add-sheet__kind"
+              onPointerDown={() => {
+                pressedAt.current = performance.now();
+              }}
+              onClick={() => {
+                // The press's own start decides (a keyboard press has none: the click's time).
+                const at = pressedAt.current ?? performance.now();
+                pressedAt.current = null;
+                if (at - openedAt.current < ADD_ARM_MS) return;
+                if (added.current === adding) return;
+                added.current = adding;
+                onAdd(adding, kind);
+              }}
+            >
+              {`Add to ${TAB_LABEL[kind]}`}
+            </button>
+          ))}
+        </div>
+      )}
+    </BottomSheet>,
+    document.body,
   );
+}
+
+/** A catalog figure's row: its tap and its add button both open the preview. */
+function CatalogRow({ card, thumb, holding, onPick }: { card: ProductCard; thumb: Thumb | undefined; holding: string; onPick: (card: ProductCard) => void }) {
+  const meta = cardMeta(card);
+  const name = cardName(card);
+  return (
+    <li class="discover-results__item">
+      <button type="button" class="discover-results__open" aria-label={name} onClick={() => onPick(card)}>
+        <SearchThumb thumb={thumb} />
+        <span class="discover-results__text">
+          <span class="discover-results__name">{name}</span>
+          {meta !== '' && <span class="discover-results__meta">{meta}</span>}
+          {holding !== '' && <span class="discover-results__held">{`In your collection: ${holding}`}</span>}
+        </span>
+      </button>
+      <button type="button" class="discover-results__add" onClick={() => onPick(card)}>
+        Add to collection
+      </button>
+    </li>
+  );
+}
+
+const UNAVAILABLE_NOTE = 'Catalog search is offline right now. Your collection still works.';
+const OFFLINE_NOTE = 'Catalog search needs a connection. Your collection still works.';
+const SIGNIN_NOTE = 'Sign in again to search the catalog.';
+
+/** The note for an identifier the field could not answer with a card; null when there is none to show. */
+function exactNote(view: ExactView): string | null {
+  if (view.kind === 'none' || view.kind === 'found') return null;
+  const barcode = view.id.kind === 'barcode';
+  switch (view.kind) {
+    case 'offline':
+      return barcode ? 'Barcode lookup needs a connection.' : 'Looking up an MFC link needs a connection.';
+    case 'looking':
+      return barcode ? 'Looking up the barcode…' : 'Looking up the MFC link…';
+    case 'notFound':
+      return barcode ? 'No figure in the catalog carries this barcode.' : 'No figure in the catalog matches this MFC link.';
+    case 'unavailable':
+      return UNAVAILABLE_NOTE;
+    case 'signin':
+      return SIGNIN_NOTE;
+    case 'failed':
+      return 'Lookup failed.';
+  }
+}
+
+function signIn() {
+  void localSession.value?.signIn('/discover');
+}
+
+/** What a note offers: try again after a failure, or sign in again. */
+function NoteAction({ kind, retry }: { kind: string; retry: () => void }) {
+  if (kind === 'signin') {
+    return (
+      <button type="button" class="catalog__retry" onClick={signIn}>
+        Sign in
+      </button>
+    );
+  }
+  if (kind === 'unavailable' || kind === 'failed') {
+    return (
+      <button type="button" class="catalog__retry" onClick={retry}>
+        Try again
+      </button>
+    );
+  }
+  return null;
 }
 
 export function Discover() {
@@ -84,13 +220,19 @@ export function Discover() {
     if (started) setRecentSearches(getRecentSearches());
   }, [started, getRecentSearches]);
   const [showSuggestions, setShowSuggestions] = useState(false);
-  const [adding, setAdding] = useState<{ headId: string; name: string } | null>(null);
-  const [barcode, setBarcode] = useState('');
+  const [adding, setAdding] = useState<Adding | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const online = useOnlineStatus();
   const actions = useCopyActions();
-  const lookup = useBarcodeLookup();
-  const catalog = useCatalogSearch(query);
+  // What the field asks for: an identifier is looked up exactly, text is searched; a link it cannot look up is neither.
+  const intent = useMemo(() => classifyQuery(query)[0], [query]);
+  const identifier: Identifier | null = intent?.kind === 'barcode' || intent?.kind === 'mfc' ? intent : null;
+  const catalog = useCatalogSearch(intent?.kind === 'text' ? query : '');
+  const exact = useExactMatch(identifier);
+
+  // ADD-SEARCH: "Find or add a figure" in the Add sheet brought the user here: the field is ready to type in.
+  useEffect(() => {
+    if (takeFindFocus()) inputRef.current?.focus();
+  }, []);
 
   // The whole collection, every kind, for suggestions and what each hit or barcode result holds.
   const { data: collectionData } = useCollection();
@@ -160,7 +302,7 @@ export function Discover() {
   );
 
   const addCopy = useCallback(
-    (headId: string, kind: CollectionStatus, card?: ProductCard) => {
+    ({ headId, card }: Adding, kind: CollectionStatus) => {
       setAdding(null);
       const added = card === undefined ? actions.addToCollection(headId, kind) : requireSession().engine.write(async (store) => {
         // Keep the card the lookup fetched, so the new copy shows its facts offline at once.
@@ -175,6 +317,9 @@ export function Discover() {
     [actions],
   );
 
+  // SEARCH-TAP a: a catalog row's tap opens its preview. (b would add to Owned here, with an undo toast.)
+  const pick = useCallback((card: ProductCard) => setAdding({ headId: card.headId, name: cardName(card), card }), []);
+
   // The catalog's hits below the local ones, without a figure the local hits already list: any head
   // a local hit answers for, so a merged-away head and its survivor both count. A search card's
   // requested_as is always empty (a search request names no refs), so only its head_id is read.
@@ -187,10 +332,14 @@ export function Discover() {
   const showResults = hasSearched && hits.length > 0;
   // SEARCH-THUMB-1: each row's figure as the photo the app shows for it; a search's rows ask the coordinator once, not once a row
   const localThumbs = useSearchThumbs(showResults ? hits.map((f) => f.local.headId) : []);
-  const catalogThumbs = useSearchThumbs(catalogHits.map((c) => c.headId));
+  const exactCards = exact.view.kind === 'found' ? exact.view.cards : [];
+  const catalogThumbs = useSearchThumbs([...exactCards, ...catalogHits].map((c) => c.headId));
   const showEmpty = hasSearched && !isLoading && hits.length === 0;
   const hasSuggestions = showSuggestions && suggestions.length > 0 && !showResults;
-  const lookupError = lookup.error === null ? null : lookup.error instanceof BarcodeFormatError ? lookup.error.message : `Lookup failed: ${lookup.error.message}`;
+  const note = exactNote(exact.view);
+  // S1: a name the catalog would be asked for, while offline or the server cannot be reached: never silent. (Signed out
+  // the catalog is not offered, and the app asks for a sign-in.)
+  const catalogOffline = intent?.kind === 'text' && phase === 'signed-in' && catalog.view.kind === 'hidden' && catalog.view.reason === 'offline';
 
   return (
     <div class="page-discover">
@@ -205,7 +354,7 @@ export function Discover() {
           <input
             ref={inputRef}
             type="search"
-            placeholder="Search your figures..."
+            placeholder="Name, character, maker, barcode or MFC link"
             class="page-discover__input"
             value={query}
             onInput={handleInput}
@@ -233,6 +382,28 @@ export function Discover() {
       </form>
 
       <div class="page-discover__content">
+        {exactCards.length > 0 && (
+          <section class="catalog" aria-label="Exact match">
+            <h2 class="catalog__title">Exact match</h2>
+            <ul class="discover-results" aria-label="Exact match results">
+              {exactCards.map((card) => (
+                <CatalogRow key={card.headId} card={card} thumb={catalogThumbs.get(card.headId)} holding={heldSummary(held, card.headId)} onPick={pick} />
+              ))}
+            </ul>
+          </section>
+        )}
+        {note !== null && (
+          <p class="catalog__note" role="status">
+            {note} <NoteAction kind={exact.view.kind} retry={exact.retry} />
+          </p>
+        )}
+        {intent?.kind === 'url' && <p class="catalog__note">Only an MFC item link can be looked up. Search by name instead.</p>}
+        {catalogOffline && (
+          <p class="catalog__note" role="status">
+            {OFFLINE_NOTE}
+          </p>
+        )}
+
         {hasSuggestions && (
           <div class="discover-suggestions">
             {suggestions.map((group) => (
@@ -306,28 +477,17 @@ export function Discover() {
                 </button>
               </p>
             )}
+            {(catalog.view.kind === 'unavailable' || catalog.view.kind === 'signin') && (
+              <p class="catalog__note" role="status">
+                {catalog.view.kind === 'unavailable' ? UNAVAILABLE_NOTE : SIGNIN_NOTE} <NoteAction kind={catalog.view.kind} retry={catalog.retry} />
+              </p>
+            )}
             {catalog.view.kind === 'hits' && catalogHits.length === 0 && !catalog.view.more && <p class="catalog__note">Nothing else in the catalog matches.</p>}
             {catalogHits.length > 0 && (
               <ul class="discover-results" aria-label="Catalog results">
-                {catalogHits.map((card) => {
-                  const meta = [shown(card.manufacturer), shown(card.scale), shown(card.releaseYm)].filter(Boolean).join(' · ');
-                  const holding = heldSummary(held, card.headId);
-                  return (
-                    <li key={card.headId} class="discover-results__item">
-                      <div class="discover-results__open">
-                        <SearchThumb thumb={catalogThumbs.get(card.headId)} />
-                        <span class="discover-results__text">
-                          <span class="discover-results__name">{cardName(card)}</span>
-                          {meta !== '' && <span class="discover-results__meta">{meta}</span>}
-                          {holding !== '' && <span class="discover-results__held">{`In your collection: ${holding}`}</span>}
-                        </span>
-                      </div>
-                      <button type="button" class="discover-results__add" onClick={() => addCopy(card.headId, 'owned', card)}>
-                        Add to Owned
-                      </button>
-                    </li>
-                  );
-                })}
+                {catalogHits.map((card) => (
+                  <CatalogRow key={card.headId} card={card} thumb={catalogThumbs.get(card.headId)} holding={heldSummary(held, card.headId)} onPick={pick} />
+                ))}
               </ul>
             )}
             {catalog.view.kind === 'hits' && catalog.view.moreFailed && <p class="catalog__note">Could not load more.</p>}
@@ -339,69 +499,18 @@ export function Discover() {
           </section>
         )}
 
-        {!hasSearched && !hasSuggestions && (
+        {!hasSearched && !hasSuggestions && query.trim() === '' && (
           <div class="page-discover__default">
-            <p class="page-discover__placeholder">Search your collection by name, maker, character, series or JAN.</p>
+            <p class="page-discover__placeholder">Find a figure in your collection or the catalog by its name, character, maker, barcode or MFC link.</p>
           </div>
         )}
-
-        <section class="barcode" aria-label="Barcode lookup">
-          <form
-            class="barcode__form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              lookup.mutate(barcode);
-            }}
-          >
-            <label class="barcode__label" for="barcode-input">
-              Barcode
-            </label>
-            <div class="barcode__row">
-              <input
-                id="barcode-input"
-                class="barcode__input"
-                inputMode="numeric"
-                autoComplete="off"
-                placeholder="JAN, EAN or UPC"
-                value={barcode}
-                onInput={(e) => setBarcode((e.target as HTMLInputElement).value)}
-              />
-              <button type="submit" class="barcode__go" disabled={!online.value || lookup.isPending}>
-                Look up
-              </button>
-            </div>
-            {!online.value && <p class="barcode__note">Barcode lookup needs a connection.</p>}
-            {lookupError !== null && <p class="barcode__note">{lookupError}</p>}
-          </form>
-          {lookup.data !== undefined && lookup.data.cards.length === 0 && <p class="barcode__note">No figure carries this barcode.</p>}
-          {lookup.data !== undefined && lookup.data.cards.length > 0 && (
-            <div class="barcode__result" role="region" aria-label="Barcode result">
-              {lookup.data.cards.map((card) => {
-                const holding = heldSummary(held, card.headId);
-                return (
-                  <div key={card.headId} class="barcode__card">
-                    <span class="discover-results__name">{cardName(card)}</span>
-                    {card.manufacturer?.value && <span class="discover-results__meta">{card.manufacturer.value}</span>}
-                    {holding !== '' && <span class="discover-results__meta">{`In your collection: ${holding}`}</span>}
-                    <div class="barcode__adds">
-                      {ADD_KINDS.map((kind) => (
-                        <button key={kind} type="button" class="add-sheet__kind" onClick={() => addCopy(card.headId, kind, card)}>
-                          {`Add to ${TAB_LABEL[kind]}`}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
       </div>
 
       <AddSheet
-        open={adding !== null}
-        name={adding?.name ?? ''}
-        onAdd={(kind) => adding !== null && addCopy(adding.headId, kind)}
+        adding={adding}
+        thumb={adding === null ? undefined : (catalogThumbs.get(adding.headId) ?? localThumbs.get(adding.headId))}
+        holding={adding === null ? '' : heldSummary(held, adding.headId)}
+        onAdd={addCopy}
         onClose={() => setAdding(null)}
       />
 
@@ -475,8 +584,7 @@ export function Discover() {
         }
         .discover-results__add,
         .catalog__more,
-        .add-sheet__kind,
-        .barcode__go {
+        .add-sheet__kind {
           min-height: 40px;
           padding: 0 var(--space-3);
           border-radius: var(--radius-full);
@@ -494,49 +602,9 @@ export function Discover() {
           font-size: var(--font-lg);
           font-weight: 700;
         }
-        .barcode {
-          margin: var(--space-4) var(--space-page);
-          padding-top: var(--space-3);
-          border-top: 1px solid var(--border-subtle);
-        }
-        .barcode__label {
-          display: block;
-          font-size: var(--font-xs);
-          color: var(--text-tertiary);
-          text-transform: uppercase;
-          margin-bottom: var(--space-1);
-        }
-        .barcode__row {
+        .add-sheet__figure {
           display: flex;
-          gap: var(--space-2);
-        }
-        .barcode__input {
-          flex: 1;
-          min-height: 44px;
-          padding: 0 var(--space-3);
-          border-radius: var(--radius-md);
-          border: 1px solid var(--border-default);
-          background: var(--surface-secondary);
-          color: var(--text-primary);
-          font-size: var(--font-input);
-        }
-        .barcode__go:disabled {
-          opacity: 0.5;
-        }
-        .barcode__note {
-          margin-top: var(--space-2);
-          font-size: var(--font-sm);
-          color: var(--text-secondary);
-        }
-        .barcode__card {
-          display: flex;
-          flex-direction: column;
-          gap: var(--space-1);
-          margin-top: var(--space-3);
-        }
-        .barcode__adds {
-          display: flex;
-          flex-wrap: wrap;
+          align-items: center;
           gap: var(--space-2);
         }
 

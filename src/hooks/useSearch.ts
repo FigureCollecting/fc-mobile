@@ -16,12 +16,13 @@ const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
 /** Two characters make a query; one CJK character is a word on its own. */
 const searchable = (q: string): boolean => [...q].length >= 2 || CJK.test(q);
 
-interface Searchable {
+export interface Searchable {
   figures: Map<string, LocalFigure>;
   docs: SearchDoc[];
 }
 
-function toSearchable(s: Snapshot): Searchable {
+/** The user's figures, each once, as the local index reads them (ADD-SEARCH U2's duplicate guard reads them too). */
+export function toSearchable(s: Snapshot): Searchable {
   const figures = new Map<string, LocalFigure>();
   for (const f of s.figures) if (!figures.has(f._id)) figures.set(f._id, f);
   const docs = [...figures.values()].map((f) => ({

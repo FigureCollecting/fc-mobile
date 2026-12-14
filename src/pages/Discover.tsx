@@ -22,6 +22,9 @@ import { useSearchThumbs, type SearchThumb as Thumb } from '../hooks/useSearchTh
 import { SearchThumb, searchThumbCss } from '../components/ui/SearchThumb';
 import { localSession, requireSession } from '../local/session';
 import { classifyQuery } from '../search/classifyQuery';
+import { createPrefill } from '../search/createPrefill';
+import { CreateEntrySheet, type CreateStart } from '../components/search/CreateEntrySheet';
+import type { LabelledFigureInput } from '../storage/userStore';
 import { takeFindFocus } from '../stores/add';
 import { useAuthPhase } from '../local/useLocal';
 import { isFixtureMode } from '../dev-fixtures/fixtures';
@@ -221,6 +224,7 @@ export function Discover() {
   }, [started, getRecentSearches]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [adding, setAdding] = useState<Adding | null>(null);
+  const [creating, setCreating] = useState<CreateStart | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const actions = useCopyActions();
   // What the field asks for: an identifier is looked up exactly, text is searched; a link it cannot look up is neither.
@@ -319,6 +323,23 @@ export function Discover() {
 
   // SEARCH-TAP a: a catalog row's tap opens its preview. (b would add to Owned here, with an undo toast.)
   const pick = useCallback((card: ProductCard) => setAdding({ headId: card.headId, name: cardName(card), card }), []);
+
+  // ADD-SEARCH U2: a figure no store lists, made from the form in one local write (offline too).
+  const createEntry = useCallback(async (input: LabelledFigureInput) => {
+    let created: boolean;
+    try {
+      ({ created } = await requireSession().engine.write((store) => store.createLabelledFigure(input)));
+    } catch (err) {
+      // The member reads a sentence; the log keeps the kind of failure, never what was typed.
+      const e = err as Error & { code?: string };
+      console.warn(`[add-search] create failed: ${[e.name, e.code].filter(Boolean).join(' ')}`);
+      showToast('Could not add the figure. Try again.', 'error');
+      throw err;
+    }
+    setCreating(null);
+    // "Added" only when this save wrote the figure (a re-run of a form already saved writes nothing).
+    if (created) showToast(`Added to ${TAB_LABEL[input.status]}`, 'success');
+  }, []);
 
   // The catalog's hits below the local ones, without a figure the local hits already list: any head
   // a local hit answers for, so a merged-away head and its survivor both count. A search card's
@@ -499,6 +520,12 @@ export function Discover() {
           </section>
         )}
 
+        {intent !== undefined && (
+          <button type="button" class="page-discover__create" onClick={() => setCreating({ draftId: crypto.randomUUID(), prefill: createPrefill(query) })}>
+            Not in the list? Create an entry
+          </button>
+        )}
+
         {!hasSearched && !hasSuggestions && query.trim() === '' && (
           <div class="page-discover__default">
             <p class="page-discover__placeholder">Find a figure in your collection or the catalog by its name, character, maker, barcode or MFC link.</p>
@@ -512,6 +539,20 @@ export function Discover() {
         holding={adding === null ? '' : heldSummary(held, adding.headId)}
         onAdd={addCopy}
         onClose={() => setAdding(null)}
+      />
+
+      <CreateEntrySheet
+        start={creating}
+        onClose={() => setCreating(null)}
+        onSave={createEntry}
+        onPickLocal={(f) => {
+          setCreating(null);
+          openFigure(f);
+        }}
+        onPickCatalog={(card) => {
+          setCreating(null);
+          pick(card);
+        }}
       />
 
       <Style css={`
@@ -581,6 +622,14 @@ export function Discover() {
         }
         .catalog__more:disabled {
           opacity: 0.5;
+        }
+        .page-discover__create {
+          display: block;
+          margin: var(--space-3) auto 0;
+          min-height: 40px;
+          padding: 0 var(--space-3);
+          color: var(--brand-400);
+          font-size: var(--font-sm);
         }
         .discover-results__add,
         .catalog__more,

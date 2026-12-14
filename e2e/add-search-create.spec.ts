@@ -93,3 +93,83 @@ test('creates an entry no store lists: form filled from the field, duplicate gua
   expect(offMachine).toEqual([]);
   expect([...origins]).toEqual([new URL(baseURL!).origin]);
 });
+
+/** Every copy on the device, by its head: the occ/{occ}/head facets in the local store. */
+async function copyHeads(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((res, rej) => {
+      const r = indexedDB.open('fc-mobile');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      const all = await new Promise<Array<{ facet_key: string; value?: { payload: string } }>>((res, rej) => {
+        const r = db.transaction('facets').objectStore('facets').getAll();
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      return all.filter((f) => /^occ\/[^/]+\/head$/.test(f.facet_key)).map((f) => (JSON.parse(f.value!.payload) as { head_id: string }).head_id);
+    } finally {
+      db.close();
+    }
+  });
+}
+
+async function touch(page: Page, target: ReturnType<Page['getByRole']>): Promise<void> {
+  await target.scrollIntoViewIfNeeded();
+  await expect(target).toBeInViewport({ ratio: 1 });
+  const box = (await target.boundingBox())!;
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+async function toGuard(page: Page, name: string) {
+  await page.goto('/discover');
+  await page.getByPlaceholder(FIELD).fill(name);
+  await expect(page.getByRole('list', { name: 'Catalog results' })).toBeVisible({ timeout: 15_000 });
+  // A touch lands on whatever is on top: the start-up splash must have gone.
+  await expect(page.locator('#pre-splash')).toHaveCount(0, { timeout: 15_000 });
+  await touch(page, page.getByRole('button', { name: 'Not in the list? Create an entry' }));
+  const form = page.getByRole('form', { name: 'Create an entry' });
+  await expect(form.getByLabel('Name')).toHaveValue(name);
+  await touch(page, form.getByRole('button', { name: 'Next' }));
+  const guard = page.getByRole('group', { name: 'Is it one of these?' });
+  await expect(guard.getByRole('button', { name: 'Hatsune Miku Coreful Figure' })).toBeVisible({ timeout: 15_000 });
+  return guard;
+}
+
+test('real touch: Save on the guard, pressed well after it opened and then pressed again, makes exactly one copy', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await stubOffMachine(context);
+  await coordinator(context);
+  await seedSignedIn(page);
+  const guard = await toGuard(page, 'Touch Prize Figure');
+  await page.waitForTimeout(400); // past ADD_ARM_MS (350): nothing here is armed, but a press this late is a deliberate one
+  const save = guard.getByRole('button', { name: 'Save as a new figure' });
+  const box = (await save.boundingBox())!;
+  // Two taps sent together, so the second lands before the first's write has closed the sheet.
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await Promise.all([page.touchscreen.tap(at.x, at.y), page.touchscreen.tap(at.x, at.y)]);
+  await expect(guard).toHaveCount(0);
+  await expect.poll(async () => (await copyHeads(page)).length, { timeout: 10_000 }).toBe(1);
+  await page.waitForTimeout(1_000);
+  const heads = await copyHeads(page);
+  expect(heads).toHaveLength(1);
+  expect(heads[0]![14]).toBe('5');
+  await expect(page.getByRole('list', { name: 'Search results' }).getByText('Touch Prize Figure')).toBeVisible();
+});
+
+test('real touch: a catalog candidate in the guard opens the armed preview, and one Add makes exactly one copy of that figure', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await stubOffMachine(context);
+  await coordinator(context);
+  await seedSignedIn(page);
+  const guard = await toGuard(page, 'Coreful Miku');
+  await touch(page, guard.getByRole('button', { name: 'Hatsune Miku Coreful Figure' }));
+  const sheet = page.getByRole('group', { name: 'Add Hatsune Miku Coreful Figure' });
+  await expect(guard).toHaveCount(0);
+  await expect(sheet).toHaveAttribute('data-armed', 'true');
+  await touch(page, sheet.getByRole('button', { name: 'Add to Owned' }));
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(() => copyHeads(page), { timeout: 10_000 }).toEqual([CARD.headId]);
+  await expect(page.getByText('Added to Owned')).toBeVisible();
+});

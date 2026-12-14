@@ -275,6 +275,8 @@ export class SyncEngine {
   private clearFailureSaid = false;
   /** SC-PASS-QUIET: the pass under way changed what the screens read (events applied, an edit answered, cards stored). */
   private passChanged = false;
+  /** SC-PASS-QUIET: the last pass could not open the store (storeOpened). */
+  private storeLost = false;
   /** SC-CARDS-QUIET: when this engine last had a head answered `unresolved`: an unlabelled one waits UNKNOWN_RETRY_MS from it. */
   private readonly unknownAskedAt = new Map<string, number>();
 
@@ -499,12 +501,16 @@ export class SyncEngine {
   private async pass(): Promise<'ok' | FailureKind> {
     if (this.deps.blocked?.() === true) {
       // Nothing goes out, but what waits is still shown (after a reload into 'sign in to sync'): counts in the state, and a
-      // paused phase re-keys the snapshot by itself, so the store's data is not re-read for it (SC-PASS-QUIET).
-      await this.deps
-        .store()
-        .then((store) => this.refresh(store))
-        .catch(() => undefined);
-      this.changed(false);
+      // paused phase re-keys the snapshot by itself, so the store's data is not re-read for it (SC-PASS-QUIET), unless the
+      // store would not open or has just opened again (storeOpened).
+      const shown = await this.deps.store().then(
+        async (store) => {
+          await this.refresh(store).catch(() => undefined);
+          return this.storeOpened(true);
+        },
+        () => this.storeOpened(false),
+      );
+      this.changed(shown);
       return 'paused';
     }
     let store: UserStore | undefined;
@@ -515,7 +521,11 @@ export class SyncEngine {
     this.passChanged = false;
     const shownBefore = this.shownCounts();
     try {
-      store = await this.deps.store();
+      store = await this.deps.store().catch((err: unknown) => {
+        this.passChanged = this.storeOpened(false);
+        throw err;
+      });
+      if (this.storeOpened(true)) this.passChanged = true;
       // What waits is counted before the probe: a boot into a dead network shows it at once.
       await this.refresh(store);
       await this.probe(store);
@@ -548,6 +558,21 @@ export class SyncEngine {
       // idle poll) moves `changes` only. Reachability turning stale needs neither: it is part of the snapshot's key.
       this.changed(this.passChanged || this.shownCounts() !== shownBefore);
     }
+  }
+
+  /**
+   * Whether the screens must re-read now that a pass did (`opened`) or did not open the store. The screens read through the
+   * same store: while it will not open (the device not enrolled yet, signed out) their read fails too and each such pass is
+   * their retry; the first pass that opens it after one that could not is the one that lets them read it.
+   */
+  private storeOpened(opened: boolean): boolean {
+    if (!opened) {
+      this.storeLost = true;
+      return true;
+    }
+    const was = this.storeLost;
+    this.storeLost = false;
+    return was;
   }
 
   /** What refresh() shows of the outbox and the replaced facets, as one comparable value. */

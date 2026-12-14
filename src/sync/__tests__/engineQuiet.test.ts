@@ -338,6 +338,57 @@ describe('U3: shownChanges moves only when a pass changed what the screens read'
     expect(r.engine.shownChanges.value).toBe(0);
   });
 
+  // The screens read through the same store: while it will not open (the device not enrolled yet, no server) their read fails
+  // too, and each pass is their retry; the first pass that opens it is the one that lets them read it.
+  it('a pass whose store will not open moves it, and so does the first that opens it after; then idle passes do not', async () => {
+    const r = await settled();
+    let open = false;
+    const engine = new SyncEngine({
+      store: async () => {
+        if (!open) throw new Error('this device is not enrolled yet');
+        return r.store;
+      },
+      sync: r.server.sync,
+      catalog: r.server.catalog,
+      clock: r.clock,
+      timers: r.timers,
+      timeoutSignal: r.timeouts.signal,
+      random: () => 0.5,
+    });
+    await engine.trigger('start');
+    await engine.trigger('retry');
+    expect(engine.shownChanges.value).toBe(2);
+    open = true;
+    await engine.trigger('retry');
+    expect(engine.shownChanges.value).toBe(3);
+    await engine.trigger('poll');
+    expect(engine.shownChanges.value).toBe(3);
+  });
+
+  it('a held pass whose store will not open moves it, and the first held pass that opens it after', async () => {
+    let open = false;
+    const r = await rig();
+    const engine = new SyncEngine({
+      store: async () => {
+        if (!open) throw new Error('signed out');
+        return r.store;
+      },
+      sync: r.server.sync,
+      catalog: r.server.catalog,
+      blocked: () => true,
+      clock: r.clock,
+      timers: r.timers,
+      timeoutSignal: r.timeouts.signal,
+    });
+    await engine.trigger('start');
+    expect(engine.shownChanges.value).toBe(1);
+    open = true;
+    await engine.trigger('auth');
+    expect(engine.shownChanges.value).toBe(2);
+    await engine.trigger('auth');
+    expect(engine.shownChanges.value).toBe(2);
+  });
+
   it('a pass that applies an event moves it exactly once', async () => {
     const r = await settled();
     const before = r.engine.shownChanges.value;

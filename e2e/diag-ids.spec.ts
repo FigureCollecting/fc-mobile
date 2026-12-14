@@ -96,11 +96,11 @@ test.describe('real production build', () => {
       await expect(page.getByRole('group', { name: ASK })).toHaveCount(0);
     });
 
-    test('"No thanks" stores no choice, keeps ids off, and the ask does not come back', async ({ page }) => {
+    test('"No thanks" stores off, keeps ids off, and the ask does not come back', async ({ page }) => {
       await openSettings(page, FOLD8[0]!);
       await page.getByRole('group', { name: ASK }).getByRole('button', { name: 'No thanks' }).click();
       await expect(page.getByRole('switch', { name: 'Diagnostic ids' })).toHaveAttribute('aria-checked', 'false');
-      expect(await page.evaluate(() => localStorage.getItem('fc-diag-ids'))).toBeNull();
+      expect(await page.evaluate(() => localStorage.getItem('fc-diag-ids'))).toBe('off');
       await page.reload();
       await expect(page.getByRole('heading', { level: 3, name: 'About' })).toBeVisible({ timeout: 15_000 });
       await expect(page.getByRole('group', { name: ASK })).toHaveCount(0);

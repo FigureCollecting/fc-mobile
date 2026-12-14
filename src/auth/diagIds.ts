@@ -6,7 +6,7 @@
 // The default depends on the time zone the phone reports (Ross 11-14, "EU a"): off in the EU and the
 // EEA, and wherever the zone cannot be told; on elsewhere. The zone is read on the phone for this and
 // never sent for it. Where the default is off and no choice is stored, the app asks once, in one line
-// (diagIdsAskDue): yes stores on; no stores no choice, only a marker that the ask was answered.
+// (diagIdsAskDue): yes stores on, no stores off, exactly as the switch does.
 //
 // diagIdsOn() reads storage on every call, with no cache, so a choice saved in any tab applies to
 // the next request in every tab. The one exception: while this page's last write was refused
@@ -28,12 +28,9 @@ import { diagIdsEnabled } from '../config/features';
 
 export const DIAG_IDS_KEY = 'fc-diag-ids';
 export const DIAG_IDS_CLEAR_KEY = 'fc-diag-ids-clear-pending';
-/** Set once the one-line ask was answered no on this device. Not a choice: ids stay at the default. */
-export const DIAG_IDS_ASK_KEY = 'fc-diag-ids-ask';
 
 const OFF = 'off';
 const ON = 'on';
-const DISMISSED = 'dismissed';
 
 /**
  * Where ids are off by default: the time zones of the EU27, Norway, Iceland and Liechtenstein, their
@@ -95,8 +92,6 @@ export function diagIdsDefault(): boolean {
 /** The last choice made on this page, and whether storage took it. */
 let chosen: boolean | undefined;
 let saved = true;
-/** The ask was answered no on this page and storage refused to keep that. */
-let dismissedHere = false;
 /** This page's owed clear, held here only while storage refused its marker. */
 let clearHere: string | undefined;
 
@@ -127,31 +122,25 @@ export function setDiagIds(on: boolean): void {
 
 /**
  * Whether to show the one-line ask: a build with ids, a phone whose region default is off, no choice stored (or
- * held on this page because storage refused it), and the ask not answered no on this device. A storage that
- * cannot be read says nothing against it, so the ask is due there until it is answered on this page.
+ * held on this page because storage refused it). Answering stores a choice, so the ask does not come back. A storage
+ * that cannot be read says nothing against it, so the ask is due there until it is answered on this page.
  */
 export function diagIdsAskDue(): boolean {
-  if (!diagIdsEnabled() || !saved || dismissedHere || diagIdsDefault()) return false;
+  if (!diagIdsEnabled() || !saved || diagIdsDefault()) return false;
   try {
     const stored = localStorage.getItem(DIAG_IDS_KEY);
-    return stored !== ON && stored !== OFF && localStorage.getItem(DIAG_IDS_ASK_KEY) !== DISMISSED;
+    return stored !== ON && stored !== OFF;
   } catch {
     return true;
   }
 }
 
-/** The ask's answer: yes stores the on choice; no stores no choice, only that this device was asked. */
+/**
+ * The ask's answer is a choice like the switch's: yes stores on, no stores off (and owes the clear an off owes), so a
+ * refusal stays a refusal wherever the phone goes next.
+ */
 export function answerDiagIdsAsk(yes: boolean): void {
-  if (yes) {
-    setDiagIds(true);
-    return;
-  }
-  try {
-    localStorage.setItem(DIAG_IDS_ASK_KEY, DISMISSED);
-  } catch {
-    // Held for this page only: a browser that keeps nothing is asked again on a later visit.
-    dismissedHere = true;
-  }
+  setDiagIds(yes);
 }
 
 /** False while the last choice is held in memory only, because this browser would not store it. */

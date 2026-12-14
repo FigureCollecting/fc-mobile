@@ -2,6 +2,7 @@
 // A build with ids (VITE_DIAG_IDS=true) is needed; .env.stack leaves the flag unset, so this spec skips unless the
 // run's environment set it for the build too: `VITE_DIAG_IDS=true npm run build:stack`, then
 // `VITE_DIAG_IDS=true npx playwright test -c playwright.stack.config.ts e2e/sync/diag-ids-region.spec.ts`.
+// CI runs exactly that in stack.yml's "Diagnostic ids on the stack" step, after the off-path suite.
 // Every request any page or worker of the context makes is recorded with its headers.
 import { expect, type Browser, type BrowserContext, type Page, type Request } from '@playwright/test';
 import { guardedTest as test } from '../fixtures';
@@ -43,8 +44,10 @@ test.beforeEach(({}, testInfo) => {
   test.skip(testInfo.project.name !== 'sync-chromium-fold8-cover', 'one Chromium project is enough for headers');
 });
 
-async function device(browser: Browser, timezoneId: string): Promise<{ context: BrowserContext; seen: Seen[] }> {
-  const context = await browser.newContext({ baseURL: state.origin, timezoneId });
+type Stored = Awaited<ReturnType<BrowserContext['storageState']>>;
+
+async function device(browser: Browser, timezoneId: string, storageState?: Stored): Promise<{ context: BrowserContext; seen: Seen[] }> {
+  const context = await browser.newContext({ baseURL: state.origin, timezoneId, ...(storageState ? { storageState } : {}) });
   await blockHandsOff(context);
   await context.addInitScript(() => localStorage.setItem('onboarding_complete', '1'));
   // In the order the requests start: the entry is placed at once, its headers filled in when Playwright has them.
@@ -107,6 +110,32 @@ test('Europe/Berlin, nothing stored: no traceparent on any request until "Turn o
   expect(elsewhere(seen).filter((s) => s.traceparent !== undefined)).toEqual([]);
   console.log(`Berlin: ${api(seen.slice(0, before)).length} /api/ calls before yes, 0 with traceparent; ${api(after).length} after, all with one`);
   await context.close();
+});
+
+// CHAL1 B1 (their probe P3): "No thanks" is a refusal that travels. The same device's storage, now in New York (an
+// on-zone), sends no id: the switch shows off and the ask does not come back.
+test('Europe/Berlin "No thanks", then the same device in America/New_York: no traceparent anywhere, switch off, no ask', async ({ browser }) => {
+  const berlin = await device(browser, 'Europe/Berlin');
+  const page = await signedIn(berlin.context);
+  await page.goto('/settings');
+  const ask = page.getByRole('group', { name: 'Random ids help us fix sync problems. Turn them on for this device?' });
+  await ask.getByRole('button', { name: 'No thanks' }).click();
+  await expect(ask).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('fc-diag-ids'))).toBe('off');
+  const kept = await berlin.context.storageState();
+  await berlin.context.close();
+
+  const ny = await device(browser, 'America/New_York', kept);
+  const nyPage = await signedIn(ny.context);
+  await syncNow(nyPage);
+  await expect.poll(() => api(ny.seen).length, { timeout: 30_000 }).toBeGreaterThan(0);
+  await nyPage.goto('/settings');
+  await expect(nyPage.getByRole('switch', { name: 'Diagnostic ids' })).toHaveAttribute('aria-checked', 'false');
+  await expect(nyPage.getByRole('group', { name: 'Random ids help us fix sync problems. Turn them on for this device?' })).toHaveCount(0);
+  await expect.poll(() => idle(nyPage), { timeout: 30_000 }).toBe(true);
+  expect(ny.seen.filter((s) => s.traceparent !== undefined).map((s) => s.url.pathname)).toEqual([]);
+  console.log(`Berlin no-thanks then New York: ${api(ny.seen).length} /api/ calls, 0 with traceparent; switch off, no ask`);
+  await ny.context.close();
 });
 
 for (const [zone, on] of [['America/Chicago', true], ['Europe/London', true], ['UTC', false]] as const) {

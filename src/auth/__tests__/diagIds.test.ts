@@ -213,7 +213,6 @@ describe('the default, decided by the time zone this phone reports', () => {
 
 // LG-M1: one line, no pop-up, on a device whose region default is off and that has no choice stored.
 describe('the one-line ask', () => {
-  const ASK = 'fc-diag-ids-ask';
 
   it('is due only where the region default is off and no choice is stored', () => {
     stubTimeZone('America/Chicago');
@@ -252,18 +251,31 @@ describe('the one-line ask', () => {
     expect(reloaded.diagIdsAskDue()).toBe(false);
   });
 
-  it('no stores no choice, keeps ids off, and is never asked again on this device', async () => {
+  // CHAL1 B1: "No thanks" is an explicit refusal, a choice like the switch's off: it must never turn into on when the
+  // phone's zone leaves the EU/EEA.
+  it("no stores the off choice, as the switch's off does, and is never asked again on this device", async () => {
     stubTimeZone('Europe/Berlin');
     m.answerDiagIdsAsk(false);
-    expect(localStorage.getItem('fc-diag-ids')).toBeNull();
-    expect(localStorage.getItem(m.DIAG_IDS_CLEAR_KEY)).toBeNull();
-    expect(localStorage.getItem(ASK)).toBe('dismissed');
+    expect(localStorage.getItem('fc-diag-ids')).toBe('off');
     expect(m.diagIdsOn()).toBe(false);
     expect(m.diagIdsAskDue()).toBe(false);
     vi.resetModules();
     const reloaded: DiagIds = await import('../diagIds');
     expect(reloaded.diagIdsAskDue()).toBe(false);
     expect(reloaded.diagIdsOn()).toBe(false);
+  });
+
+  it('no in Berlin stays off after the phone moves to an on-zone (New York, London): no ids, no ask', async () => {
+    stubTimeZone('Europe/Berlin');
+    m.answerDiagIdsAsk(false);
+    vi.resetModules();
+    const reloaded: DiagIds = await import('../diagIds');
+    for (const zone of ['America/New_York', 'Europe/London']) {
+      stubTimeZone(zone);
+      expect(reloaded.diagIdsDefault()).toBe(true);
+      expect(reloaded.diagIdsOn()).toBe(false);
+      expect(reloaded.diagIdsAskDue()).toBe(false);
+    }
   });
 
   it('a choice made with the switch on this page ends the ask, even one storage refused', () => {
@@ -284,11 +296,14 @@ describe('the one-line ask', () => {
     expect(m.diagIdsAskDue()).toBe(false);
   });
 
-  it('storage refuses the no: the ask is gone for this page and nothing throws', () => {
+  it('storage refuses the no: off holds for this page (the tolerance path), even in an on-zone, and nothing throws', () => {
     stubTimeZone('Europe/Berlin');
     refuse('setItem');
     expect(() => m.answerDiagIdsAsk(false)).not.toThrow();
+    expect(m.diagIdsSaved()).toBe(false);
     expect(m.diagIdsAskDue()).toBe(false);
+    expect(m.diagIdsOn()).toBe(false);
+    stubTimeZone('America/New_York');
     expect(m.diagIdsOn()).toBe(false);
   });
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 import { DiagIdsAsk } from '../DiagIdsAsk';
-import { DIAG_IDS_ASK_KEY, DIAG_IDS_KEY, DIAG_IDS_TEXT, diagIdsOn } from '../../../auth/diagIds';
+import { DIAG_IDS_KEY, DIAG_IDS_TEXT, diagIdsOn } from '../../../auth/diagIds';
 import { inDiagIdsBuild, stubTimeZone } from '../../../test/diagIdsBuild';
 
 // LG-M1: the one-line ask, no pop-up, where the region default is off and the device has made no choice.
@@ -53,13 +53,12 @@ describe('DiagIdsAsk', () => {
     expect(onAnswer).toHaveBeenCalledTimes(1);
   });
 
-  it('no stores no choice, keeps ids off, goes away and does not come back', async () => {
+  it('no stores the off choice, keeps ids off, goes away and does not come back', async () => {
     stubTimeZone('Europe/Berlin');
     const onAnswer = vi.fn();
     const first = render(<DiagIdsAsk onAnswer={onAnswer} />);
     await userEvent.setup().click(screen.getByRole('button', { name: DIAG_IDS_TEXT.askNo }));
-    expect(localStorage.getItem(DIAG_IDS_KEY)).toBeNull();
-    expect(localStorage.getItem(DIAG_IDS_ASK_KEY)).toBe('dismissed');
+    expect(localStorage.getItem(DIAG_IDS_KEY)).toBe('off');
     expect(diagIdsOn()).toBe(false);
     expect(ask()).toBeNull();
     expect(onAnswer).toHaveBeenCalledTimes(1);

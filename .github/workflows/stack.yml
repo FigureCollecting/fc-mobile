@@ -85,6 +85,15 @@ jobs:
       - name: Auth and sync e2e on the stack (mobile-chromium; sync at the Fold8 sizes, Chromium and WebKit)
         run: npm run test:e2e:stack
 
+      # LG-M1: the shipped build has diagnostic ids on (.env.production); .env.stack leaves them off, so the suite above
+      # runs the off path and skips e2e/sync/diag-ids-region.spec.ts. This rebuilds dist-stack with ids on (a test build,
+      # never an image) and runs that spec: traceparent by time zone, the ask, and a refusal that travels.
+      - name: Build the stack app with diagnostic ids on
+        run: VITE_DIAG_IDS=true npm run build:stack
+
+      - name: Diagnostic ids on the stack (headers by time zone; Chromium)
+        run: VITE_DIAG_IDS=true npx playwright test -c playwright.stack.config.ts e2e/sync/diag-ids-region.spec.ts --project=sync-chromium-fold8-cover
+
       - name: Upload stack logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

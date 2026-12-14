@@ -31,10 +31,16 @@ describe('VITE_DIAG_IDS: set to "true" by .env.production alone', () => {
     expect(read('Dockerfile')).not.toMatch(FLAG);
   });
 
-  it('no workflow passes it', () => {
+  it('no workflow passes it, but stack.yml for its ids-on stack test build (dist-stack, never an image)', () => {
     const dir = path.join(ROOT, '.github/workflows');
     const workflows = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f));
-    expect(workflows).toContain('web-image.yml');
-    for (const f of workflows) expect(readFileSync(path.join(dir, f), 'utf8'), f).not.toMatch(FLAG);
+    expect(workflows).toEqual(expect.arrayContaining(['web-image.yml', 'build.yml', 'stack.yml']));
+    for (const f of workflows.filter((w) => w !== 'stack.yml')) expect(readFileSync(path.join(dir, f), 'utf8'), f).not.toMatch(FLAG);
+    // CHAL1 S3: stack.yml sets it on exactly two lines, the stack build and the region spec's run, both of the ids-on step.
+    const lines = readFileSync(path.join(dir, 'stack.yml'), 'utf8').split('\n').filter((l) => FLAG.test(l) && !/^\s*#/.test(l));
+    expect(lines.map((l) => l.trim())).toEqual([
+      'run: VITE_DIAG_IDS=true npm run build:stack',
+      'run: VITE_DIAG_IDS=true npx playwright test -c playwright.stack.config.ts e2e/sync/diag-ids-region.spec.ts --project=sync-chromium-fold8-cover',
+    ]);
   });
 });

@@ -328,12 +328,17 @@ describe('Settings privacy: the Diagnostic ids switch', () => {
       expect(askGroup()).toBeNull();
     });
 
-    it('no leaves the switch off, stores no choice, and the ask goes', async () => {
+    it('no stores off, leaves the switch off, and the ask goes; the switch stays off in an on-zone', async () => {
       stubTimeZone('Europe/Berlin');
-      renderWithProviders(<Settings />, { initialPath: '/settings' });
+      const first = renderWithProviders(<Settings />, { initialPath: '/settings' });
       await userEvent.setup().click(screen.getByRole('button', { name: DIAG_IDS_TEXT.askNo }));
       expect(diagSwitch()).toHaveAttribute('aria-checked', 'false');
-      expect(localStorage.getItem(DIAG_IDS_KEY)).toBeNull();
+      expect(localStorage.getItem(DIAG_IDS_KEY)).toBe('off');
+      expect(askGroup()).toBeNull();
+      first.unmount();
+      stubTimeZone('America/New_York');
+      renderWithProviders(<Settings />, { initialPath: '/settings' });
+      expect(diagSwitch()).toHaveAttribute('aria-checked', 'false');
       expect(askGroup()).toBeNull();
     });
 

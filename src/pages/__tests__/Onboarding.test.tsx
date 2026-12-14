@@ -231,6 +231,7 @@ describe('Get Started: the diagnostic ids line', () => {
       expect(askGroup()).toBeNull();
       expect(screen.getByText(DIAG_IDS_TEXT.getStartedOff)).toBeInTheDocument();
       expect(diagIdsOn()).toBe(false);
+      expect(localStorage.getItem('fc-diag-ids')).toBe('off');
     });
 
     it('this device turned ids off: the short line, no ask', async () => {

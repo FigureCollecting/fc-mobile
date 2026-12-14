@@ -4,7 +4,7 @@ import { Style } from '../../styles/Style';
 
 /**
  * The one-line Diagnostic ids ask (LG-M1), no pop-up: shown only where the region default is off and this device has
- * made no choice (diagIdsAskDue). Yes stores on; no stores no choice and the ask does not come back on this device.
+ * made no choice (diagIdsAskDue). "Turn on" stores on and "No thanks" stores off, as the switch does; once a choice is stored the ask is not shown again.
  * `onAnswer` lets the page around it show what now applies. Read again at each render, so a choice made another
  * way (the Settings switch) ends it too: `on` is what that page shows, passed so a change re-renders this one
  * (@preact/signals skips a child whose props did not change).

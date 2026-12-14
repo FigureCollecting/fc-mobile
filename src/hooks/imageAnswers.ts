@@ -35,8 +35,14 @@ const channels = new WeakMap<QueryClient, BroadcastChannel>();
 const toldOfSync = new WeakMap<QueryClient, Set<string>>();
 /** Per QueryClient, each run of a case view (its query hash) inside its own sync. */
 const inOwnSync = new WeakMap<QueryClient, Set<{ hash: string }>>();
-/** What a document tells the others of its sync once it read the lists: it completed with every image fetched, or it ended any other way (stopped). */
-export type KeptSyncEnd = 'synced' | 'stopped';
+/**
+ * What a document tells the others of its sync once it read the lists: it completed with every image fetched, or it ended any
+ * other way (stopped). IMG-FRESH-PERSIST F12: or it completed and changed nothing the device keeps (quiet): no case view's
+ * answer changes, so none is answered again (no repaint), but every other image answer is asked again as after any sync, as
+ * it may come from the coordinator and name what the coordinator now withholds. An earlier build hears it as synced.
+ */
+export type KeptSyncEnd = 'synced' | 'stopped' | 'quiet';
+const isCaseView = (key: QueryKey): boolean => key[0] === 'local' && key[1] === 'kept-images';
 
 /** The addresses an image answer names: the figure page's image; each of its photos and their masks (GALLERY-1; ProductPhotos); each of the case view's images and masks. */
 function addressesIn(key: QueryKey, data: unknown): string[] {
@@ -102,6 +108,11 @@ export async function dropImageAnswers(client: QueryClient, own?: QueryKey, spar
  * answer meanwhile naming nothing the record withholds.
  */
 async function toldOfAnotherSync(client: QueryClient, end: KeptSyncEnd): Promise<void> {
+  if (end === 'quiet') {
+    const caseViews = client.getQueryCache().findAll({ predicate: (q) => isCaseView(q.queryKey) });
+    await dropImageAnswers(client, undefined, new Set(caseViews.map((q) => q.queryHash)));
+    return;
+  }
   const syncing = new Set(end === 'stopped' ? [...(inOwnSync.get(client) ?? [])].map((run) => run.hash) : []);
   const open = client
     .getQueryCache()
@@ -126,7 +137,7 @@ export function hearKeptSyncs(client: QueryClient): BroadcastChannel | undefined
   let channel = channels.get(client);
   if (channel === undefined) {
     channel = new BroadcastChannel(OWNED_SYNC_CHANNEL);
-    channel.onmessage = (e: MessageEvent) => void toldOfAnotherSync(client, e.data === 'stopped' ? 'stopped' : 'synced');
+    channel.onmessage = (e: MessageEvent) => void toldOfAnotherSync(client, e.data === 'stopped' || e.data === 'quiet' ? e.data : 'synced');
     channels.set(client, channel);
   }
   return channel;

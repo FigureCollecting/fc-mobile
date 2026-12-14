@@ -67,6 +67,12 @@ export const WITHHELD_CACHE = 'fc-withheld-v1';
 /** The bound on the withheld addresses remembered (a full collection's images and masks); the oldest go first. */
 export const MAX_WITHHELD = 2 * MAX_KEPT_FIGURES;
 /**
+ * IMG-FRESH-PERSIST: ONE record of the last sync that completed (syncRecordKey): whose it was, which kept figures and choices
+ * (hashed), when, and how many kept lists it left. An account cache (src/media/accountImages.ts), so it goes with the caches
+ * it describes; never in IMAGE_LISTS_CACHE, where an earlier build reads every record as a list.
+ */
+export const IMAGE_SYNC_CACHE = 'fc-image-sync-v1';
+/**
  * The most GetProductImages pages one batch may take: a server that never ends is a fault. At
  * IMAGE_PAGE_SIZE rows a page, that is 50 images a figure for a batch of 200 figures.
  */
@@ -194,6 +200,11 @@ export interface KeptImageSync {
   absent: number;
   /** PHOTOS1: of a sync that backs off (SyncOptions.backOff) and left an address it was refused, when the soonest may be asked again. */
   retryAt?: number;
+  /**
+   * IMG-FRESH-PERSIST F12: the sync completed and changed nothing shown: no kept list written or deleted, no withheld record
+   * written or forgotten, no byte kept or deleted (kept or browsed), every image here. Absent, it may have changed anything.
+   */
+  quiet?: true;
 }
 
 /** PHOTOS1: what a fill fetched (fillKeptImages). */
@@ -331,6 +342,47 @@ async function readList(records: Cache, headId: string): Promise<CachedImage[] |
   } catch {
     return undefined;
   }
+}
+
+/** IMG-FRESH-PERSIST: what a sync's record is for: the account, and the SHA-256 (hex) of the kept heads and of the choices. */
+export interface SyncMark {
+  sub: string;
+  heads: string;
+  choices: string;
+}
+interface SyncRecord extends SyncMark {
+  scheme: 1;
+  completedAt: number;
+  /** How many kept lists the sync left: a record over fewer or more (another build cleared or wrote them) describes other caches. */
+  lists: number;
+}
+const syncRecordKey = (): Request => new Request(new URL('/__fc/image-sync', self.location.href));
+const sha256 = async (text: string): Promise<string> =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/** IMG-FRESH-PERSIST: the mark of a sync of these kept heads (in the order the case view keeps them) and choices, for this account. */
+export async function syncMark(sub: string, heads: readonly string[], choiceKey: string): Promise<SyncMark> {
+  return { sub, heads: await sha256(heads.join('\n')), choices: await sha256(choiceKey) };
+}
+
+/**
+ * IMG-FRESH-PERSIST: when the last sync that completed did, if its record is for this mark (the same account, kept heads and
+ * choices) and the device holds as many kept lists as it left; otherwise undefined. Whether that is recent is the caller's.
+ */
+export async function lastSync(mark: SyncMark, storage: CacheStorage | undefined = browserCaches()): Promise<number | undefined> {
+  if (storage === undefined) return undefined;
+  const res = await (await storage.open(IMAGE_SYNC_CACHE)).match(syncRecordKey());
+  if (res === undefined) return undefined;
+  let r: Partial<SyncRecord> | null;
+  try {
+    r = JSON.parse(await res.text()) as Partial<SyncRecord> | null;
+  } catch {
+    return undefined;
+  }
+  if (r === null || r.scheme !== 1 || typeof r.completedAt !== 'number' || typeof r.lists !== 'number') return undefined;
+  if (r.sub !== mark.sub || r.heads !== mark.heads || r.choices !== mark.choices) return undefined;
+  const lists = (await (await storage.open(IMAGE_LISTS_CACHE)).keys()).length;
+  return lists === r.lists ? r.completedAt : undefined;
 }
 
 /** A figure's last image list, or undefined when none is kept. */
@@ -526,6 +578,11 @@ interface SyncOptions {
    * and in reach; not for one the case view opened again or the server reached again started, which asks every address.
    */
   backOff?: boolean;
+  /**
+   * IMG-FRESH-PERSIST: whose sync this is; once it completes (it read the lists, its signal not aborted, no image left
+   * unfetched) it records so (lastSync). Every sync deletes the record as it starts, under the lock, given a mark or not.
+   */
+  mark?: SyncMark;
 }
 
 /**
@@ -1018,8 +1075,33 @@ async function listAgain(
   return { listed, filled };
 }
 
+/**
+ * IMG-FRESH-PERSIST: record a sync that completed, through the guarded storage (a page whose account changed writes none). A
+ * write the device refuses leaves no record: the next start syncs, as it would have.
+ */
+async function recordSync(storage: CacheStorage, records: Cache, mark: SyncMark): Promise<void> {
+  try {
+    const record: SyncRecord = { scheme: 1, ...mark, completedAt: Date.now(), lists: (await records.keys()).length };
+    await (await storage.open(IMAGE_SYNC_CACHE)).put(syncRecordKey(), new Response(JSON.stringify(record), { headers: { 'Content-Type': 'application/json' } }));
+  } catch {
+    // no record: the next start syncs
+  }
+}
+
 async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader, storage: CacheStorage, options: SyncOptions): Promise<KeptImageSync> {
   const result: KeptImageSync = { figures: 0, images: 0, added: 0, evicted: 0, failed: 0, absent: 0 };
+  /** F12: whether this sync changed anything shown (a list, a withheld record, a byte deleted; result.added counts bytes kept). */
+  let changed = false;
+  /**
+   * IMG-FRESH-PERSIST F6: before this sync's first change to a list, a withheld record or a byte deleted, under the lock, the
+   * record of the last completed sync is deleted (deletes need no guard), so a sync stopped or killed after it leaves none. One
+   * that changes nothing (its read failed, its case view gone first) leaves the caches, and so the record, as they were.
+   */
+  const touch = async (): Promise<void> => {
+    if (changed) return;
+    changed = true;
+    await (await storage.open(IMAGE_SYNC_CACHE)).delete(syncRecordKey());
+  };
   const heads = [...new Set(keptHeads)].slice(0, options.max ?? MAX_KEPT_FIGURES);
   const headSet = new Set(heads);
   // the kept figures each kept address is shown for (FETCH-FIRST: it is fetched where the first of them comes)
@@ -1091,6 +1173,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
         unread.delete(head);
         continue;
       }
+      await touch();
       // an address a fresh list carries again is forgotten before it is fetched
       for (const u of addressesOf(list).filter((a) => early!.withheld.has(a))) {
         await early.tomb.delete(withheldKey(u));
@@ -1187,12 +1270,17 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     const remembered = (await tomb.keys()).map((k) => addressOfWithheldKey(k.url));
     const withheld = new Set<string>();
     for (const head of heads) for (const u of beforeOf.get(head) ?? []) if (!fresh.has(u)) withheld.add(u);
-    for (const u of remembered) if (fresh.has(u)) await tomb.delete(withheldKey(u));
+    for (const u of remembered) {
+      if (!fresh.has(u)) continue;
+      await touch();
+      await tomb.delete(withheldKey(u));
+    }
     // Oldest first. A withheld address was named by a list this sync replaced, so it is normally not
     // recorded yet; the Set keeps one of each.
     const recorded = new Set(remembered.filter((u) => !fresh.has(u)));
     const unrecorded = new Set(withheld);
     let refused: { error: unknown } | undefined;
+    if (withheld.size > 0) await touch();
     try {
       for (const u of withheld) {
         await tomb.put(withheldKey(u), new Response(null));
@@ -1204,7 +1292,10 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
       refused = { error };
     }
     const oldestFirst = [...recorded];
-    for (const u of oldestFirst.slice(0, Math.max(0, oldestFirst.length - MAX_WITHHELD))) await tomb.delete(withheldKey(u));
+    for (const u of oldestFirst.slice(0, Math.max(0, oldestFirst.length - MAX_WITHHELD))) {
+      await touch();
+      await tomb.delete(withheldKey(u));
+    }
 
     // Deletes need no quota, and every one comes before the first kept list is written: what this sync
     // withholds, and what it no longer keeps, leaves the device even when a later write fails. The kept
@@ -1214,12 +1305,16 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     // then answers no image of it; a mask of it stays named with its figure's image until then).
     const namesRecorded = (head: string) => (beforeOf.get(head) ?? []).some((u) => recorded.has(u));
     for (const [head, names] of beforeOf) {
-      if ((!kept.has(head) || (refused !== undefined && namesRecorded(head))) && !names.some((u) => unrecorded.has(u))) await records.delete(listKey(head));
+      if ((!kept.has(head) || (refused !== undefined && namesRecorded(head))) && !names.some((u) => unrecorded.has(u))) {
+        await touch();
+        await records.delete(listKey(head));
+      }
     }
     for (const key of mediaKeys) {
       if (keep.has(key.url)) have.add(key.url);
       else {
         have.delete(key.url);
+        await touch();
         if (await media.delete(key, IGNORE_VARY)) result.evicted += 1;
       }
     }
@@ -1229,7 +1324,11 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     for (const u of recorded) sweep.add(u);
     if (sweep.size > 0) {
       const browsed = await storage.open(BROWSED_MEDIA_CACHE);
-      for (const key of await browsed.keys()) if (sweep.has(key.url)) await browsed.delete(key, IGNORE_VARY);
+      for (const key of await browsed.keys()) {
+        if (!sweep.has(key.url)) continue;
+        await touch();
+        await browsed.delete(key, IGNORE_VARY);
+      }
     }
     if (refused !== undefined) throw refused.error;
 
@@ -1239,6 +1338,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     const replaced = [...kept.keys()].filter(namesRecorded);
     const replacedFirst = new Set(replaced);
     let at = 0;
+    if (replaced.length > 0) await touch();
     try {
       for (; at < replaced.length; at += 1) await records.put(listKey(replaced[at]!), listOf(kept.get(replaced[at]!)!));
     } catch (error) {
@@ -1249,6 +1349,10 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
       if (replacedFirst.has(head) || writtenEarly.has(head)) continue;
       // Cancelled (the case view went away): no other kept list is written, and nothing is fetched.
       options.signal?.throwIfAborted();
+      // F12: a list kept exactly as the fresh one is not written again
+      const stored = await records.match(listKey(head));
+      if (stored !== undefined && (await stored.text()) === JSON.stringify(list)) continue;
+      await touch();
       await records.put(listKey(head), listOf(list));
     }
     // Each fresh list's primary whose bytes are here (none of them is withheld): what keptImages would answer now.
@@ -1260,6 +1364,10 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     await fetching(media);
     result.figures = kept.size;
     result.images = keep.size;
+    if (result.failed === 0 && !aborted()) {
+      if (!changed && result.added === 0) result.quiet = true;
+      if (options.mark !== undefined) await recordSync(storage, records, options.mark);
+    }
     return result;
   }
 }

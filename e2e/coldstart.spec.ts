@@ -268,10 +268,13 @@ test.describe('kept images at a cold start (IMG-FRESH-PERSIST)', () => {
     await imagesSettled(synced, stub);
     const told = await imageMeasure(synced);
     expect(told.posts, 'a sync that withheld something is told as synced').toEqual({ synced: 1 });
-    expect(await withheldState(synced, gone)).toEqual({ recorded: true, listed: false, drawn: false });
+    // this page drew the image before its sync withheld it: what counts is that it is not drawn once the withhold landed
+    await expect.poll(async () => (await withheldState(synced, gone)).recorded, { timeout: 10_000 }).toBe(true);
+    await expect.poll(async () => withheldState(synced, gone), { timeout: 10_000, message: 'after the withhold landed' }).toEqual({ recorded: true, listed: false, drawn: false });
     const { page: cold, result } = await coldStart(context, synced, stub, 10_000);
     await imageLine(info, 'S6-withheld-then-cold', cold, stub, result);
     expect(result.getProductImages, 'inside the window: no sync').toBe(0);
+    // a start after the withhold landed never draws it (checked at the end of its window)
     expect(await withheldState(cold, gone)).toEqual({ recorded: true, listed: false, drawn: false });
   });
 

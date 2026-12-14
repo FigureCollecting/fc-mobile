@@ -384,3 +384,159 @@ describe('a sync that changed nothing shown (F12)', () => {
     expect(b.client.getQueryCache().findAll({ queryKey: ['local', 'kept-images'] }).every((q) => !q.state.isInvalidated)).toBe(true);
   });
 });
+
+// CHAL1 (probes K1, K3-K6): the guards no earlier test pinned.
+describe('what a start from the record still owes, and what writes no record (CHAL1)', () => {
+  const calls = (r: LocalRig) => r.clients.getProductImages.mock.calls.length;
+
+  it('5: a first sync whose case view goes away during the byte fetches (every list written early) writes no record', async () => {
+    const r = await twoFigures();
+    let releaseBytes!: () => void;
+    const gate = new Promise<void>((res) => (releaseBytes = res));
+    storage = fakeCaches(async () => {
+      await gate;
+      return new Response('img');
+    });
+    vi.stubGlobal('caches', storage);
+    vi.stubGlobal('fetch', storage.fetch);
+    const v = caseView();
+    await waitFor(() => expect(calls(r)).toBe(1));
+    await waitFor(() => expect(storage.stores.get(IMAGE_LISTS_CACHE)?.size ?? 0).toBe(2));
+    await settle();
+    v.unmount();
+    releaseBytes();
+    await quiet();
+    expect(await readRecord()).toBeUndefined();
+  });
+
+  it('6: a quiet sync whose lists come slowly never draws the case again: one answer object throughout, never partial', async () => {
+    const r = await twoFigures();
+    const v = caseView();
+    await waitFor(() => expect(v.result.current.get(headOf(0))).toMatchObject({ maskUrl: url('b') }), { timeout: 3000 });
+    await waitFor(async () => expect(await readRecord()).toBeDefined());
+    await quiet();
+    const before = v.result.current;
+    // the lists take long enough for the sync to draw what it kept (KEPT_SHOWN_EVERY_MS) before they come
+    r.clients.getProductImages.mockImplementation(async () => {
+      await new Promise((res) => setTimeout(res, 300));
+      return lists();
+    });
+    await agedBy(11 * MIN);
+    await act(() => v.client.refetchQueries({ queryKey: ['local', 'kept-images'] }));
+    await quiet();
+    expect(calls(r)).toBe(2);
+    expect(v.answers.slice(v.answers.indexOf(before))).toEqual([before]);
+    expect(imagesComplete(v.result.current)).toBe(true);
+  });
+
+  it('10: an answer given out of reach, then the same answer from the sync the reach brought, is no longer due: the next reach asks nothing', async () => {
+    const r = await twoFigures();
+    await firstSync();
+    await agedBy(11 * MIN);
+    await lose(r);
+    const v = caseView();
+    await waitFor(() => expect(v.result.current.size).toBe(2));
+    const offline = v.result.current;
+    await reach(r);
+    await waitFor(() => expect(calls(r)).toBe(2));
+    await quiet();
+    // the same pictures: the answer object is kept, and stands as synced now
+    expect(v.result.current).toBe(offline);
+    const reads: string[] = [];
+    const open = storage.open.bind(storage);
+    storage.open = async (name: string) => {
+      reads.push(name);
+      return open(name);
+    };
+    await lose(r);
+    await reach(r);
+    await quiet();
+    expect(calls(r)).toBe(2);
+    // not due: no run at all (a run would read the record, then the kept lists)
+    expect(reads.filter((n) => n === IMAGE_SYNC_CACHE)).toEqual([]);
+  });
+
+  it('4: a record over FEWER lists than the device now holds is due', async () => {
+    const r = await twoFigures();
+    await firstSync();
+    await rewrite({ lists: 1 });
+    caseView();
+    await waitFor(() => expect(calls(r)).toBe(2));
+  });
+
+  it('2 (F4, staleTime): an answer given from a 9-min-old record is stale once the record is 10 min old: a remount then syncs', async () => {
+    const r = await twoFigures();
+    await firstSync();
+    await agedBy(9 * MIN);
+    const client = appClient();
+    const v = caseView(client);
+    await waitFor(() => expect(v.result.current.size).toBe(2));
+    await quiet();
+    expect(calls(r)).toBe(1);
+    v.unmount();
+    const t = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => t + 2 * MIN);
+    const again = caseView(client);
+    await waitFor(() => expect(again.result.current.size).toBe(2));
+    await quiet();
+    expect(calls(r)).toBe(2);
+  });
+
+  it('1: a start inside the window over a figure with no list still owes its listless recheck, of that figure alone', async () => {
+    const r = await localRig();
+    r.clients.getProductImages.mockResolvedValue(
+      create(GetProductImagesResponseSchema, { products: [{ headId: headOf(0), images: [{ derivativeId: 'a'.repeat(64), primary: true, url: url('a'), width: 600, height: 800 }] }] }),
+    );
+    await seedFigures(r, [{ title: 'One' }, { title: 'Two' }]);
+    const f = caseView();
+    await waitFor(() => expect(f.result.current.get(headOf(0))?.url).toBe(url('a')), { timeout: 3000 });
+    await waitFor(async () => expect(await readRecord()).toBeDefined());
+    f.unmount();
+    const v = caseView();
+    await waitFor(() => expect(v.result.current.size).toBe(1));
+    await quiet();
+    expect(calls(r)).toBe(1);
+    const t = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => t + 11 * MIN);
+    r.clock.advance(11 * MIN);
+    await act(() => r.engine.trigger('manual'));
+    await quiet();
+    const asked = r.clients.getProductImages.mock.calls.slice(1).map((c) => (c[0] as { headIds: string[] }).headIds);
+    expect(asked).toContainEqual([headOf(1)]);
+  });
+
+  it('1: a start inside the window over an image not made yet (404) owes its fill at the recorded sync + ABSENT_RECHECK_MS', async () => {
+    const r = await twoFigures();
+    let made = false;
+    const network = async (req: Request) => (req.url === url('c') && !made ? new Response('nope', { status: 404 }) : new Response('img'));
+    storage = fakeCaches(network);
+    vi.stubGlobal('caches', storage);
+    vi.stubGlobal('fetch', storage.fetch);
+    const first = caseView();
+    await waitFor(() => expect(first.result.current.get(headOf(0))?.url).toBe(url('a')), { timeout: 3000 });
+    await waitFor(async () => expect(await readRecord()).toBeDefined());
+    first.unmount();
+    await agedBy(5 * MIN);
+    // a new document: a new CacheStorage object over the same caches, so no in-memory 404 wait carries over
+    const old = storage;
+    storage = fakeCaches(network);
+    for (const [name, store] of old.stores) {
+      const c = await storage.open(name);
+      for (const [key, res] of store) await c.put(key, res.clone());
+    }
+    vi.stubGlobal('caches', storage);
+    vi.stubGlobal('fetch', storage.fetch);
+    const next = caseView();
+    await waitFor(() => expect(next.result.current.size).toBe(1));
+    await quiet();
+    expect(calls(r)).toBe(1);
+    made = true;
+    const before = storage.added.filter((q) => q.url === url('c')).length;
+    const t = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => t + 5 * MIN + 5000);
+    r.clock.advance(5 * MIN + 5000);
+    await act(() => r.engine.trigger('manual'));
+    await quiet();
+    await waitFor(() => expect(storage.added.filter((q) => q.url === url('c')).length).toBeGreaterThan(before), { timeout: 2000 });
+  });
+});

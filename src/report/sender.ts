@@ -20,7 +20,8 @@ import { originTracesMayLeave } from '../auth/originTraceGate';
 import type { LocalDb } from '../storage/localDb';
 import { backoffDelay } from '../sync/engine';
 import { markReported } from './capture';
-import { deleteDraft, draftReport, listDrafts, maySend, onPrefChange, readPref, sweepDrafts, type ReportDraft } from './drafts';
+import { deleteDraft, listDrafts, maySend, onPrefChange, readPref, sweepDrafts, type ReportDraft } from './drafts';
+import { draftReport } from './keep';
 
 /** A Submit that has not answered by then counts as failed and is retried on the backoff. */
 export const SUBMIT_TIMEOUT_MS = 30_000;

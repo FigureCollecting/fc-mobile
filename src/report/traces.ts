@@ -6,8 +6,7 @@
 // read through originTracesMayLeave(), so no id leaves while ids are off or an off's device-wide clear is still owed;
 // a read or a note in that state empties it too. It lives in this page only and dies with it.
 import { MAX_REPORT_TRACES } from '@figurecollecting/fc-api-contract';
-import { DIAG_IDS_CLEAR_KEY, DIAG_IDS_KEY, onDiagIdsOff } from '../auth/diagIds';
-import { originTracesMayLeave } from '../auth/originTraceGate';
+import { DIAG_IDS_CLEAR_KEY, DIAG_IDS_KEY, onDiagIdsOff, originTracesMayLeave } from '../auth/diagIds';
 import { errorReportsEnabled } from '../config/features';
 
 const TRACE_ID = /^[0-9a-f]{32}$/;

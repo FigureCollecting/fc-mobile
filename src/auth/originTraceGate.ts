@@ -5,12 +5,10 @@
 // An error report's traces (LGMOB-2, ReportService/Submit) are the same ids and are stripped the same way.
 import { clone, fromJsonString, toJsonString } from '@bufbuild/protobuf';
 import { PushRequestSchema, ReportService, SubmitRequestSchema, SyncService, type PushRequest } from '@figurecollecting/fc-api-contract';
-import { diagIdsClearPending, diagIdsOn } from './diagIds';
+import { originTracesMayLeave } from './diagIds';
 
-/** Ids may leave only while the switch is on and no off's device-wide clear is still owed. */
-export function originTracesMayLeave(): boolean {
-  return diagIdsOn() && diagIdsClearPending() === undefined;
-}
+/** Ids may leave only while the switch is on and no off's device-wide clear is still owed (diagIds.ts). */
+export { originTracesMayLeave };
 
 /** The request with every event's origin_trace taken off. */
 export function withoutOriginTraces(request: PushRequest): PushRequest {

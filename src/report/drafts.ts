@@ -8,9 +8,9 @@
 // Caps: a repeat of the same kind, class and route within 10 min bumps its `repeats` instead of adding a draft; the
 // store holds at most 20 drafts and 64 KB, the oldest evicted first; a draft is deleted 14 days after it was made.
 // An account's drafts leave with it (forgetReports, from media/accountImages.ts), and the Diagnostic ids clear owed
-// after an off empties every draft's traces (storage/originTraces.ts).
-import { fromJson, toJson, type JsonValue } from '@bufbuild/protobuf';
-import { ClientReportSchema, MAX_REPORT_REPEATS, type ClientReport } from '@figurecollecting/fc-api-contract';
+// after an off empties every draft's traces (storage/originTraces.ts). Nothing here decodes a report: this module is
+// read by the sync engine and the account clears, so the codec and saveDraft live in the lazy keep.ts.
+import type { JsonValue } from '@bufbuild/protobuf';
 import type { LocalDb } from '../storage/localDb';
 import { runTx } from '../storage/tx';
 
@@ -51,50 +51,6 @@ export function maySend(draft: ReportDraft, pref: ReportPref | undefined, now: n
     pref.always_since_ms !== null &&
     draft.created_ms >= pref.always_since_ms
   );
-}
-
-/** The report a draft holds, as Submit will send it. */
-export function draftReport(draft: ReportDraft): ClientReport {
-  return fromJson(ClientReportSchema, draft.message);
-}
-
-function toDraft(report: ClientReport, owner: string | null, now: number, consent: ReportDraft['consent'] = null): ReportDraft {
-  const message = toJson(ClientReportSchema, report);
-  return { id: report.reportId, owner, created_ms: now, bytes: JSON.stringify(message).length, consent, message };
-}
-
-const sameFailure = (a: ClientReport, b: ClientReport) => a.kind === b.kind && a.errorClass === b.errorClass && a.route === b.route;
-
-/**
- * Keep `report` as a draft of `owner`: a repeat of a draft of the same owner, kind, class and route made within the
- * last 10 min bumps that draft's repeats (at most 999) and adds nothing; else it is added (unless `mayAdd` is false:
- * the day's cap of new drafts is spent, 'capped') and the oldest drafts go until the store is within its caps. One
- * transaction.
- */
-export async function saveDraft(db: LocalDb, report: ClientReport, owner: string | null, now: number, mayAdd = true): Promise<'added' | 'repeat' | 'capped'> {
-  return runTx(db, ['report_drafts'], async (tx) => {
-    const store = tx.objectStore('report_drafts');
-    const all = await store.getAll();
-    for (const d of all) {
-      if (d.owner !== owner || now - d.created_ms >= REPORT_REPEAT_WINDOW_MS || now < d.created_ms) continue;
-      const kept = draftReport(d);
-      if (!sameFailure(kept, report)) continue;
-      kept.repeats = Math.min(kept.repeats + 1, MAX_REPORT_REPEATS);
-      await store.put({ ...toDraft(kept, d.owner, d.created_ms, d.consent) });
-      return 'repeat';
-    }
-    if (!mayAdd) return 'capped';
-    const added = toDraft(report, owner, now);
-    await store.put(added);
-    const rows = [...all, added].sort((a, b) => a.created_ms - b.created_ms);
-    let bytes = rows.reduce((n, d) => n + d.bytes, 0);
-    while (rows.length > REPORT_DRAFT_CAP || bytes > REPORT_STORE_BYTES) {
-      const oldest = rows.shift()!;
-      bytes -= oldest.bytes;
-      await store.delete(oldest.id);
-    }
-    return 'added';
-  });
 }
 
 /** Every draft on the device, oldest first. */
@@ -142,13 +98,16 @@ export async function forgetReports(db: LocalDb, keep: string | null): Promise<v
   });
 }
 
-/** Inside the Diagnostic ids clear's transaction: every draft loses its trace ids. */
+/**
+ * Inside the Diagnostic ids clear's transaction: every draft loses its trace ids. Works on the stored Connect JSON
+ * itself (no codec: this runs in the sync engine's chunk), where an empty list is no `traces` key at all.
+ */
 export async function clearDraftTraces(store: { getAll(): Promise<ReportDraft[]>; put(d: ReportDraft): Promise<unknown> }): Promise<void> {
   for (const d of await store.getAll()) {
-    const report = draftReport(d);
-    if (report.traces.length === 0) continue;
-    report.traces = [];
-    await store.put(toDraft(report, d.owner, d.created_ms, d.consent));
+    const m = d.message as Record<string, JsonValue> | null;
+    if (m === null || typeof m !== 'object' || Array.isArray(m) || !('traces' in m)) continue;
+    const { traces: _dropped, ...message } = m;
+    await store.put({ ...d, message, bytes: JSON.stringify(message).length });
   }
 }
 

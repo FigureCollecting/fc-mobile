@@ -51,8 +51,11 @@ async function drafts(page: Page): Promise<Draft[]> {
 
 test('a failure in the app code: drafted on the device only in a build with error reports, frames of its own chunks only', async ({ page }) => {
   const submits: string[] = [];
+  const lazy: string[] = [];
   page.on('request', (r) => {
     if (r.url().includes('ReportService')) submits.push(r.url());
+    // the report code's lazy chunks (src/report/start.ts and keep.ts)
+    if (/\/assets\/(start|keep)-[A-Za-z0-9_-]{8}\.js$/.test(r.url())) lazy.push(new URL(r.url()).pathname.split('/')[2]!.split('-')[0]!);
   });
   await failInAppCode(page);
   await page.goto('/settings');
@@ -66,6 +69,8 @@ test('a failure in the app code: drafted on the device only in a build with erro
     await page.waitForTimeout(500);
     expect(await drafts(page)).toEqual([]);
     expect(submits).toEqual([]);
+    // M11: a build without the flag never even loads the report code
+    expect(lazy).toEqual([]);
     return;
   }
   await expect.poll(async () => (await drafts(page)).length, { timeout: 10_000 }).toBe(1);
@@ -90,4 +95,5 @@ test('a failure in the app code: drafted on the device only in a build with erro
   }
   // signed out: nothing may be sent
   expect(submits).toEqual([]);
+  expect([...new Set(lazy)].sort()).toEqual(['keep', 'start']);
 });

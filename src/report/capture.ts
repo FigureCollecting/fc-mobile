@@ -7,18 +7,24 @@
 // error the engine catches too) is drafted once (a WeakSet of what was drafted). A ReportService call, and anything the
 // sender marks, is never drafted, so a report cannot cause another. Nothing here ever throws into the app: a failure
 // to build or keep a draft is swallowed and counted in memory (captureStats).
-// None of it runs in a build without VITE_ERROR_REPORTS: no listener, no interceptor, no draft.
+// This module is light (it is in the app's start): it takes the page's state at the failure, and the report is built
+// and kept by the lazy keep.ts. None of it runs in a build without VITE_ERROR_REPORTS: no listener, no interceptor,
+// no draft, and keep.ts is never loaded.
 import type { Interceptor } from '@connectrpc/connect';
-import { ReportKind, ReportService, validateClientReport } from '@figurecollecting/fc-api-contract';
 import { errorReportsEnabled } from '../config/features';
 import type { LocalDb } from '../storage/localDb';
 import { classify } from '../sync/classify';
-import { buildReport, loadedScripts } from './build';
-import { saveDraft } from './drafts';
+import { loadedScripts } from './chunks';
+import type { PageState } from './keep';
 import { recentTraces } from './traces';
+
+/** What raised the failure (keep.ts KINDS maps each to the contract's ReportKind). */
+export type CaptureKind = 'window' | 'rejection' | 'render' | 'sync' | 'rpc';
 
 /** At most this many new drafts a day (UTC), whatever their kind; a repeat is not a new draft. */
 export const REPORT_DAILY_CAP = 20;
+/** ReportService's full name (the contract's ReportService.typeName; capture.test pins them equal). */
+export const REPORT_SERVICE = 'coordinator.v1.ReportService';
 const DAY_KEY = 'fc-report-day';
 const DAY_MS = 86_400_000;
 
@@ -67,9 +73,9 @@ export function markReported(err: unknown): void {
   if (typeof err === 'object' && err !== null) seen.add(err);
 }
 
-function drafts(err: unknown, kind: ReportKind): boolean {
+function drafts(err: unknown, kind: CaptureKind): boolean {
   if (classify(err) === 'error') return true;
-  return (kind === ReportKind.WINDOW_ERROR || kind === ReportKind.RENDER) && err instanceof TypeError && err.name === 'TypeError';
+  return (kind === 'window' || kind === 'render') && err instanceof TypeError && err.name === 'TypeError';
 }
 
 /** Today's count of new drafts, from storage (or this page's memory when storage refuses). */
@@ -94,10 +100,10 @@ function countDraft(storage: Storage | undefined, day: number): void {
 }
 
 /**
- * Draft `err` as a report of `kind`, if the gate lets it. Never rejects and never throws. The report is built at once,
- * from the page as it is at the failure (its route, its loaded chunks, its trace ids); keeping it is asynchronous.
+ * Draft `err` as a report of `kind`, if the gate lets it. Never rejects and never throws. The page's state is taken at
+ * once (its route, its loaded chunks, its trace ids); building and keeping the report is asynchronous.
  */
-export function captureFailure(err: unknown, kind: ReportKind): Promise<void> {
+export function captureFailure(err: unknown, kind: CaptureKind): Promise<void> {
   try {
     const sink = deps;
     if (sink === undefined || !errorReportsEnabled()) return Promise.resolve();
@@ -106,8 +112,9 @@ export function captureFailure(err: unknown, kind: ReportKind): Promise<void> {
     if (object) seen.add(err);
     const now = (sink.now ?? Date.now)();
     const owner = sink.sub() ?? null;
-    const report = buildReport(err, {
+    const page: PageState = {
       kind,
+      owner,
       now,
       pathname: location.pathname,
       origin: location.origin,
@@ -118,14 +125,8 @@ export function captureFailure(err: unknown, kind: ReportKind): Promise<void> {
       online: navigator.onLine,
       userAgent: navigator.userAgent,
       maxTouchPoints: navigator.maxTouchPoints ?? 0,
-    });
-    // Never a draft the contract refuses (a local build id is not a build constant it knows): it could never be sent.
-    if (validateClientReport(report, now) !== null) {
-      stats.invalid++;
-      return Promise.resolve();
-    }
-    const day = Math.floor(now / DAY_MS);
-    return keep(sink, report, owner, now, day).catch(() => {
+    };
+    return keep(sink, err, page).catch(() => {
       stats.failed++;
     });
   } catch {
@@ -134,16 +135,13 @@ export function captureFailure(err: unknown, kind: ReportKind): Promise<void> {
   }
 }
 
-async function keep(sink: CaptureDeps, report: Parameters<typeof saveDraft>[1], owner: string | null, now: number, day: number): Promise<void> {
-  const db = await sink.db();
+async function keep(sink: CaptureDeps, err: unknown, page: PageState): Promise<void> {
+  const { keepFailure } = await import('./keep');
+  const day = Math.floor(page.now / DAY_MS);
   // the daily cap counts new drafts; a repeat is let through to bump its draft
-  const outcome = await saveDraft(db, report, owner, now, dayCount(sink.storage, day) < REPORT_DAILY_CAP);
-  if (outcome === 'capped') {
-    stats.capped++;
-    return;
-  }
-  if (outcome === 'repeat') {
-    stats.repeats++;
+  const outcome = await keepFailure(err, page, sink.db, dayCount(sink.storage, day) < REPORT_DAILY_CAP);
+  if (outcome !== 'added') {
+    stats[outcome === 'repeat' ? 'repeats' : outcome]++;
     return;
   }
   stats.drafts++;
@@ -160,10 +158,10 @@ export function installWindowCapture(win: Window): () => void {
   if (!errorReportsEnabled()) return () => {};
   const onError = (e: ErrorEvent) => {
     // A cross-origin "Script error." has no error object: nothing to draft.
-    if (e.error !== undefined && e.error !== null) void captureFailure(e.error, ReportKind.WINDOW_ERROR);
+    if (e.error !== undefined && e.error !== null) void captureFailure(e.error, 'window');
   };
   const onRejection = (e: PromiseRejectionEvent) => {
-    void captureFailure(e.reason, ReportKind.UNHANDLED_REJECTION);
+    void captureFailure(e.reason, 'rejection');
   };
   win.addEventListener('error', onError);
   win.addEventListener('unhandledrejection', onRejection);
@@ -182,8 +180,8 @@ export function reportInterceptor(): Interceptor {
     try {
       return await next(req);
     } catch (err) {
-      if (req.service.typeName === ReportService.typeName) markReported(err);
-      else void captureFailure(err, ReportKind.RPC);
+      if (req.service.typeName === REPORT_SERVICE) markReported(err);
+      else void captureFailure(err, 'rpc');
       throw err;
     }
   };

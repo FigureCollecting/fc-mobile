@@ -27,7 +27,6 @@ import { batch, signal, type ReadonlySignal } from '@preact/signals';
 import { Code, ConnectError, createContextValues, type CallOptions, type Client } from '@connectrpc/connect';
 import {
   isCanonicalVersion,
-  ReportKind,
   type CatalogService,
   type HlcClock,
   type SyncEvent,
@@ -562,7 +561,7 @@ export class SyncEngine {
       if (kind === 'error') {
         console.warn('[sync] pass failed:', message(err));
         // LGMOB-2: a draft of the failure, never its message (one RPC failure already drafted is not drafted again)
-        void captureFailure(err, ReportKind.SYNC_PASS);
+        void captureFailure(err, 'sync');
       }
       // OFFLINE-BANNER-1: a launch's first failed probe is 'connecting', and gets one short retry before 'unreachable'
       const cold = kind === 'unreachable' && this.deps.coldRetry === true && !this.reached && !this.coldSpent;

@@ -1,7 +1,6 @@
 // LGMOB-2 U3a: the page's error reports start only in a build with VITE_ERROR_REPORTS=true (M11); then the window
 // listeners, the capture sink and the sender run on the page's one session, and the sender drains once it is signed in.
 import { signal } from '@preact/signals';
-import { ReportKind } from '@figurecollecting/fc-api-contract';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthStatus } from '../../auth/statusGate';
@@ -54,7 +53,7 @@ describe('startErrorReports', () => {
     const { startErrorReports } = await import('../start');
     const { captureFailure, captureStats } = await import('../capture');
     const stop = startErrorReports(window);
-    await expect(captureFailure(new Error('x'), ReportKind.WINDOW_ERROR)).resolves.toBeUndefined();
+    await expect(captureFailure(new Error('x'), 'window')).resolves.toBeUndefined();
     await new Promise((r) => setTimeout(r, 20));
     expect(add.mock.calls.map((c) => c[0]).sort()).toEqual(['error', 'unhandledrejection']);
     expect(captureStats().failed).toBeGreaterThanOrEqual(1);
@@ -72,7 +71,7 @@ describe('startErrorReports', () => {
     expect(add.mock.calls.map((c) => c[0]).sort()).toEqual(['error', 'unhandledrejection']);
     await vi.waitFor(() => expect(add.mock.calls.map((c) => c[0]).sort()).toEqual(['error', 'online', 'unhandledrejection']));
     expect(getAuthSession).toHaveBeenCalledTimes(1);
-    await captureFailure(new Error('x'), ReportKind.WINDOW_ERROR);
+    await captureFailure(new Error('x'), 'window');
     const [d] = await listDrafts(db);
     expect(d!.owner).toBeNull();
     await setConsent(db, d!.id, 'tapped');

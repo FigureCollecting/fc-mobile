@@ -18,9 +18,11 @@ import {
   installWindowCapture,
   markReported,
   REPORT_DAILY_CAP,
+  REPORT_SERVICE,
   resetReportCapture,
 } from '../capture';
-import { draftReport, listDrafts, REPORT_REPEAT_WINDOW_MS } from '../drafts';
+import { listDrafts, REPORT_REPEAT_WINDOW_MS } from '../drafts';
+import { draftReport, KINDS } from '../keep';
 
 const ORIGIN = window.location.origin;
 const T0 = Date.UTC(2026, 8, 26, 12, 0, 0);
@@ -109,12 +111,12 @@ describe('M1 each source drafts exactly once for a failure classify() calls an e
   });
 
   it('the same class, kind and route within 10 min bumps repeats; after 10 min it drafts again', async () => {
-    await captureFailure(new Error('a'), ReportKind.WINDOW_ERROR);
+    await captureFailure(new Error('a'), 'window');
     now += REPORT_REPEAT_WINDOW_MS - 1;
-    await captureFailure(new Error('b'), ReportKind.WINDOW_ERROR);
+    await captureFailure(new Error('b'), 'window');
     expect((await listDrafts(db)).map((d) => draftReport(d).repeats)).toEqual([1]);
     now += 1;
-    await captureFailure(new Error('c'), ReportKind.WINDOW_ERROR);
+    await captureFailure(new Error('c'), 'window');
     expect(await listDrafts(db)).toHaveLength(2);
     // a repeat is not a new draft to prompt for
     expect(drafted).toHaveBeenCalledTimes(2);
@@ -122,24 +124,24 @@ describe('M1 each source drafts exactly once for a failure classify() calls an e
 
   it('a 21st new draft in a day makes no draft; the next day drafts again', async () => {
     for (let i = 0; i < REPORT_DAILY_CAP; i++) {
-      await captureFailure(new Error(`e${i}`), ReportKind.WINDOW_ERROR);
+      await captureFailure(new Error(`e${i}`), 'window');
       now += REPORT_REPEAT_WINDOW_MS;
     }
     expect(await listDrafts(db)).toHaveLength(REPORT_DAILY_CAP);
     const day = Math.floor(now / 86_400_000);
     // still the same UTC day? move to its last minute if not past it
     if (Math.floor(now / 86_400_000) !== day) throw new Error('test crossed a day');
-    await captureFailure(new Error('21st'), ReportKind.RENDER);
+    await captureFailure(new Error('21st'), 'render');
     expect(await listDrafts(db)).toHaveLength(REPORT_DAILY_CAP);
     expect(captureStats().capped).toBe(1);
     now = (day + 1) * 86_400_000;
-    await captureFailure(new Error('next day'), ReportKind.RENDER);
+    await captureFailure(new Error('next day'), 'render');
     expect((await listDrafts(db)).some((d) => draftReport(d).kind === ReportKind.RENDER)).toBe(true);
   });
 
   it('a signed-out failure drafts with no owner and no traces', async () => {
     configureReportCapture({ db: async () => db, sub: () => undefined, now: () => now, storage: localStorage });
-    await captureFailure(new Error('x'), ReportKind.WINDOW_ERROR);
+    await captureFailure(new Error('x'), 'window');
     const [d] = await listDrafts(db);
     expect(d!.owner).toBeNull();
     expect(draftReport(d!).traces).toEqual([]);
@@ -200,20 +202,31 @@ describe('M1b the gate: only what classify() calls an error, through the real tr
   });
 
   it.each([
-    ['an unhandled TypeError: Failed to fetch', ReportKind.UNHANDLED_REJECTION, new TypeError('Failed to fetch'), 0],
-    ['an AbortError', ReportKind.UNHANDLED_REJECTION, new DOMException('aborted', 'AbortError'), 0],
-    ['an AuthRequiredError', ReportKind.WINDOW_ERROR, Object.assign(new Error('x'), { name: 'AuthRequiredError' }), 0],
+    ['an unhandled TypeError: Failed to fetch', 'rejection' as const, new TypeError('Failed to fetch'), 0],
+    ['an AbortError', 'rejection' as const, new DOMException('aborted', 'AbortError'), 0],
+    ['an AuthRequiredError', 'window' as const, Object.assign(new Error('x'), { name: 'AuthRequiredError' }), 0],
     // a TypeError thrown synchronously or in a render is a code bug, never a fetch failure
-    ['a TypeError thrown on the window', ReportKind.WINDOW_ERROR, new TypeError("Cannot read properties of undefined (reading 'x')"), 1],
-    ['a TypeError in a render', ReportKind.RENDER, new TypeError('x is not a function'), 1],
-    ['a TypeError from a sync pass', ReportKind.SYNC_PASS, new TypeError('Failed to fetch'), 0],
-  ])('%s (kind %i, %s) drafts %i', async (_name, kind, err, n) => {
+    ['a TypeError thrown on the window', 'window' as const, new TypeError("Cannot read properties of undefined (reading 'x')"), 1],
+    ['a TypeError in a render', 'render' as const, new TypeError('x is not a function'), 1],
+    ['a TypeError from a sync pass', 'sync' as const, new TypeError('Failed to fetch'), 0],
+  ])('%s (source %s)', async (_name, kind, err, n) => {
     await captureFailure(err, kind);
     expect(await listDrafts(db)).toHaveLength(n);
   });
 });
 
 describe('M7 no report of a report', () => {
+  it("the interceptor's ReportService name is the contract's, and every source maps to its ReportKind", () => {
+    expect(REPORT_SERVICE).toBe(ReportService.typeName);
+    expect(KINDS).toEqual({
+      window: ReportKind.WINDOW_ERROR,
+      rejection: ReportKind.UNHANDLED_REJECTION,
+      render: ReportKind.RENDER,
+      sync: ReportKind.SYNC_PASS,
+      rpc: ReportKind.RPC,
+    });
+  });
+
   it('a failed ReportService call through the transport makes no draft', async () => {
     const client = createClient(ReportService, createCoordinatorTransport(async () => connectError('internal')));
     await expect(client.submit({})).rejects.toThrow();
@@ -226,7 +239,7 @@ describe('M7 no report of a report', () => {
     const err = new Error('send path');
     markReported(err);
     window.dispatchEvent(new ErrorEvent('error', { error: err }));
-    await captureFailure(err, ReportKind.SYNC_PASS);
+    await captureFailure(err, 'sync');
     await new Promise((res) => setTimeout(res, 20));
     expect(await listDrafts(db)).toEqual([]);
     stop();
@@ -234,8 +247,8 @@ describe('M7 no report of a report', () => {
 
   it('one error seen by two sources drafts once', async () => {
     const err = new Error('twice');
-    await captureFailure(err, ReportKind.RPC);
-    await captureFailure(err, ReportKind.SYNC_PASS);
+    await captureFailure(err, 'rpc');
+    await captureFailure(err, 'sync');
     expect(await kinds()).toEqual([ReportKind.RPC]);
   });
 });
@@ -243,25 +256,25 @@ describe('M7 no report of a report', () => {
 describe('M9 capture never throws into the app', () => {
   it('a store that will not open, a full store and a closed one are swallowed and counted', async () => {
     configureReportCapture({ db: () => Promise.reject(new Error('blocked')), sub: () => 'user-a', now: () => now, storage: localStorage });
-    await expect(captureFailure(new Error('a'), ReportKind.WINDOW_ERROR)).resolves.toBeUndefined();
+    await expect(captureFailure(new Error('a'), 'window')).resolves.toBeUndefined();
     db.close();
     configureReportCapture({ db: async () => db, sub: () => 'user-a', now: () => now, storage: localStorage });
-    await expect(captureFailure(new Error('b'), ReportKind.WINDOW_ERROR)).resolves.toBeUndefined();
+    await expect(captureFailure(new Error('b'), 'window')).resolves.toBeUndefined();
     const quota = await openLocalDb({ factory: new IDBFactory() });
     vi.spyOn(quota, 'transaction').mockImplementation(() => {
       throw new DOMException('full', 'QuotaExceededError');
     });
     configureReportCapture({ db: async () => quota, sub: () => 'user-a', now: () => now, storage: localStorage });
-    await expect(captureFailure(new Error('c'), ReportKind.WINDOW_ERROR)).resolves.toBeUndefined();
+    await expect(captureFailure(new Error('c'), 'window')).resolves.toBeUndefined();
     expect(captureStats().failed).toBe(3);
   });
 
   it('a page context that throws, a sub that throws and a blocked localStorage are swallowed', async () => {
     const refusing = { getItem: () => { throw new Error('no'); }, setItem: () => { throw new Error('no'); } } as unknown as Storage;
     configureReportCapture({ db: async () => db, sub: () => { throw new Error('sub'); }, now: () => now, storage: refusing });
-    await expect(captureFailure(new Error('a'), ReportKind.WINDOW_ERROR)).resolves.toBeUndefined();
+    await expect(captureFailure(new Error('a'), 'window')).resolves.toBeUndefined();
     configureReportCapture({ db: async () => db, sub: () => 'user-a', now: () => now, storage: refusing, onDraft: () => { throw new Error('listener'); } });
-    await expect(captureFailure(new Error('b'), ReportKind.RENDER)).resolves.toBeUndefined();
+    await expect(captureFailure(new Error('b'), 'render')).resolves.toBeUndefined();
     expect((await listDrafts(db)).length).toBe(1);
   });
 
@@ -280,7 +293,7 @@ describe('M11 a build without VITE_ERROR_REPORTS: nothing', () => {
     const stop = installWindowCapture(window);
     expect(add).not.toHaveBeenCalled();
     stop();
-    await captureFailure(new Error('x'), ReportKind.WINDOW_ERROR);
+    await captureFailure(new Error('x'), 'window');
     const client = createClient(CompareService, createCoordinatorTransport(async () => connectError('internal')));
     await expect(client.compare({})).rejects.toThrow();
     await new Promise((res) => setTimeout(res, 20));
@@ -289,7 +302,7 @@ describe('M11 a build without VITE_ERROR_REPORTS: nothing', () => {
 
   it('with no sink configured a capture is a no-op', async () => {
     resetReportCapture();
-    await expect(captureFailure(new Error('x'), ReportKind.WINDOW_ERROR)).resolves.toBeUndefined();
+    await expect(captureFailure(new Error('x'), 'window')).resolves.toBeUndefined();
     expect(await listDrafts(db)).toEqual([]);
   });
 });
@@ -302,7 +315,7 @@ describe('the draft is built from the page as it is at the failure', () => {
     document.head.append(s);
     const err = new Error('x');
     Object.defineProperty(err, 'stack', { value: `Error: x\n    at a (${ORIGIN}/assets/index-CytBImef.js:1:2)\n    at b (${ORIGIN}/assets/other-AAAAAAAA.js:3:4)` });
-    await captureFailure(err, ReportKind.WINDOW_ERROR);
+    await captureFailure(err, 'window');
     const r = draftReport((await listDrafts(db))[0]!);
     expect(r.route).toBe(ReportRoute.SETTINGS);
     expect(r.frames.map((f) => f.asset)).toEqual(['assets/index-CytBImef.js']);
@@ -313,7 +326,7 @@ describe('the draft is built from the page as it is at the failure', () => {
 
   it('a build id that does not fit the contract makes no draft (never a made-up one)', async () => {
     vi.stubEnv('VITE_BUILD_ID', 'local-build');
-    await captureFailure(new Error('x'), ReportKind.WINDOW_ERROR);
+    await captureFailure(new Error('x'), 'window');
     expect(await listDrafts(db)).toEqual([]);
     expect(captureStats().invalid).toBe(1);
   });

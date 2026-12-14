@@ -171,6 +171,14 @@ function markClearOwed(): void {
   }
 }
 
+/**
+ * Ids may leave only while the switch is on and no off's device-wide clear is still owed (originTraceGate.ts
+ * re-exports it; it lives here so the error reports' trace ring can read it without that module's codecs).
+ */
+export function originTracesMayLeave(): boolean {
+  return diagIdsOn() && diagIdsClearPending() === undefined;
+}
+
 /** The mark of an off whose device-wide clear has not committed, or undefined when none is owed. */
 export function diagIdsClearPending(): string | undefined {
   if (clearHere !== undefined) return clearHere;

@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openLocalDb, type LocalDb } from '../../storage/localDb';
 import { clearOriginTraces } from '../../storage/originTraces';
 import {
-  draftReport,
   forgetReports,
   listDrafts,
   maySend,
@@ -16,7 +15,6 @@ import {
   REPORT_EXPIRY_MS,
   REPORT_REPEAT_WINDOW_MS,
   REPORT_STORE_BYTES,
-  saveDraft,
   setConsent,
   sweepDrafts,
   deleteDraft,
@@ -24,6 +22,7 @@ import {
   onPrefChange,
   type ReportDraft,
 } from '../drafts';
+import { draftReport, saveDraft } from '../keep';
 
 const T0 = 1_797_249_600_000;
 const TRACE = '4bf92f3577b34da6a3ce929d0e0e4736';

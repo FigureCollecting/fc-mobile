@@ -3,7 +3,9 @@
 //
 //   fc-image-lists-v1   one record per kept figure: its image list as the coordinator last sent it
 //                       (address, size, role, primary, mask address, grounding). A fresh list REPLACES
-//                       the record (catalog.proto DISPLAY RESTRICTIONS).
+//                       the record (catalog.proto DISPLAY RESTRICTIONS). IMG-LIST-VERSION: the record
+//                       carries the version its list came with (LIST_VERSION_HEADER), sent back in
+//                       known so an unchanged list is not sent again (catalog.proto LIST VERSIONS).
 //   fc-owned-media-v1   the bytes of each kept figure's primary image and its mask, fetched by a CORS
 //                       request without credentials that neither reads nor fills the browser's HTTP
 //                       cache (cache 'no-store': the origin answers immutable, and a copy there would
@@ -58,6 +60,19 @@ import type { PhotoChoices } from './photoChoice';
 /** The kept bytes. Named when only owned figures were kept; unchanged, so what a device kept stays valid. */
 export const OWNED_MEDIA_CACHE = 'fc-owned-media-v1';
 export const IMAGE_LISTS_CACHE = 'fc-image-lists-v1';
+/**
+ * IMG-LIST-VERSION (catalog.proto LIST VERSIONS): the header of a kept list's record that carries the version its list came
+ * with, `<CLIENT_PROJECTION_VERSION>:<the server's version>`, put with the list in one write. The body is the list as before,
+ * so an earlier build reads it as it always did. A record with no header holds no version: its list is asked in full.
+ */
+export const LIST_VERSION_HEADER = 'X-FC-List-Version';
+/**
+ * IMG-LIST-VERSION F8: which projection of the server's list (toCachedImages) a kept list is. A record of another projection
+ * is named in no known, so its list comes in full and is kept as this build projects it. Change it with toCachedImages.
+ */
+export const CLIENT_PROJECTION_VERSION = 'p1';
+/** LIST VERSIONS rule A: a version is 1 to 64 printable ASCII characters; anything else is no version. */
+const SERVER_VERSION = /^[\x21-\x7E]{1,64}$/;
 /** The service worker's cache of the images an <img> showed (src/sw.ts). */
 export const BROWSED_MEDIA_CACHE = 'fc-derivatives-v2';
 /** The bound on figures kept for offline: ~2 images each. */
@@ -334,6 +349,42 @@ export async function rememberImages(headId: string, list: readonly CachedImage[
   else await cache.put(listKey(headId), new Response(JSON.stringify(list), { headers: { 'Content-Type': 'application/json' } }));
 }
 
+/** IMG-LIST-VERSION: the server version a kept list's record holds, when this build's projection made it (F8). */
+function heldVersion(res: Response): string | undefined {
+  const value = res.headers.get(LIST_VERSION_HEADER);
+  const prefix = `${CLIENT_PROJECTION_VERSION}:`;
+  if (value === null || !value.startsWith(prefix)) return undefined;
+  const version = value.slice(prefix.length);
+  return SERVER_VERSION.test(version) ? version : undefined;
+}
+
+/** IMG-LIST-VERSION: a kept list as read, and the version it holds (none for a list kept before versions, or of another projection). */
+interface HeldList {
+  list: CachedImage[];
+  version?: string;
+}
+
+/** IMG-LIST-VERSION F2(c): every kept list with its version, read once: the snapshot a sync's known and its diff both read. */
+async function readHeld(records: Cache): Promise<Map<string, HeldList>> {
+  const out = new Map<string, HeldList>();
+  for (const key of await records.keys()) {
+    const res = await records.match(key);
+    // a record gone meanwhile, or not a list: as readList, none held, and no version sent for it
+    out.set(headOfKey(key.url), (res === undefined ? undefined : await heldOf(res)) ?? { list: [] });
+  }
+  return out;
+}
+async function heldOf(res: Response): Promise<HeldList | undefined> {
+  let list: CachedImage[];
+  try {
+    list = JSON.parse(await res.text()) as CachedImage[];
+  } catch {
+    return undefined;
+  }
+  const version = heldVersion(res);
+  return version === undefined ? { list } : { list, version };
+}
+
 async function readList(records: Cache, headId: string): Promise<CachedImage[] | undefined> {
   const res = await records.match(listKey(headId));
   if (res === undefined) return undefined;
@@ -450,9 +501,41 @@ export async function withheldAmong(addresses: readonly string[], storage: Cache
 /** The client's slice of CatalogService.GetProductImages. */
 export interface ImageListClient {
   getProductImages(
-    request: { headIds: string[]; pageSize?: number; pageToken?: string },
+    request: { headIds: string[]; pageSize?: number; pageToken?: string; known?: { headId: string; version: string }[] },
     options?: { signal?: AbortSignal; timeoutMs?: number },
-  ): Promise<{ products: { headId: string; images: ProductImage[] }[]; nextPageToken: string }>;
+  ): Promise<{ products: { headId: string; images: ProductImage[]; version?: string }[]; nextPageToken: string; unchangedHeadIds?: string[] }>;
+}
+
+/** IMG-LIST-VERSION: beyond each head's images, what a read of the lists was told of them (LIST VERSIONS). */
+export interface ListsMeta {
+  /** The version of each list that came whole, on one page of its batch, with a valid version (rule A); no other has one. */
+  versions: Map<string, string>;
+  /** The heads named unchanged: the list the device holds with the version it sent IS the fresh list (rule D). */
+  unchanged: Set<string>;
+}
+/** IMG-LIST-VERSION: a read of the lists (readImageLists). */
+export interface ImageLists extends ListsMeta {
+  lists: Map<string, ProductImage[]>;
+}
+
+/**
+ * IMG-LIST-VERSION F6 (rule D): an answer that names a head unchanged though the request named it in no known (or did not
+ * ask for it), or names a head both unchanged and in products of the same batch: the batch is no answer, and the sync
+ * changes nothing.
+ */
+export class ImageListFaultError extends Error {
+  constructor(what: string) {
+    super(`GetProductImages answered a fault: ${what}`);
+    this.name = 'ImageListFaultError';
+  }
+}
+
+/** IMG-LIST-VERSION F6: throws on an unchanged head that was not in known, or that was also sent (rule D). */
+function checkUnchanged(unchanged: ReadonlySet<string>, known: ReadonlyMap<string, string>, sent: ReadonlyMap<string, unknown>): void {
+  for (const head of unchanged) {
+    if (!known.has(head)) throw new ImageListFaultError('a head named unchanged that the request named in no known');
+    if (sent.has(head)) throw new ImageListFaultError('a head named both unchanged and in products');
+  }
 }
 
 /** LOAD2: how many GetProductImages calls of a sync are in flight at once, a batch each (a batch's pages follow one another). */
@@ -477,6 +560,29 @@ export async function fetchImageLists(
   onBatch?: (lists: Map<string, ProductImage[]>) => void,
   order?: () => readonly string[],
 ): Promise<Map<string, ProductImage[]>> {
+  return (await readImageLists(client, heads, { signal, onBatch, order })).lists;
+}
+
+/**
+ * IMG-LIST-VERSION: fetchImageLists, with what the server said of each list (LIST VERSIONS). Given `known` (head → the version
+ * the device holds its list with), each batch sends the entries of its own heads, the same on every page. A list that came
+ * whole on one page with a valid version answers it in `versions`; a head named on more than one page, or twice on one, has
+ * none (rule A). The heads named unchanged are answered in `unchanged`, and told to `onBatch` with no images. A batch whose
+ * answer names a head unchanged that its known did not name, or one both unchanged and sent, fails the read before it is
+ * told (ImageListFaultError, rule D). A head unchanged in one batch and sent in another (a merged loser asked in one, its
+ * winner in the other) is no fault: it is answered in both, and syncKeptImages keeps the sent list.
+ */
+export async function readImageLists(
+  client: ImageListClient,
+  heads: readonly string[],
+  options: {
+    signal?: AbortSignal;
+    onBatch?: (lists: Map<string, ProductImage[]>, meta: ListsMeta) => void;
+    order?: () => readonly string[];
+    known?: ReadonlyMap<string, string>;
+  } = {},
+): Promise<ImageLists> {
+  const { signal, onBatch, order } = options;
   // each batch formed as it starts: given an order, of the heads it names first (the case view's, as it moves)
   const left = new Set(heads);
   let k = 0;
@@ -498,25 +604,45 @@ export async function fetchImageLists(
     return batch;
   };
   const read = new Map<string, ProductImage[]>();
+  const versions = new Map<string, string>();
+  const unchanged = new Set<string>();
   let failure: { error: unknown } | undefined;
   const readBatch = async (headIds: string[]) => {
     const lists = new Map<string, ProductImage[]>();
+    // LIST VERSIONS rule F: the known entries of this batch's heads, the same on every page
+    const known = new Map(headIds.flatMap((head) => (options.known?.has(head) === true ? [[head, options.known.get(head)!] as const] : [])));
+    const ask = known.size === 0 ? {} : { known: [...known].map(([headId, version]) => ({ headId, version })) };
+    // how often each head was named in products, and the version it last came with (rule A: a head named more than once has none)
+    const named = new Map<string, number>();
+    const came = new Map<string, string>();
+    const same = new Set<string>();
     let pageToken = '';
     for (let pages = 0; failure === undefined; pages += 1) {
       signal?.throwIfAborted();
       // Over the budget the sync fails before it touches a cache: nothing is evicted, so a kept image a
       // fresh list would now withhold stays until a sync completes (an F6 follow-up of ADDR-1).
       if (pages === MAX_IMAGE_PAGES) throw new Error(`GetProductImages did not end within ${MAX_IMAGE_PAGES} pages`);
-      const request = pageToken === '' ? { headIds, pageSize: IMAGE_PAGE_SIZE } : { headIds, pageSize: IMAGE_PAGE_SIZE, pageToken };
+      const request = pageToken === '' ? { headIds, pageSize: IMAGE_PAGE_SIZE, ...ask } : { headIds, pageSize: IMAGE_PAGE_SIZE, pageToken, ...ask };
       const res = await client.getProductImages(request, signal === undefined ? { timeoutMs: KEPT_SYNC_STEP_MS } : { signal, timeoutMs: KEPT_SYNC_STEP_MS });
-      for (const p of res.products) lists.set(p.headId, [...(lists.get(p.headId) ?? []), ...p.images]);
+      for (const p of res.products) {
+        lists.set(p.headId, [...(lists.get(p.headId) ?? []), ...p.images]);
+        named.set(p.headId, (named.get(p.headId) ?? 0) + 1);
+        if (typeof p.version === 'string' && SERVER_VERSION.test(p.version)) came.set(p.headId, p.version);
+        else came.delete(p.headId);
+      }
+      for (const head of res.unchangedHeadIds ?? []) same.add(head);
       pageToken = res.nextPageToken;
       if (pageToken === '') break;
     }
     if (failure !== undefined) return;
+    // F6: a fault is no answer: the read fails, and this batch is told to no one
+    checkUnchanged(same, known, lists);
+    const batchVersions = new Map([...came].filter(([head]) => named.get(head) === 1));
     for (const [head, images] of lists) read.set(head, images);
-    // every head of the batch, one with no image as an empty list: its images are not still to come
-    onBatch?.(new Map(headIds.map((head) => [head, lists.get(head) ?? []])));
+    for (const [head, version] of batchVersions) versions.set(head, version);
+    for (const head of same) unchanged.add(head);
+    // every head of the batch, one with no image (or unchanged) as an empty list: its images are not still to come
+    onBatch?.(new Map(headIds.map((head) => [head, lists.get(head) ?? []])), { versions: batchVersions, unchanged: same });
   };
   const lanes = Array.from({ length: LIST_CALLS_IN_FLIGHT }, async () => {
     while (failure === undefined && left.size > 0) {
@@ -532,7 +658,7 @@ export async function fetchImageLists(
   // in the order asked, whichever batch came first
   const out = new Map<string, ProductImage[]>();
   for (const head of heads) if (read.has(head)) out.set(head, read.get(head)!);
-  return out;
+  return { lists: out, versions, unchanged };
 }
 
 /** LOAD2: the heads `first` names first, in its order, then the rest as given; those given when it names none of them. */
@@ -542,12 +668,20 @@ function namedFirst(heads: readonly string[], first: readonly string[] | undefin
   return named.size === 0 ? heads : [...named, ...heads.filter((h) => !named.has(h))];
 }
 
-/** The kept figures' lists (fetchImageLists): told batch by batch when it can, so a sync starts on the first figures' images early (LOAD2). */
+/**
+ * The kept figures' lists (fetchImageLists): told batch by batch when it can, so a sync starts on the first figures' images
+ * early (LOAD2). IMG-LIST-VERSION: given `known`, the lists as readImageLists reads them, with their versions and the heads
+ * named unchanged; a reader that answers only the lists (a Map) answers no version and nothing unchanged.
+ */
 export type ListsReader = (
   heads: readonly string[],
-  onBatch?: (lists: Map<string, ProductImage[]>) => void,
+  onBatch?: (lists: Map<string, ProductImage[]>, meta?: ListsMeta) => void,
   order?: () => readonly string[],
-) => Promise<Map<string, ProductImage[]>>;
+  known?: ReadonlyMap<string, string>,
+) => Promise<Map<string, ProductImage[]> | ImageLists>;
+
+/** IMG-LIST-VERSION: a reader's answer as lists with their versions and the heads named unchanged (none, for a bare Map). */
+const asRead = (read: Map<string, ProductImage[]> | ImageLists): ImageLists => (read instanceof Map ? { lists: read, versions: new Map(), unchanged: new Set() } : read);
 
 interface SyncOptions {
   storage?: CacheStorage | undefined;
@@ -626,7 +760,7 @@ export async function syncKeptImages(
   const storage = guardedOrNone('storage' in options ? options.storage : browserCaches());
   if (storage === undefined) return { figures: 0, images: 0, added: 0, evicted: 0, failed: 0, absent: 0 };
   const locks = (navigator as { locks?: LockManager }).locks;
-  if (locks === undefined) return bringToKept(keptHeads, fetchLists, storage, options);
+  if (locks === undefined) return bringToKept(keptHeads, fetchLists, storage, options, false);
   const wait = new AbortController();
   const timer = setTimeout(
     () => wait.abort(new DOMException('another document of the app is still syncing', 'TimeoutError')),
@@ -637,7 +771,7 @@ export async function syncKeptImages(
   options.signal?.addEventListener('abort', stop, { once: true });
   try {
     // Once the lock is granted, the browser ignores the signal (Web Locks): the timer stops nothing more.
-    return await locks.request(OWNED_SYNC_LOCK, { signal: wait.signal }, () => bringToKept(keptHeads, fetchLists, storage, options));
+    return await locks.request(OWNED_SYNC_LOCK, { signal: wait.signal }, () => bringToKept(keptHeads, fetchLists, storage, options, true));
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', stop);
@@ -646,8 +780,11 @@ export async function syncKeptImages(
 
 /** FETCH-FIRST: no head to fetch first, one array for every fetch, so the order is not worked out again at each. */
 const NO_HEADS: readonly string[] = [];
-/** A kept list's record. */
-const listOf = (list: readonly CachedImage[]) => new Response(JSON.stringify(list), { headers: { 'Content-Type': 'application/json' } });
+/** A kept list's record; IMG-LIST-VERSION: with the version it came with, in the same record (LIST_VERSION_HEADER), when it had one. */
+const listOf = (list: readonly CachedImage[], version?: string) =>
+  new Response(JSON.stringify(list), {
+    headers: version === undefined ? { 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json', [LIST_VERSION_HEADER]: `${CLIENT_PROJECTION_VERSION}:${version}` },
+  });
 
 /** One body of the chunks a reader read, in order. */
 function joined(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
@@ -1039,7 +1176,7 @@ export interface ListlessKept {
  */
 export async function keepListless(
   heads: readonly string[],
-  fetchLists: (heads: readonly string[]) => Promise<Map<string, ProductImage[]>>,
+  fetchLists: (heads: readonly string[]) => Promise<Map<string, ProductImage[]> | ImageLists>,
   options: { storage?: CacheStorage | undefined; choices?: PhotoChoices; signal?: AbortSignal; first?: () => readonly string[] } = {},
 ): Promise<ListlessKept | undefined> {
   const storage = guardedOrNone('storage' in options ? options.storage : browserCaches());
@@ -1051,14 +1188,14 @@ export async function keepListless(
 
 async function listAgain(
   heads: readonly string[],
-  fetchLists: (heads: readonly string[]) => Promise<Map<string, ProductImage[]>>,
+  fetchLists: (heads: readonly string[]) => Promise<Map<string, ProductImage[]> | ImageLists>,
   storage: CacheStorage,
   options: { choices?: PhotoChoices; signal?: AbortSignal; first?: () => readonly string[] },
 ): Promise<ListlessKept> {
   const ask = await unlisted([...new Set(heads)], storage);
   const listed = new Set(heads.filter((h) => !ask.includes(h)));
   if (ask.length > 0) {
-    const lists = await fetchLists(ask);
+    const { lists, versions } = asRead(await fetchLists(ask));
     options.signal?.throwIfAborted();
     const records = await storage.open(IMAGE_LISTS_CACHE);
     const tomb = await storage.open(WITHHELD_CACHE);
@@ -1067,7 +1204,7 @@ async function listAgain(
       const list = toCachedImages(lists.get(head) ?? []);
       if (answerable(list, options.choices?.get(head)).length === 0) continue;
       for (const u of addressesOf(list).filter((a) => withheld.has(a))) await tomb.delete(withheldKey(u));
-      await records.put(listKey(head), listOf(list));
+      await records.put(listKey(head), listOf(list, versions.get(head)));
       listed.add(head);
     }
   }
@@ -1088,8 +1225,15 @@ async function recordSync(storage: CacheStorage, records: Cache, mark: SyncMark)
   }
 }
 
-async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader, storage: CacheStorage, options: SyncOptions): Promise<KeptImageSync> {
+async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader, storage: CacheStorage, options: SyncOptions, locked: boolean): Promise<KeptImageSync> {
   const result: KeptImageSync = { figures: 0, images: 0, added: 0, evicted: 0, failed: 0, absent: 0 };
+  /**
+   * IMG-LIST-VERSION F2(c): under the Web Lock only, the kept lists with their versions, read once before the lists are asked:
+   * the versions sent in known come from it, and the diff reads it (early.before, beforeOf), so an unchanged head's fresh list
+   * is exactly the list whose version was sent. Without Web Locks another document may replace a list meanwhile: no known.
+   */
+  let held: Map<string, HeldList> | undefined;
+  const known = new Map<string, string>();
   /** F12: whether this sync changed anything shown (a list, a withheld record, a byte deleted; result.added counts bytes kept). */
   let changed = false;
   /**
@@ -1137,12 +1281,13 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
   let earlyStopped = false;
   let keeping: Promise<void> = Promise.resolve();
   const aborted = () => options.signal?.aborted === true;
-  const keepEarly = async (batch: Map<string, ProductImage[]>) => {
+  const keepEarly = async (batch: Map<string, ProductImage[]>, meta: ListsMeta | undefined) => {
     if (earlyStopped || aborted()) return;
     if (early === undefined) {
       const records = await storage.open(IMAGE_LISTS_CACHE);
       const before = new Map<string, CachedImage[]>();
-      for (const key of await records.keys()) before.set(headOfKey(key.url), (await readList(records, headOfKey(key.url))) ?? []);
+      if (held !== undefined) for (const [head, { list }] of held) before.set(head, list);
+      else for (const key of await records.keys()) before.set(headOfKey(key.url), (await readList(records, headOfKey(key.url))) ?? []);
       const media = await storage.open(OWNED_MEDIA_CACHE);
       for (const key of await media.keys()) have.add(key.url);
       const tomb = await storage.open(WITHHELD_CACHE);
@@ -1159,8 +1304,8 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
         // PHOTOS1 (a returning device, the installed app: its in-view photos still missing waited for every list): the shown
         // images its kept list and its fresh one both name, not withheld, are fetched now; keptImages answers each as it
         // lands, from the kept list. Neither is touched: an image its fresh list changes waits for every list, as does a
-        // figure ranked after it while it may still bring one.
-        const fresh = addressesOf(answerable(toCachedImages(images), options.choices?.get(head)));
+        // figure ranked after it while it may still bring one. IMG-LIST-VERSION F3: an unchanged head's fresh list is its kept one.
+        const fresh = addressesOf(answerable(meta?.unchanged.has(head) === true ? keptList : toCachedImages(images), options.choices?.get(head)));
         const kept = new Set(addressesOf(answerable(keptList, options.choices?.get(head))).filter((u) => !early!.withheld.has(u)));
         const now = fresh.filter((u) => kept.has(u) && !have.has(u));
         for (const u of now) shownFor.set(u, [...(shownFor.get(u) ?? []), head]);
@@ -1180,7 +1325,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
         await early.tomb.delete(withheldKey(u));
         early.withheld.delete(u);
       }
-      await early.records.put(listKey(head), listOf(list));
+      await early.records.put(listKey(head), listOf(list, meta?.versions.get(head)));
       early.written.add(head);
       early.lists.set(head, list);
       for (const u of addressesOf(shown)) if (!have.has(u)) shownFor.set(u, [...(shownFor.get(u) ?? []), head]);
@@ -1191,8 +1336,8 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     tell();
     void fetching(early.media);
   };
-  const onBatch = (batch: Map<string, ProductImage[]>) => {
-    keeping = keeping.then(() => keepEarly(batch)).catch(() => {
+  const onBatch = (batch: Map<string, ProductImage[]>, meta?: ListsMeta) => {
+    keeping = keeping.then(() => keepEarly(batch, meta)).catch(() => {
       earlyStopped = true;
     });
   };
@@ -1211,9 +1356,23 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
   }
 
   async function keepTheLists(): Promise<KeptImageSync> {
-    let lists: Map<string, ProductImage[]>;
+    let read: ImageLists;
     try {
-      lists = await fetchLists(namedFirst(heads, options.first?.()), onBatch, options.first);
+      if (locked) {
+        held = await readHeld(await storage.open(IMAGE_LISTS_CACHE));
+        for (const head of heads) {
+          const version = held.get(head)?.version;
+          if (version !== undefined) known.set(head, version);
+        }
+      }
+      const order = namedFirst(heads, options.first?.());
+      read = asRead(await (locked ? fetchLists(order, onBatch, options.first, known) : fetchLists(order, onBatch, options.first)));
+      // F6: an answer naming unchanged a head this sync named in no known is no answer. Both unchanged and sent is a fault
+      // per batch only (rule D, checked by readImageLists): across batches (a merged loser asked in one, its winner in
+      // another) the sent list and its version win, the one that may withhold under replica skew.
+      checkUnchanged(read.unchanged, known, new Map());
+      const { lists } = read;
+      read = { ...read, unchanged: new Set([...read.unchanged].filter((head) => !lists.has(head))) };
       // Cancelled (the case view went away, or a newer sync replaced this one): no cache is touched but a new figure's (LOAD2).
       options.signal?.throwIfAborted();
       options.onListsRead?.();
@@ -1232,8 +1391,9 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     const media = await storage.open(OWNED_MEDIA_CACHE);
     const before = new Set<string>();
     const beforeOf = new Map<string, string[]>();
-    if (early === undefined) for (const key of await records.keys()) beforeOf.set(headOfKey(key.url), addressesOf((await readList(records, headOfKey(key.url))) ?? []));
-    else for (const [head, list] of early.before) beforeOf.set(head, addressesOf(list));
+    if (early !== undefined) for (const [head, list] of early.before) beforeOf.set(head, addressesOf(list));
+    else if (held !== undefined) for (const [head, { list }] of held) beforeOf.set(head, addressesOf(list));
+    else for (const key of await records.keys()) beforeOf.set(headOfKey(key.url), addressesOf((await readList(records, headOfKey(key.url))) ?? []));
     for (const addresses of beforeOf.values()) for (const u of addresses) before.add(u);
     const writtenEarly = early?.written ?? new Set<string>();
     const mediaKeys = await media.keys();
@@ -1249,7 +1409,9 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
       shownFor.set(u, [...(shownFor.get(u) ?? []), head]);
     };
     for (const head of heads) {
-      const list = toCachedImages(lists.get(head) ?? []);
+      // IMG-LIST-VERSION F3: an unchanged head's fresh list is the list it holds (in known, so in the snapshot): its addresses
+      // are fresh, nothing of it is withheld or evicted. ABSENCE IS NEVER UNCHANGED (F2(a)): a head in neither is an empty list.
+      const list = read.unchanged.has(head) ? held!.get(head)!.list : toCachedImages(read.lists.get(head) ?? []);
       const shown = answerable(list, options.choices?.get(head));
       if (shown.length === 0) continue;
       for (const u of addressesOf(list)) fresh.add(u);
@@ -1341,20 +1503,26 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     let at = 0;
     if (replaced.length > 0) await touch();
     try {
-      for (; at < replaced.length; at += 1) await records.put(listKey(replaced[at]!), listOf(kept.get(replaced[at]!)!));
+      for (; at < replaced.length; at += 1) await records.put(listKey(replaced[at]!), listOf(kept.get(replaced[at]!)!, read.versions.get(replaced[at]!)));
     } catch (error) {
       for (const head of replaced.slice(at)) await records.delete(listKey(head));
       throw error;
     }
     for (const [head, list] of kept) {
-      if (replacedFirst.has(head) || writtenEarly.has(head)) continue;
+      // IMG-LIST-VERSION F3: an unchanged head's list is kept as it is held, its version with it
+      if (replacedFirst.has(head) || writtenEarly.has(head) || read.unchanged.has(head)) continue;
       // Cancelled (the case view went away): no other kept list is written, and nothing is fetched.
       options.signal?.throwIfAborted();
-      // F12: a list kept exactly as the fresh one is not written again
+      const record = listOf(list, read.versions.get(head));
+      // F12: a list kept exactly as the fresh one is not written again. IMG-LIST-VERSION: one whose version alone changed (or
+      // came with none) has its record written again with it, which changes nothing shown: no touch, the sync still quiet.
       const stored = await records.match(listKey(head));
-      if (stored !== undefined && (await stored.text()) === JSON.stringify(list)) continue;
+      if (stored !== undefined && (await stored.text()) === JSON.stringify(list)) {
+        if (stored.headers.get(LIST_VERSION_HEADER) !== record.headers.get(LIST_VERSION_HEADER)) await records.put(listKey(head), record);
+        continue;
+      }
       await touch();
-      await records.put(listKey(head), listOf(list));
+      await records.put(listKey(head), record);
     }
     // Each fresh list's primary whose bytes are here (none of them is withheld): what keptImages would answer now.
     tell = () => options.onKept?.(answersOf(kept, options.choices, have, NO_ADDRESSES));

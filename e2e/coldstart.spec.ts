@@ -16,8 +16,10 @@ import {
   imageMeasure,
   imagesSettled,
   instrumentContext,
+  listState,
   measure,
   nudgePass,
+  syncTold,
   productRows,
   withheldState,
   type ColdStartResult,
@@ -194,8 +196,8 @@ test.describe('kept images at a cold start (IMG-FRESH-PERSIST)', () => {
   const IMAGES = 13;
   const MIN = 60_000;
   /** A first load that also completed its image sync, measured from here on. */
-  const loaded = async (context: BrowserContext, page: Page, figures: number) => {
-    const stub = new CoordinatorStub({ figures, images: IMAGES });
+  const loaded = async (context: BrowserContext, page: Page, figures: number, listVersions = false) => {
+    const stub = new CoordinatorStub({ figures, images: IMAGES, listVersions });
     await stub.install(context);
     await instrumentContext(context);
     await firstLoad(page, stub);
@@ -243,6 +245,60 @@ test.describe('kept images at a cold start (IMG-FRESH-PERSIST)', () => {
     expect(img.puts['fc-image-lists-v1'] ?? 0, 'kept lists written by a sync that changed nothing').toBe(0);
     expect(img.posts, 'what the sync told the other documents').toEqual({ quiet: 1 });
     expect(stub.fetched.length, 'image bytes fetched again').toBe(0);
+    // IMG-LIST-VERSION S9: the stub here is an old coordinator (no version sent, known ignored): no list holds a version, so
+    // none is sent back, and the sync is the U2a one above
+    expect(stub.answered.known, 'known entries sent to an old coordinator').toBe(0);
+    expect((await listState(cold)).versioned, 'lists holding a version').toEqual([]);
+  });
+
+  test('S2v past the window, nothing changed, a coordinator with list versions: one sync of small answers, no list rewritten but for its version (U2d 7)', async ({ context, page }, info) => {
+    const stub = await loaded(context, page, FIGURES, true);
+    const firstCalls = stub.count('GetProductImages');
+    const held = await listState(page);
+    console.log(`[coldstart] S2v first load: GetProductImages ${firstCalls}, lists ${held.lists}, with a version ${held.versioned.length}, record aged ${await agedPastWindow(page)}`);
+    /** One cold start past the window: its sync measured once it told its end. */
+    const syncPastWindow = async (from: Page) => {
+      await agedPastWindow(from);
+      const { page: next, result } = await coldStart(context, from, stub, WINDOW_MS);
+      await imagesSettled(next, stub);
+      const posts = await syncTold(next);
+      const after = await measure(next, stub);
+      const img = await imageMeasure(next);
+      const answered = { known: stub.answered.known, unchanged: new Set(stub.answered.unchanged).size, sent: new Set(stub.answered.sent).size };
+      return { next, result, posts, calls: after.getProductImages, bytes: stub.bytes.GetProductImages ?? 0, requestBytes: stub.requestBytes.GetProductImages ?? 0, fetched: stub.fetched.length, listPuts: img.puts['fc-image-lists-v1'] ?? 0, answered, lists: await listState(next) };
+    };
+    // 1: the heads the first (unversioned) read split across pages hold no version yet: sent in full once, given one
+    const converge = await syncPastWindow(page);
+    // 2: every head holds a version: the steady state item 7 measures
+    const steady = await syncPastWindow(converge.next);
+    await imageLine(info, 'S2v-past-window-versioned', steady.next, stub, await measure(steady.next, stub));
+    // 3: the full answer of the same sync, for the byte ratio: the coordinator rolled back to one without versions
+    stub.listVersions = false;
+    const full = await syncPastWindow(steady.next);
+    const strip = ({ next: _n, result: _r, lists, ...rest }: Awaited<ReturnType<typeof syncPastWindow>>) => ({ ...rest, versioned: lists.versioned.length });
+    const line = { label: 'S2v-bytes', firstCalls, heldVersioned: held.versioned.length, converge: strip(converge), steady: strip(steady), full: strip(full), ratioConverge: converge.bytes / full.bytes, ratioSteady: steady.bytes / full.bytes };
+    console.log(`[coldstart] ${JSON.stringify(line)}`);
+    await info.attach('S2v-bytes', { body: JSON.stringify(line), contentType: 'application/json' });
+    // 1,200 heads: batches of 25, 50, 100, then 200 (src/media/keptImages.ts FIRST_BATCHES)
+    const batches = 3 + Math.ceil((FIGURES - 175) / 200);
+    for (const [label, s] of [['converge', converge], ['steady', steady]] as const) {
+      expect(s.result.firstFigureMs, `${label}: a figure was drawn`).not.toBeNull();
+      expect(s.answered.known, `${label}: the versions held, sent back`).toBeGreaterThan(0);
+      expect(s.calls, `${label}: GetProductImages calls`).toBeLessThanOrEqual(batches + 2);
+      expect(s.posts, `${label}: told quiet, no answer dropped`).toEqual({ quiet: 1 });
+      expect(s.fetched, `${label}: image bytes fetched again`).toBe(0);
+      expect(s.lists.bodies, `${label}: every kept list as it was`).toBe(held.bodies);
+      expect(s.lists.versioned.length, `${label}: every list holds a version after it`).toBe(s.lists.lists);
+    }
+    expect(converge.listPuts, 'converge: list records written, only those that held no version').toBeLessThanOrEqual(held.lists - held.versioned.length);
+    expect(steady.listPuts, 'steady: no list record written').toBe(0);
+    expect(steady.answered.sent, 'steady: no list sent').toBe(0);
+    expect(steady.bytes, 'steady: response bytes at most 5 % of the full answer').toBeLessThanOrEqual(0.05 * full.bytes);
+    // rolled back to an old coordinator: every list in full, the versions dropped, nothing shown changed
+    expect(full.answered.known, 'the versions still sent to the old coordinator, which ignores them').toBeGreaterThan(0);
+    expect(full.lists.bodies).toBe(held.bodies);
+    expect(full.lists.versioned).toEqual([]);
+    expect(full.posts).toEqual({ quiet: 1 });
   });
 
   test('S3 a record dated ahead of the clock (the clock stepped back): due, one sync', async ({ context, page }, info) => {
@@ -272,6 +328,30 @@ test.describe('kept images at a cold start (IMG-FRESH-PERSIST)', () => {
     expect(await withheldState(synced, gone)).toEqual({ recorded: true, listed: false, drawn: false });
     const { page: cold, result } = await coldStart(context, synced, stub, 10_000);
     await imageLine(info, 'S6-withheld-then-cold', cold, stub, result);
+    expect(result.getProductImages, 'inside the window: no sync').toBe(0);
+    expect(await withheldState(cold, gone)).toEqual({ recorded: true, listed: false, drawn: false });
+  });
+
+  test('S6v a coordinator with list versions, one image withheld since: that head alone is sent, its address tombstoned and never drawn, after a cold start too (U2d 8)', async ({ context, page }, info) => {
+    const stub = await loaded(context, page, 60, true);
+    const held = await listState(page);
+    const gone = stub.withhold(headOf(0), 0);
+    await agedPastWindow(page);
+    const { page: synced } = await coldStart(context, page, stub, 5_000);
+    await imagesSettled(synced, stub);
+    const unchanged = new Set(stub.answered.unchanged);
+    const sent = new Set(stub.answered.sent);
+    const line = { label: 'S6v-answered', heldVersioned: held.versioned.length, lists: held.lists, known: stub.answered.known, unchanged: unchanged.size, sent: [...sent].length, bytes: stub.bytes.GetProductImages ?? 0 };
+    console.log(`[coldstart] ${JSON.stringify(line)}`);
+    await info.attach('S6v-answered', { body: JSON.stringify(line), contentType: 'application/json' });
+    expect(await syncTold(synced), 'a sync that withheld something is told as synced').toEqual({ synced: 1 });
+    expect(await withheldState(synced, gone)).toEqual({ recorded: true, listed: false, drawn: false });
+    expect(held.versioned, 'the changed head held a version').toContain(headOf(0));
+    expect(sent.has(headOf(0)) && !unchanged.has(headOf(0)), 'the changed head is sent in full').toBe(true);
+    expect(held.versioned.filter((h) => h !== headOf(0) && !unchanged.has(h)), 'every other head that held a version: unchanged').toEqual([]);
+    expect([...sent].filter((h) => h !== headOf(0) && held.versioned.includes(h)), 'no other versioned head sent').toEqual([]);
+    const { page: cold, result } = await coldStart(context, synced, stub, 10_000);
+    await imageLine(info, 'S6v-withheld-then-cold', cold, stub, result);
     expect(result.getProductImages, 'inside the window: no sync').toBe(0);
     expect(await withheldState(cold, gone)).toEqual({ recorded: true, listed: false, drawn: false });
   });

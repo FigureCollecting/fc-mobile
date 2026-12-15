@@ -13,6 +13,7 @@ import {
   IMAGE_SYNC_CACHE,
   ImageListFaultError,
   keepListless,
+  keptImages,
   LIST_VERSION_HEADER,
   OWNED_MEDIA_CACHE,
   readImageLists,
@@ -421,9 +422,18 @@ describe('5. a protocol fault fails the sync and touches nothing (F6)', () => {
     const lying: ListsReader = async () => ({ lists: new Map([['h1', three().get('h1')!]]), versions: new Map(), unchanged: new Set(['h3']) });
     await expect(syncKeptImages(['h1', 'h2', 'h3'], lying, { storage })).rejects.toBeInstanceOf(ImageListFaultError);
     expect(await dump(storage)).toEqual(before);
-    const both: ListsReader = async () => ({ lists: new Map([['h1', three().get('h1')!]]), versions: new Map(), unchanged: new Set(['h1']) });
-    await expect(syncKeptImages(['h1', 'h2'], both, { storage })).rejects.toBeInstanceOf(ImageListFaultError);
-    expect(await dump(storage)).toEqual(before);
+  });
+
+  it('a head named unchanged in one batch and sent in another is no fault: the sent list and its version win (rule D is per batch)', async () => {
+    const storage = device();
+    const { reader } = coordinator(three());
+    await syncKeptImages(['h1', 'h2'], reader, { storage });
+    const sent = [img(1, { primary: true })];
+    const both: ListsReader = async () => ({ lists: new Map([['h1', sent], ['h2', three().get('h2')!]]), versions: new Map([['h1', 'v2']]), unchanged: new Set(['h1']) });
+    await syncKeptImages(['h1', 'h2'], both, { storage });
+    expect(JSON.parse((await body(storage, 'h1'))!)).toEqual(toCachedImages(sent));
+    expect(header(storage, 'h1')).toBe(`${CLIENT_PROJECTION_VERSION}:v2`);
+    expect(await withheldAddresses(storage)).toEqual(new Set([addr(2), addr(101)]));
   });
 
   it('the fault is told no batch: readImageLists throws before onBatch', async () => {
@@ -441,6 +451,10 @@ describe('6. no header, or one of another projection, sends no known for that he
     ['another projection version', 'p0:1.abc.1'],
     ['a header with no projection version', '1.abc.1'],
     ['an empty server version', `${CLIENT_PROJECTION_VERSION}:`],
+    // the coordinator answers INVALID_ARGUMENT for the whole batch on a known version it would not issue
+    ['a server version over 64 characters', `${CLIENT_PROJECTION_VERSION}:${'a'.repeat(65)}`],
+    ['a server version with a space', `${CLIENT_PROJECTION_VERSION}:has space`],
+    ['a server version with a character outside printable ASCII', `${CLIENT_PROJECTION_VERSION}:é`],
   ])('%s', async (_label, value) => {
     const storage = device();
     const lists = three();
@@ -571,6 +585,94 @@ describe('9. an old coordinator (ignores known, sends no version): as before ver
     expect(again.quiet).toBe(true);
     expect(['h1', 'h2', 'h3'].map((h) => header(storage, h))).toEqual([null, null, null]);
     expect(await Promise.all(['h1', 'h2', 'h3'].map((h) => body(storage, h)))).toEqual(bodies);
+  });
+});
+
+describe('5b. a merged loser and its winner, both kept, in different batches: every sync completes (B1)', () => {
+  /** The spine and coordinator: each id asked resolves to its head (once per call); versioned when the call sends known. */
+  function spine(lists: Map<string, ProductImage[]>, resolve: Map<string, string>) {
+    const client: ImageListClient = {
+      async getProductImages(req) {
+        const known = new Map((req.known ?? []).map((k) => [k.headId, k.version]));
+        const seen = new Set<string>();
+        const products: { headId: string; images: ProductImage[]; version?: string }[] = [];
+        const unchangedHeadIds: string[] = [];
+        for (const id of req.headIds) {
+          const head = resolve.get(id) ?? id;
+          if (seen.has(head)) continue;
+          seen.add(head);
+          const images = lists.get(head) ?? [];
+          if (images.length === 0) continue;
+          if (known.size > 0 && known.get(head) === versionOf(images)) unchangedHeadIds.push(head);
+          else products.push({ headId: head, images, version: versionOf(images) });
+        }
+        return { products, nextPageToken: '', unchangedHeadIds };
+      },
+    };
+    const reader: ListsReader = (heads, onBatch, order, known) => readImageLists(client, heads, { ...(onBatch ? { onBatch } : {}), ...(order ? { order } : {}), ...(known ? { known } : {}) });
+    return reader;
+  }
+  // 30 heads, 'a-loser' resolving to 'z-winner': the first batch is 25 heads, so the two are asked in different batches
+  const setup = () => {
+    const lists = new Map<string, ProductImage[]>();
+    const heads = ['a-loser'];
+    for (let i = 0; i < 28; i++) {
+      const head = `m${String(i).padStart(2, '0')}`;
+      heads.push(head);
+      lists.set(head, [img(1000 + i, { primary: true }), img(2000 + i)]);
+    }
+    heads.push('z-winner');
+    lists.set('z-winner', [img(9, { primary: true })]);
+    return { lists, heads, reader: spine(lists, new Map([['a-loser', 'z-winner']])) };
+  };
+
+  it('a later sync that withholds one image completes and tombstones it', async () => {
+    const storage = device();
+    const { lists, heads, reader } = setup();
+    expect((await syncKeptImages(heads, reader, { storage })).failed).toBe(0);
+    expect(header(storage, 'z-winner')).toBe(`${CLIENT_PROJECTION_VERSION}:${versionOf(lists.get('z-winner')!)}`);
+    lists.set('m03', [img(1003, { primary: true })]);
+    await syncKeptImages(heads, reader, { storage });
+    expect(await withheldAddresses(storage)).toEqual(new Set([addr(2003)]));
+    expect(header(storage, 'z-winner')).toBe(`${CLIENT_PROJECTION_VERSION}:${versionOf(lists.get('z-winner')!)}`);
+  });
+
+  it('a withheld primary is no longer answered, sync after sync, and the sync record is written', async () => {
+    const storage = device();
+    const { lists, heads, reader } = setup();
+    await syncKeptImages(heads, reader, { storage });
+    expect((await keptImages(['m03'], storage)).get('m03')?.url).toBe(addr(1003));
+    lists.set('m03', [img(2003, { primary: true })]);
+    const m = await syncMark('user-a', heads, '');
+    for (let i = 0; i < 3; i++) await syncKeptImages(heads, reader, { storage, mark: m });
+    expect((await keptImages(['m03'], storage)).get('m03')?.url).toBe(addr(2003));
+    expect(await withheldAddresses(storage)).toEqual(new Set([addr(1003)]));
+    expect(storage.stores.get(IMAGE_SYNC_CACHE)?.has(new URL('/__fc/image-sync', self.location.href).href)).toBe(true);
+  });
+});
+
+describe('8. the projection a list is kept in is pinned to CLIENT_PROJECTION_VERSION (F8)', () => {
+  it('toCachedImages over a fixed image, beside the projection version', () => {
+    const fixture = [
+      img(1, {
+        primary: true,
+        mask: mask(101),
+        bottomMarginFrac: 0.125,
+        contactBand: { centerXFrac: 0.5, widthFrac: 0.25 },
+        dominantColor: '#A1B2C3',
+        thumbhash: new Uint8Array([1, 2, 3]),
+      }),
+      img(2, { role: 'box', url: 'https://elsewhere.example/x.jpg' }),
+    ];
+    expect(
+      { version: CLIENT_PROJECTION_VERSION, projection: toCachedImages(fixture) },
+      'a projection change (what toCachedImages keeps of an image) bumps CLIENT_PROJECTION_VERSION, then this golden',
+    ).toStrictEqual({
+      version: 'p1',
+      projection: [
+        { url: addr(1), width: 600, height: 800, role: 'gallery', primary: true, maskUrl: addr(101), bottomMarginFrac: 0.125, contactBand: { centerXFrac: 0.5, widthFrac: 0.25 }, dominantColor: '#a1b2c3', thumbhash: 'AQID' },
+      ],
+    });
   });
 });
 

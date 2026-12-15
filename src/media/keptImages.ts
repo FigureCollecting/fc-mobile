@@ -520,7 +520,8 @@ export interface ImageLists extends ListsMeta {
 
 /**
  * IMG-LIST-VERSION F6 (rule D): an answer that names a head unchanged though the request named it in no known (or did not
- * ask for it), or names a head both unchanged and in products: the batch is no answer, and the sync changes nothing.
+ * ask for it), or names a head both unchanged and in products of the same batch: the batch is no answer, and the sync
+ * changes nothing.
  */
 export class ImageListFaultError extends Error {
   constructor(what: string) {
@@ -568,7 +569,8 @@ export async function fetchImageLists(
  * whole on one page with a valid version answers it in `versions`; a head named on more than one page, or twice on one, has
  * none (rule A). The heads named unchanged are answered in `unchanged`, and told to `onBatch` with no images. A batch whose
  * answer names a head unchanged that its known did not name, or one both unchanged and sent, fails the read before it is
- * told (ImageListFaultError, rule D).
+ * told (ImageListFaultError, rule D). A head unchanged in one batch and sent in another (a merged loser asked in one, its
+ * winner in the other) is no fault: it is answered in both, and syncKeptImages keeps the sent list.
  */
 export async function readImageLists(
   client: ImageListClient,
@@ -1365,8 +1367,12 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
       }
       const order = namedFirst(heads, options.first?.());
       read = asRead(await (locked ? fetchLists(order, onBatch, options.first, known) : fetchLists(order, onBatch, options.first)));
-      // F6: an answer naming unchanged a head this sync named in no known, or one it also sent, is no answer
-      checkUnchanged(read.unchanged, known, read.lists);
+      // F6: an answer naming unchanged a head this sync named in no known is no answer. Both unchanged and sent is a fault
+      // per batch only (rule D, checked by readImageLists): across batches (a merged loser asked in one, its winner in
+      // another) the sent list and its version win, the one that may withhold under replica skew.
+      checkUnchanged(read.unchanged, known, new Map());
+      const { lists } = read;
+      read = { ...read, unchanged: new Set([...read.unchanged].filter((head) => !lists.has(head))) };
       // Cancelled (the case view went away, or a newer sync replaced this one): no cache is touched but a new figure's (LOAD2).
       options.signal?.throwIfAborted();
       options.onListsRead?.();

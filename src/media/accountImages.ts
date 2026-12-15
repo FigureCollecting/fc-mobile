@@ -8,7 +8,7 @@
 // device keys) are keyed or kept elsewhere.
 import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
-import { ACCOUNT_EPOCH_KEY, ACCOUNT_WRITES_KEY, readAccountEpoch } from '../local/accountWrites';
+import { ACCOUNT_WRITES_KEY, moveAccountEpoch } from '../local/accountWrites';
 import { forgetAccountRecents } from '../storage/accountRecents';
 import type { LocalDb } from '../storage/localDb';
 import { forgetReports } from '../report/drafts';
@@ -91,11 +91,8 @@ export async function holdLeftImages(storage: CacheStorage | undefined): Promise
  * (src/local/accountWrites.ts); the mark goes last, so a clear that fails half way leaves it for the next start.
  */
 export async function forgetAccountImages(device: ImageDevice): Promise<void> {
-  try {
-    device.localStorage?.setItem(ACCOUNT_EPOCH_KEY, String((Number.parseInt(readAccountEpoch(device.localStorage) ?? '', 10) || 0) + 1));
-  } catch {
-    // localStorage full: the clear goes on
-  }
+  // localStorage full: the clear goes on
+  moveAccountEpoch(device.localStorage);
   for (const key of ACCOUNT_LOCAL_KEYS) if (key !== ACCOUNT_WRITES_KEY) device.localStorage?.removeItem(key);
   const storage = device.caches;
   if (storage !== undefined) await Promise.all(ACCOUNT_IMAGE_CACHES.map((name) => storage.delete(name)));

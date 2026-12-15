@@ -23,7 +23,7 @@ import {
 } from './oidc';
 import { createPkcePair, randomToken } from './pkce';
 import { applyAccountCachePolicy, holdLeftImages } from '../media/accountImages';
-import { readAccountEpoch } from '../local/accountWrites';
+import { moveAccountEpoch, readAccountEpoch } from '../local/accountWrites';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
 import { clearTraces } from '../report/traces';
@@ -80,6 +80,8 @@ export class AuthSession implements DpopCredentials {
   private epoch: string | null;
   /** Whether this page was signed in when it noted the epoch. */
   private notedSignedIn = false;
+  /** ACCT-SWITCH: the sign-out under way in this page, if any. */
+  private signingOut: Promise<void> | undefined;
 
   constructor(deps: AuthSessionDeps) {
     this.deps = deps;
@@ -149,13 +151,20 @@ export class AuthSession implements DpopCredentials {
     this.gate.reloadRequired();
   }
 
+  /**
+   * ACCT-SWITCH: refused (no navigation) while this page signs out, checked as it is asked and again right before it
+   * navigates. The later of two navigations wins, so an authorize asked inside the sign-out would replace the end-session
+   * while the IdP still holds the last account's session, and could sign the next person in as that account.
+   */
   async signIn(returnTo = '/', loginHint?: string): Promise<void> {
+    if (this.signingOut !== undefined) return;
     const { verifier, challenge } = await createPkcePair();
     const state = randomToken();
     const nonce = randomToken();
     const redirectUri = redirectUriFor(this.deps.origin);
     const store = await this.store();
     await store.putPending({ state, verifier, nonce, redirectUri, returnTo: safeReturnTo(returnTo), createdAt: this.now() });
+    if (this.signingOut !== undefined) return;
     this.deps.navigate(
       authorizeUrl(this.config, { redirectUri, state, challenge, nonce, ...(loginHint === undefined ? {} : { loginHint }) }),
     );
@@ -208,6 +217,8 @@ export class AuthSession implements DpopCredentials {
     // LGMOB-2: a report of this account never names an id minted before its sign-in
     clearTraces();
     this.currentSub = sub;
+    // ACCT-SWITCH: a page another account left in the back-forward cache reloads on its return (src/auth/restore.ts)
+    this.moveEpoch();
     this.gate.settle(ticket, 'signed-in');
     this.deps.announce?.();
     try {
@@ -218,8 +229,24 @@ export class AuthSession implements DpopCredentials {
     return { sub, returnTo: pending.returnTo };
   }
 
+  /**
+   * One sign-out at a time: a second Sign out while one runs leaves through it. Latched from its first statement until
+   * the page leaves (signIn refuses meanwhile); one that fails releases it, so the page can try again.
+   */
   async signOut(): Promise<void> {
     const ticket = this.gate.ticket();
+    this.signingOut ??= this.leave(ticket).catch((err: unknown) => {
+      this.signingOut = undefined;
+      throw err;
+    });
+    return this.signingOut;
+  }
+
+  /**
+   * The sign-out itself. The status shows no Sign in until the clear and the other pages' notice have run: it settles
+   * signed out right before the end-session navigation.
+   */
+  private async leave(ticket: Ticket): Promise<void> {
     await this.start();
     const store = await this.store();
     const sub = await store.getCurrentSub();
@@ -234,11 +261,12 @@ export class AuthSession implements DpopCredentials {
     this.currentSub = undefined;
     // LGMOB-2: no trace id this page minted for the account may go in a later report
     clearTraces();
-    this.gate.settle(ticket, 'signed-out');
     // A clear that fails keeps the owner's record, so the next sign-in of another account clears first.
     await this.imagesFor(store, null).catch(() => undefined);
+    this.moveEpoch();
     // SHOWC-U6a F1: the other pages still showing this account reload, so they show and keep nothing more of it
     this.deps.announce?.();
+    this.gate.settle(ticket, 'signed-out');
     this.deps.navigate(
       endSessionUrl(this.config, {
         postLogoutRedirectUri: postLogoutUriFor(this.deps.origin),
@@ -378,7 +406,8 @@ export class AuthSession implements DpopCredentials {
     const sub = await (await this.store()).getCurrentSub();
     this.currentSub = sub;
     if (sub === undefined) {
-      this.gate.settle(ticket, 'signed-out');
+      // ACCT-SWITCH: a sign-out under way settles it itself, once it has cleared
+      if (this.signingOut === undefined) this.gate.settle(ticket, 'signed-out');
       throw new AuthRequiredError('signed_out');
     }
     return sub;
@@ -387,10 +416,16 @@ export class AuthSession implements DpopCredentials {
   private async requireTokens(sub: string, ticket: Ticket): Promise<TokenRecord> {
     const tokens = await (await this.store()).getTokens(sub);
     if (tokens === undefined) {
-      this.gate.settle(ticket, 'signed-out');
+      if (this.signingOut === undefined) this.gate.settle(ticket, 'signed-out');
       throw new AuthRequiredError('signed_out');
     }
     return tokens;
+  }
+
+  /** ACCT-SWITCH: the account changed here: the device's epoch moves on, and this page notes it as its own. */
+  private moveEpoch(): void {
+    moveAccountEpoch(this.deps.localStorage);
+    this.epoch = readAccountEpoch(this.deps.localStorage);
   }
 
   private expiring(tokens: TokenRecord): boolean {

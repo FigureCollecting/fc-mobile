@@ -20,6 +20,20 @@ export function readAccountEpoch(storage: Storage | undefined): string | null {
   }
 }
 
+/**
+ * Move the device's epoch on (every account clear first, and every sign-in and sign-out: ACCT-SWITCH); returns the new
+ * one, or null where localStorage cannot be written.
+ */
+export function moveAccountEpoch(storage: Storage | undefined): string | null {
+  try {
+    const next = String((Number.parseInt(readAccountEpoch(storage) ?? '', 10) || 0) + 1);
+    storage?.setItem(ACCOUNT_EPOCH_KEY, next);
+    return storage === undefined ? null : next;
+  } catch {
+    return null;
+  }
+}
+
 /** Mark the device as holding what `sub` wrote; nothing for a signed-out page (undefined). */
 export function markAccountWrites(sub: string | undefined): void {
   if (sub === undefined) return;

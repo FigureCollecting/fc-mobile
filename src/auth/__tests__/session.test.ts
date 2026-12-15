@@ -8,6 +8,8 @@ import { TokenError } from '../oidc';
 import type { LocalDb } from '../../storage/localDb';
 import { APP_ORIGIN, IDP_ORIGIN, SUB_A, SUB_B, T0 } from './fakes';
 import { World, compareInit, compareUrl } from './world';
+import { fakeCaches } from '../../test/fakeCaches';
+import { ACCOUNT_EPOCH_KEY } from '../../local/accountWrites';
 
 const TEN_MIN = 600_000;
 const TWENTY_MIN = 1_200_000;
@@ -660,5 +662,161 @@ describe('sign-out', () => {
     await tab.signOut();
     expect(new URL(world.navigations[0]!).searchParams.has('id_token_hint')).toBe(false);
     expect(tab.status.value).toBe('signed-out');
+  });
+});
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return {
+    get length() {
+      return m.size;
+    },
+    clear: () => m.clear(),
+    getItem: (k) => m.get(k) ?? null,
+    key: (i) => [...m.keys()][i] ?? null,
+    removeItem: (k) => void m.delete(k),
+    setItem: (k, v) => void m.set(k, String(v)),
+  };
+}
+
+/** A device whose image clear can be held open: `hold()` before the sign-out, `release()` to let it finish. */
+function heldClearDevice() {
+  const caches = fakeCaches();
+  const del = caches.delete.bind(caches);
+  let release: () => void = () => undefined;
+  let held: Promise<void> | undefined;
+  let entered: () => void = () => undefined;
+  let inClear = new Promise<void>((r) => (entered = r));
+  caches.delete = async (name: string) => {
+    entered();
+    if (held !== undefined) await held;
+    return del(name);
+  };
+  return {
+    caches,
+    localStorage: memoryStorage(),
+    hold() {
+      held = new Promise<void>((r) => (release = r));
+      inClear = new Promise<void>((r) => (entered = r));
+    },
+    /** Resolves once the clear has begun deleting. */
+    inClear: () => inClear,
+    release: () => release(),
+  };
+}
+
+const paths = (urls: readonly string[]): string[] => urls.map((u) => new URL(u).pathname);
+const END_SESSION = '/application/o/fc-coordinator/end-session/';
+
+describe('ACCT-SWITCH: a Sign in during a sign-out never replaces it', () => {
+  it('A1: a sign-in asked while the sign-out clears asks for no authorize: the only navigation is the end-session', async () => {
+    const world = await World.create();
+    const device = heldClearDevice();
+    const tab = world.tab({ caches: device.caches, localStorage: device.localStorage });
+    await world.signIn(tab, SUB_A);
+    const before = world.navigations.length;
+    device.hold();
+    const out = tab.signOut();
+    await device.inClear();
+    await tab.signIn('/');
+    device.release();
+    await out;
+    expect(paths(world.navigations.slice(before))).toEqual([END_SESSION]);
+  });
+
+  it('A1: a sign-in already under way when the sign-out starts does not navigate after it', async () => {
+    const world = await World.create();
+    const tab = world.tab();
+    await world.signIn(tab, SUB_A);
+    const before = world.navigations.length;
+    const late = tab.signIn('/');
+    await tab.signOut();
+    await late;
+    expect(paths(world.navigations.slice(before))).toEqual([END_SESSION]);
+  });
+
+  it('A1: a second Sign out while the first runs leaves through the first, once', async () => {
+    const world = await World.create();
+    const device = heldClearDevice();
+    const tab = world.tab({ caches: device.caches, localStorage: device.localStorage });
+    await world.signIn(tab, SUB_A);
+    const before = world.navigations.length;
+    device.hold();
+    const first = tab.signOut();
+    await device.inClear();
+    const second = tab.signOut();
+    device.release();
+    await Promise.all([first, second]);
+    const left = world.navigations.slice(before);
+    expect(paths(left)).toEqual([END_SESSION]);
+    expect(new URL(left[0]!).searchParams.has('id_token_hint')).toBe(true);
+  });
+
+  it('A1: a sign-out that fails lets the page sign in again', async () => {
+    const world = await World.create();
+    let failing = false;
+    const tab = world.tab({ db: (open) => (failing ? Promise.reject(new Error('store closed')) : open()) });
+    await world.signIn(tab, SUB_A);
+    failing = true;
+    await expect(tab.signOut()).rejects.toThrow('store closed');
+    failing = false;
+    const before = world.navigations.length;
+    await tab.signIn('/');
+    expect(paths(world.navigations.slice(before))).toEqual(['/application/o/authorize/']);
+  });
+
+  it('A2: the status shows no Sign in while the clear runs or as the other pages are told; it is signed out as the page leaves', async () => {
+    const world = await World.create();
+    const device = heldClearDevice();
+    const atAnnounce: string[] = [];
+    let tab: ReturnType<World['tab']> | undefined;
+    tab = world.tab({ caches: device.caches, localStorage: device.localStorage, announce: () => atAnnounce.push(tab!.status.value) });
+    await world.signIn(tab, SUB_A);
+    atAnnounce.length = 0;
+    device.hold();
+    const out = tab.signOut();
+    await device.inClear();
+    expect(tab.status.value).not.toBe('signed-out');
+    // a token request of the page's sync during the clear is refused, but shows no Sign in either
+    await expect(tab.fetch(compareUrl, compareInit())).rejects.toBeInstanceOf(AuthRequiredError);
+    expect(tab.status.value).not.toBe('signed-out');
+    device.release();
+    await out;
+    expect(atAnnounce).toEqual(['signed-in']);
+    expect(tab.status.value).toBe('signed-out');
+  });
+
+  it('A5d: the account epoch moves at every sign-out and sign-in, also where the image clear is skipped', async () => {
+    const world = await World.create();
+    const device = heldClearDevice();
+    const tab = world.tab({ caches: device.caches, localStorage: device.localStorage });
+    const epoch = () => device.localStorage.getItem(ACCOUNT_EPOCH_KEY);
+    // a phone recorded as nobody's: the sign-out clears nothing
+    await tab.start();
+    const e0 = epoch();
+    await tab.signOut();
+    const e1 = epoch();
+    expect(e1).not.toBe(e0);
+    // the sign-out left that page: the sign-in is the next document's
+    await world.signIn(world.tab({ caches: device.caches, localStorage: device.localStorage }), SUB_A);
+    const e2 = epoch();
+    expect(e2).not.toBe(e1);
+    // the same account signing in again keeps its images (no clear), but the epoch still moves
+    const again = world.tab({ caches: device.caches, localStorage: device.localStorage });
+    await world.signIn(again, SUB_A);
+    expect(epoch()).not.toBe(e2);
+    // the page that moved it still writes for its account
+    expect(again.current()).toBe(true);
+  });
+
+  it('A5d: the epoch moves even when the browser refuses to delete the image caches', async () => {
+    const world = await World.create();
+    const device = heldClearDevice();
+    const tab = world.tab({ caches: device.caches, localStorage: device.localStorage });
+    await world.signIn(tab, SUB_A);
+    const e0 = device.localStorage.getItem(ACCOUNT_EPOCH_KEY);
+    device.caches.delete = () => Promise.reject(new Error('refused'));
+    await tab.signOut();
+    expect(device.localStorage.getItem(ACCOUNT_EPOCH_KEY)).not.toBe(e0);
   });
 });

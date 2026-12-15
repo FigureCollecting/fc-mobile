@@ -53,6 +53,13 @@ export interface StubOptions {
    * request's page size, cut mid-head as the coordinator cuts them, and every image address answers a tiny PNG.
    */
   images?: number;
+  /**
+   * IMG-LIST-VERSION: a coordinator of contract 0.11.0 on (LIST VERSIONS): each list sent whole on a page carries a version
+   * (sha256 of the stub's JSON of the list as sent), and a request with `known` is answered in versioned mode: pages cut only
+   * between heads, a head whose known version is its version now named in unchangedHeadIds instead of sent. Off (default):
+   * an old coordinator that ignores known and sends no version, as before.
+   */
+  listVersions?: boolean;
 }
 
 /** The public image address of the test build (src/media/address.ts DEFAULT_MEDIA_PUBLIC_BASE_URL). */
@@ -81,14 +88,21 @@ export class CoordinatorStub {
   readonly lists = new Map<string, StubImage[]>();
   /** Bytes of the answers' bodies, per method, since mark(). */
   readonly bytes: Partial<Record<ApiMethod, number>> = {};
+  /** IMG-LIST-VERSION: bytes of the requests' bodies, per method, since mark() (known travels up). */
+  readonly requestBytes: Partial<Record<ApiMethod, number>> = {};
   /** The image addresses fetched by a sync or a fill (not an <img>), in order, since mark(). */
   readonly fetched: string[] = [];
+  /** IMG-LIST-VERSION: see StubOptions.listVersions; switch it off to roll back to an old coordinator. */
+  listVersions: boolean;
+  /** IMG-LIST-VERSION, since mark(): the known entries GetProductImages was sent, the heads it named unchanged, and those it sent images of. */
+  readonly answered = { known: 0, unchanged: [] as string[], sent: [] as string[] };
   private readonly events: JsonValue[];
   private readonly latencyMs: number;
   private t0 = Date.now();
 
   constructor(opts: StubOptions) {
     this.latencyMs = opts.latencyMs ?? 150;
+    this.listVersions = opts.listVersions ?? false;
     const total = opts.figures + (opts.unknown ?? 0);
     this.heads = Array.from({ length: total }, (_, i) => headOf(i));
     this.unknownHeads = new Set(this.heads.slice(opts.figures));
@@ -167,6 +181,10 @@ export class CoordinatorStub {
     this.calls.length = 0;
     this.fetched.length = 0;
     for (const key of Object.keys(this.bytes)) delete this.bytes[key as ApiMethod];
+    for (const key of Object.keys(this.requestBytes)) delete this.requestBytes[key as ApiMethod];
+    this.answered.known = 0;
+    this.answered.unchanged.length = 0;
+    this.answered.sent.length = 0;
   }
 
   count(method: ApiMethod, withinMs = Infinity): number {
@@ -184,26 +202,61 @@ export class CoordinatorStub {
     });
   }
 
-  /** The rows of these heads' lists from `offset`, at most `size` of them, grouped per head in order (a head may span pages). */
-  private imagePage(heads: string[], offset: number, size: number): { products: { headId: string; images: unknown[] }[]; next: number | undefined } {
-    const rows = heads.flatMap((head) => (this.unknownHeads.has(head) ? [] : (this.lists.get(head) ?? []).map((image) => ({ head, image }))));
-    const page = rows.slice(offset, offset + size);
-    const products: { headId: string; images: unknown[] }[] = [];
-    for (const { head, image } of page) {
-      if (products.at(-1)?.headId !== head) products.push({ headId: head, images: [] });
-      products.at(-1)!.images.push({
-        derivativeId: image.id,
-        role: 'gallery',
-        primary: image.primary,
-        url: `${MEDIA_BASE}/${image.id}`,
-        width: 600,
-        height: 800,
-        thumbhash: new Uint8Array(Buffer.from(image.id.slice(0, 24), 'hex')),
-        dominantColor: `#${image.id.slice(0, 6)}`,
-        ...(image.mask === undefined ? {} : { mask: { maskId: image.mask, contentType: 'image/png', url: `${MEDIA_BASE}/${image.mask}` } }),
-      });
+  /** One image as catalog.proto's ProductImage sends it. */
+  private sent(image: StubImage): Record<string, unknown> {
+    return {
+      derivativeId: image.id,
+      role: 'gallery',
+      primary: image.primary,
+      url: `${MEDIA_BASE}/${image.id}`,
+      width: 600,
+      height: 800,
+      thumbhash: new Uint8Array(Buffer.from(image.id.slice(0, 24), 'hex')),
+      dominantColor: `#${image.id.slice(0, 6)}`,
+      ...(image.mask === undefined ? {} : { mask: { maskId: image.mask, contentType: 'image/png', url: `${MEDIA_BASE}/${image.mask}` } }),
+    };
+  }
+
+  /** IMG-LIST-VERSION: a head's version: over its whole list as sent (opaque to the app). */
+  versionOf(head: string): string {
+    return `1.${sha256(JSON.stringify((this.lists.get(head) ?? []).map((i) => this.sent(i)))).slice(0, 32)}`;
+  }
+
+  /**
+   * The rows of these heads' lists from `offset`, at most `size` of them, grouped per head in order. Without known (or as an
+   * old coordinator) a head may span pages; with known (LIST VERSIONS rule B) pages are cut only between heads, and a head
+   * whose known version is its version now is named unchanged (on the first page) instead of sent. A head whose whole list
+   * is on the page carries its version (rule A).
+   */
+  private imagePage(
+    heads: string[],
+    offset: number,
+    size: number,
+    known: ReadonlyMap<string, string>,
+  ): { products: { headId: string; images: unknown[]; version?: string }[]; next: number | undefined; unchanged: string[] } {
+    const listed = heads.filter((head) => !this.unknownHeads.has(head) && (this.lists.get(head) ?? []).length > 0);
+    const versioned = this.listVersions && known.size > 0;
+    const unchanged = versioned ? listed.filter((head) => known.get(head) === this.versionOf(head)) : [];
+    const rows = listed.filter((head) => !unchanged.includes(head)).flatMap((head) => this.lists.get(head)!.map((image) => ({ head, image })));
+    let end = Math.min(offset + size, rows.length);
+    if (versioned) {
+      end = offset;
+      while (end < rows.length) {
+        const n = this.lists.get(rows[end]!.head)!.length;
+        if (end + n - offset > size) {
+          if (end === offset) throw new Error('stub: a head larger than a page is not modelled');
+          break;
+        }
+        end += n;
+      }
     }
-    return { products, next: offset + size < rows.length ? offset + size : undefined };
+    const products: { headId: string; images: unknown[]; version?: string }[] = [];
+    for (const { head, image } of rows.slice(offset, end)) {
+      if (products.at(-1)?.headId !== head) products.push({ headId: head, images: [] });
+      products.at(-1)!.images.push(this.sent(image));
+    }
+    if (this.listVersions) for (const p of products) if (p.images.length === this.lists.get(p.headId)!.length) p.version = this.versionOf(p.headId);
+    return { products, next: end < rows.length ? end : undefined, unchanged: offset === 0 ? unchanged : [] };
   }
 
   private record(method: ApiMethod, path: string, heads: string[] = []): void {
@@ -231,6 +284,7 @@ export class CoordinatorStub {
           ? ((body.headIds as string[] | undefined) ?? [])
           : [];
     this.record(method, path, heads);
+    this.requestBytes[method] = (this.requestBytes[method] ?? 0) + Buffer.byteLength(route.request().postData() ?? '');
     if (!this.online) return route.abort('internetdisconnected');
     if (this.latencyMs > 0) await new Promise((resolve) => setTimeout(resolve, this.latencyMs));
     switch (method) {
@@ -268,9 +322,14 @@ export class CoordinatorStub {
       case 'GetProductImages': {
         const size = typeof body.pageSize === 'number' && body.pageSize > 0 ? Math.min(body.pageSize, 200) : 50;
         const offset = typeof body.pageToken === 'string' && body.pageToken !== '' ? Number(body.pageToken) : 0;
-        const { products, next } = this.imagePage(heads, offset, size);
+        const asked = (body.known as { headId: string; version: string }[] | undefined) ?? [];
+        this.answered.known += asked.length;
+        const known = new Map(this.listVersions ? asked.map((k) => [k.headId, k.version]) : []);
+        const { products, next, unchanged } = this.imagePage(heads, offset, size, known);
+        this.answered.unchanged.push(...unchanged);
+        this.answered.sent.push(...products.map((p) => p.headId));
         // built by the contract's schema, so the app parses what a coordinator would send
-        const res = create(GetProductImagesResponseSchema, { products: products as never, nextPageToken: next === undefined ? '' : String(next) });
+        const res = create(GetProductImagesResponseSchema, { products: products as never, nextPageToken: next === undefined ? '' : String(next), unchangedHeadIds: unchanged });
         return this.json(route, toJson(GetProductImagesResponseSchema, res), 200, 'GetProductImages');
       }
       default:
@@ -547,6 +606,35 @@ export async function foreignSyncRecord(page: Page): Promise<boolean> {
     await cache.put(key, new Response(JSON.stringify({ ...((await res.json()) as object), sub: 'someone-else' })));
     return true;
   });
+}
+
+/** IMG-LIST-VERSION: the kept lists: how many, the heads whose record carries a list version, and a digest of every body. */
+export async function listState(page: Page): Promise<{ lists: number; versioned: string[]; bodies: string }> {
+  return page.evaluate(async () => {
+    const cache = await caches.open('fc-image-lists-v1');
+    const versioned: string[] = [];
+    const parts: string[] = [];
+    for (const key of await cache.keys()) {
+      const res = (await cache.match(key))!;
+      const head = decodeURIComponent(new URL(key.url).pathname.slice('/__fc/image-list/'.length));
+      if (res.headers.get('X-FC-List-Version') !== null) versioned.push(head);
+      parts.push(`${head}\n${await res.text()}`);
+    }
+    parts.sort();
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join('\n\n'))));
+    return { lists: parts.length, versioned: versioned.sort(), bodies: [...digest].map((b) => b.toString(16).padStart(2, '0')).join('') };
+  });
+}
+
+/** IMG-LIST-VERSION: resolved once the page's sync told its end on the image channel (it writes the lists before it tells). */
+export async function syncTold(page: Page, timeoutMs = 60_000): Promise<ImageMeasure['posts']> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const posts = (await imageMeasure(page)).posts;
+    if (Object.keys(posts).length > 0) return posts;
+    if (Date.now() > deadline) throw new Error(`syncTold: no sync told its end within ${timeoutMs} ms`);
+    await page.waitForTimeout(250);
+  }
 }
 
 export async function imageMeasure(page: Page): Promise<ImageMeasure> {

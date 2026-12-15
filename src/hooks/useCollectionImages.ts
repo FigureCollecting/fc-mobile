@@ -52,7 +52,7 @@ import { useQuery, useQueryClient, type QueryClient, type QueryKey, type QuerySt
 import { useCallback, useEffect, useRef } from 'preact/hooks';
 import { localSession } from '../local/session';
 import { useAuthPhase, useSnapshot, type Snapshot } from '../local/useLocal';
-import { fetchImageLists, fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, lastSync, syncKeptImages, syncMark, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
+import { fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, lastSync, readImageLists, syncKeptImages, syncMark, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
 import { usePhotoChoices, type PhotoChoices } from '../media/photoChoice';
 import { answersFromKept, dropImageAnswers, duringOwnSync, hearKeptSyncs, tellKeptSync } from './imageAnswers';
 import { useOnlineStatus } from './useOnlineStatus';
@@ -401,7 +401,8 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
           await laid;
           await picks;
           const synced = await duringOwnSync(client, queryKey, () =>
-            syncKeptImages(kept, (h, onBatch, order) => fetchImageLists(session!.clients.catalog, h, signal, onBatch, order), {
+            // IMG-LIST-VERSION: the versions the sync holds go back as known, and the lists come with theirs
+            syncKeptImages(kept, (h, onBatch, order, known) => readImageLists(session!.clients.catalog, h, { signal, onBatch, order, known }), {
               signal,
               onListsRead: () => (read = true),
               onKept: showStanding,
@@ -520,7 +521,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
     const catalog = session!.clients.catalog;
     const done = (async () => {
       try {
-        const got = await keepListless(owed.heads, (h) => fetchImageLists(catalog, h, stop.signal), { signal: stop.signal, choices, first: () => fetchOrder });
+        const got = await keepListless(owed.heads, (h) => readImageLists(catalog, h, { signal: stop.signal }), { signal: stop.signal, choices, first: () => fetchOrder });
         // another document's sync holds the lock: the next pass asks again
         if (got === undefined || stop.signal.aborted) return;
         const left = owed.heads.filter((h) => !got.listed.has(h));

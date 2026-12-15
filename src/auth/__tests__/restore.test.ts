@@ -1,11 +1,14 @@
 // ACCT-SWITCH A5: a page the browser restores from its back-forward cache after the device's account changed elsewhere
 // is hidden at once and reloaded; one restored with the account unchanged keeps the cache's instant Back.
 import { describe, expect, it, vi } from 'vitest';
-import { ACCOUNT_EPOCH_KEY } from '../../local/accountWrites';
+import { ACCOUNT_EPOCH_KEY, moveAccountEpoch } from '../../local/accountWrites';
+import { fakeCaches } from '../../test/fakeCaches';
 import { reloadOnAccountChange, type RestoreWindow } from '../restore';
+import { SUB_A } from './fakes';
+import { World } from './world';
 
-function memoryStorage(): Storage {
-  const m = new Map<string, string>();
+/** A page's localStorage; pages of one origin each get their own over the same items (`m`). */
+function memoryStorage(m = new Map<string, string>()): Storage {
   return {
     get length() {
       return m.size;
@@ -35,7 +38,9 @@ function page(storage: () => Storage | undefined) {
     // read in the same task as the event: what the restored page's first frame would show
     return { hidden: style.visibility === 'hidden', reloads: reload.mock.calls.length };
   };
-  return { win, show, reload, style };
+  /** The page leaves for another (it goes into the back-forward cache). */
+  const leave = () => void events.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+  return { win, show, leave, reload, style };
 }
 
 describe('ACCT-SWITCH A5: the account epoch checked as the back-forward cache restores the page', () => {
@@ -65,6 +70,78 @@ describe('ACCT-SWITCH A5: the account epoch checked as the back-forward cache re
     expect(p.show(true)).toEqual({ hidden: false, reloads: 0 });
   });
 
+  it("(b) the page's own account change (its sign-in or sign-out moved the epoch): restored with no reload", () => {
+    const local = memoryStorage();
+    local.setItem(ACCOUNT_EPOCH_KEY, '3');
+    const p = page(() => local);
+    reloadOnAccountChange(p.win);
+    // the /callback document completes the sign-in itself and routes on in the same document
+    moveAccountEpoch(local);
+    moveAccountEpoch(local);
+    p.leave();
+    expect(p.show(true)).toEqual({ hidden: false, reloads: 0 });
+  });
+
+  it("(a) another page moved the epoch after this page's own move: hidden and reloaded", () => {
+    const local = memoryStorage();
+    const p = page(() => local);
+    reloadOnAccountChange(p.win);
+    moveAccountEpoch(local);
+    p.leave();
+    // B signs in in another tab while this page sits in the cache
+    local.setItem(ACCOUNT_EPOCH_KEY, String(Number(local.getItem(ACCOUNT_EPOCH_KEY)) + 1));
+    expect(p.show(true)).toEqual({ hidden: true, reloads: 1 });
+  });
+
+  it('(a) another page moved the epoch while this one was still shown, and it left before its reload: still reloaded', () => {
+    const local = memoryStorage();
+    local.setItem(ACCOUNT_EPOCH_KEY, '3');
+    const p = page(() => local);
+    reloadOnAccountChange(p.win);
+    // tab 1's sign-out moves it first; this tab follows a link before the other pages' notice reloads it
+    local.setItem(ACCOUNT_EPOCH_KEY, '4');
+    p.leave();
+    expect(p.show(true)).toEqual({ hidden: true, reloads: 1 });
+  });
+
+  it("(b) another storage's move is not this page's own", () => {
+    const local = memoryStorage();
+    local.setItem(ACCOUNT_EPOCH_KEY, '3');
+    const p = page(() => local);
+    reloadOnAccountChange(p.win);
+    const other = memoryStorage();
+    other.setItem(ACCOUNT_EPOCH_KEY, '3');
+    moveAccountEpoch(other);
+    local.setItem(ACCOUNT_EPOCH_KEY, '4');
+    expect(p.show(true)).toEqual({ hidden: true, reloads: 1 });
+  });
+
+  it('X1: the page that completes a real sign-in, then a plain Back with nothing changed elsewhere: no reload', async () => {
+    const world = await World.create();
+    const local = memoryStorage();
+    const p = page(() => local);
+    // main.tsx installs the check as the /callback document loads; Callback.tsx signs in and routes on in it
+    reloadOnAccountChange(p.win);
+    await world.signIn(world.tab({ caches: fakeCaches(), localStorage: local }), SUB_A);
+    p.leave();
+    expect(p.show(true)).toEqual({ hidden: false, reloads: 0 });
+  });
+
+  it('X1 control: the same page restored after B signed in in another page is hidden and reloaded', async () => {
+    const world = await World.create();
+    const items = new Map<string, string>();
+    const local = memoryStorage(items);
+    const caches = fakeCaches();
+    const p = page(() => local);
+    reloadOnAccountChange(p.win);
+    await world.signIn(world.tab({ caches, localStorage: local }), SUB_A);
+    p.leave();
+    const other = world.tab({ caches, localStorage: memoryStorage(items) });
+    await other.start();
+    await other.signOut();
+    expect(p.show(true)).toEqual({ hidden: true, reloads: 1 });
+  });
+
   it('(c) an ordinary load (not restored) does nothing, even with the epoch moved', () => {
     const local = memoryStorage();
     local.setItem(ACCOUNT_EPOCH_KEY, '3');
@@ -87,5 +164,8 @@ describe('ACCT-SWITCH A5: the account epoch checked as the back-forward cache re
     });
     reloadOnAccountChange(q.win);
     expect(q.show(true)).toEqual({ hidden: false, reloads: 0 });
+    const none = page(() => undefined);
+    reloadOnAccountChange(none.win);
+    expect(none.show(true)).toEqual({ hidden: false, reloads: 0 });
   });
 });

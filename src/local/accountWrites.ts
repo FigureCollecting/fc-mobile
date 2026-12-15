@@ -20,6 +20,9 @@ export function readAccountEpoch(storage: Storage | undefined): string | null {
   }
 }
 
+/** ACCT-SWITCH: the epoch this page last moved each of its storages to (each page has its own localStorage object). */
+const movedHere = new WeakMap<Storage, string>();
+
 /**
  * Move the device's epoch on (every account clear first, and every sign-in and sign-out: ACCT-SWITCH); returns the new
  * one, or null where localStorage cannot be written.
@@ -27,11 +30,21 @@ export function readAccountEpoch(storage: Storage | undefined): string | null {
 export function moveAccountEpoch(storage: Storage | undefined): string | null {
   try {
     const next = String((Number.parseInt(readAccountEpoch(storage) ?? '', 10) || 0) + 1);
-    storage?.setItem(ACCOUNT_EPOCH_KEY, next);
-    return storage === undefined ? null : next;
+    if (storage === undefined) return null;
+    storage.setItem(ACCOUNT_EPOCH_KEY, next);
+    movedHere.set(storage, next);
+    return next;
   } catch {
     return null;
   }
+}
+
+/**
+ * The epoch this page itself last moved `storage` to (its own sign-in, sign-out or clear), undefined if it never did:
+ * what it shows was read under it (src/auth/restore.ts).
+ */
+export function epochMovedHere(storage: Storage): string | undefined {
+  return movedHere.get(storage);
 }
 
 /** Mark the device as holding what `sub` wrote; nothing for a signed-out page (undefined). */

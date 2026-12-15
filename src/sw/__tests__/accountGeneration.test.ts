@@ -127,6 +127,32 @@ describe('ACCT-SWITCH: the worker stores no image answered after the account cha
     expect(puts).toEqual([]);
   });
 
+  it('a request started after a switch is stored: the browsed cache keeps working after the first switch (and the next)', async () => {
+    await moveAccountGeneration(storage);
+    const strategy = browsedStrategy();
+    const first = ask(strategy);
+    await asked;
+    answer(image());
+    await first.done;
+    expect(await stored()).toEqual([IMAGE]);
+    await (await storage.open(BROWSED_MEDIA_CACHE)).delete(IMAGE);
+    await moveAccountGeneration(storage);
+    asked = new Promise<void>((r) => {
+      vi.mocked(fetch).mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = resolve;
+            r();
+          }),
+      );
+    });
+    const second = ask(strategy);
+    await asked;
+    answer(image());
+    await second.done;
+    expect(await stored()).toEqual([IMAGE]);
+  });
+
   it('A7: a switch landing between the check and the put is undone: the entry and its expiry row go', async () => {
     const strategy = browsedStrategy();
     const open = storage.open.bind(storage);

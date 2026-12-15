@@ -47,34 +47,40 @@ async function routeSignIn(context: BrowserContext, sub: string): Promise<void> 
 interface Show {
   persisted: boolean;
   path: string;
-  /** [ms after pageshow, A's account line painted] for each animation frame. */
+  /**
+   * [ms after pageshow, A's account line painted]: first as the pageshow task ends (what its first frame would paint),
+   * then at each animation frame.
+   */
   frames: [number, boolean][];
 }
 const SHOWS_KEY = '__acct_switch_shows';
 
 /**
- * Each pageshow, and each animation frame for 3 s after it: whether A's account line was in the document and painted
- * (not hidden). Kept in sessionStorage, so a restored page's record outlives its reload.
+ * Each pageshow: whether A's account line was in the document and painted (not hidden) as the pageshow task ends, then
+ * at each animation frame for 3 s. Kept in sessionStorage, so a restored page's record outlives its reload.
  */
 async function watchFrames(context: BrowserContext): Promise<void> {
   await context.addInitScript(
     ([account, figure, key]) => {
-      addEventListener('pageshow', (event) => {
-        const t = performance.now();
-        const shows = JSON.parse(sessionStorage.getItem(key!) ?? '[]') as Show[];
-        const show: Show = { persisted: event.persisted, path: location.pathname, frames: [] };
-        shows.push(show);
-        // sampled at each frame, after every pageshow listener (the app's included) has run
-        const sample = () => {
-          const hidden = getComputedStyle(document.documentElement).visibility === 'hidden';
-          const html = document.documentElement.outerHTML;
-          show.frames.push([Math.round(performance.now() - t), !hidden && (html.includes(account!) || html.includes(figure!))]);
-          sessionStorage.setItem(key!, JSON.stringify(shows));
-          if (performance.now() - t < 3000) requestAnimationFrame(sample);
-        };
-        sessionStorage.setItem(key!, JSON.stringify(shows));
-        requestAnimationFrame(sample);
-      });
+      const watch = () =>
+        addEventListener('pageshow', (event) => {
+          const t = performance.now();
+          const shows = JSON.parse(sessionStorage.getItem(key!) ?? '[]') as Show[];
+          const show: Show = { persisted: event.persisted, path: location.pathname, frames: [] };
+          shows.push(show);
+          const sample = () => {
+            const hidden = getComputedStyle(document.documentElement).visibility === 'hidden';
+            const html = document.documentElement.outerHTML;
+            show.frames.push([Math.round(performance.now() - t), !hidden && (html.includes(account!) || html.includes(figure!))]);
+            sessionStorage.setItem(key!, JSON.stringify(shows));
+            if (performance.now() - t < 3000) requestAnimationFrame(sample);
+          };
+          // The first sample now, not at a frame: a restored page the app reloads may get no frame at all (2 in 10 runs).
+          sample();
+        });
+      // Added once the page's scripts have run (the app's pageshow check is added as main.tsx runs), so it runs after
+      // that check; a document's first pageshow comes after its load.
+      addEventListener('load', watch, { once: true });
     },
     [ACCOUNT_A, FIGURE_A, SHOWS_KEY],
   );
@@ -249,9 +255,9 @@ test('A4: a page of A restored by Back after the account epoch moved elsewhere p
   const after = (await shows(page)).slice(before);
   // The precondition: the browser did restore A's page from the cache (else this run proves nothing) ...
   expect(after[0]?.persisted, `not restored: ${JSON.stringify(reasons)}`).toBe(true);
-  // ... and sampled its first frame at least (a background tab gets none, and no frames would hold no A).
+  // ... and sampled it at least as its pageshow ended (no samples would hold no A).
   expect(after[0]!.frames.length).toBeGreaterThanOrEqual(1);
-  // No animation frame of the restored page painted A's figure: it was hidden at once, then reloaded (a fresh document).
+  // No sample of the restored page painted A's figure: it was hidden at once, then reloaded (a fresh document).
   expect(framesWithA(after[0]), JSON.stringify(after[0])).toEqual([]);
   expect(after.slice(1).map((s) => s.persisted)).toEqual([false]);
 });
@@ -274,6 +280,54 @@ test('A4 (b): an ordinary Back with the account unchanged keeps the cache: resto
   await page.waitForTimeout(1000);
   const after = (await shows(page)).slice(before);
   expect(after.map((s) => s.persisted)).toEqual([true]);
+});
+
+/** B signs in through the app: /callback completes it in its own document and routes on to /profile in that document. */
+async function signInAsBInPage(page: Page, context: BrowserContext): Promise<void> {
+  await stubOffMachine(context);
+  await routeCoordinator(context);
+  await routeAway(context);
+  await routeSignIn(context, SUB_B);
+  await watchFrames(context);
+  await page.addInitScript(() => localStorage.setItem('onboarding_complete', '1'));
+  await page.goto('/profile');
+  await controlled(page);
+  await page.getByRole('button', { name: 'Sign in' }).first().click();
+  await page.waitForURL((url) => url.hostname === 'localhost' && !url.pathname.startsWith('/callback') && !url.search.includes('code='), { timeout: 15_000 });
+  await expect(page.getByText(ACCOUNT_B)).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(500);
+}
+
+/** Away to a page with no app, then Back: each pageshow from the Back on. */
+async function awayAndBack(page: Page): Promise<Show[]> {
+  await page.goto(AWAY);
+  await page.waitForTimeout(300);
+  const before = (await shows(page)).length;
+  await page.goBack({ waitUntil: 'commit' });
+  await expect.poll(async () => (await shows(page).catch(() => [])).length - before, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+  await page.waitForTimeout(1500);
+  return (await shows(page)).slice(before);
+}
+
+test('X1: Back to the document that completed the sign-in, nothing changed since: restored, not reloaded', async ({ page, context }, info) => {
+  onlyBfcache(info);
+  await signInAsBInPage(page, context);
+  const after = await awayAndBack(page);
+  expect(after.map((s) => [s.persisted, s.path])).toEqual([[true, '/profile']]);
+  await expect(page.getByText(ACCOUNT_B)).toBeVisible();
+});
+
+test('X1 control: the same document restored after the epoch moved elsewhere is reloaded', async ({ page, context }, info) => {
+  onlyBfcache(info);
+  await signInAsBInPage(page, context);
+  await page.goto(AWAY);
+  await page.waitForTimeout(300);
+  await epochMoved(page);
+  const before = (await shows(page)).length;
+  await page.goBack({ waitUntil: 'commit' });
+  await expect.poll(async () => (await shows(page).catch(() => [])).length - before, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+  const after = (await shows(page)).slice(before);
+  expect(after.map((s) => s.persisted)).toEqual([true, false]);
 });
 
 /** G1: Chromium does not restore these legs today; whatever it does, no frame shows A. Its reasons are logged. */

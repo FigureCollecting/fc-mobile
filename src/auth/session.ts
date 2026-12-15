@@ -23,7 +23,7 @@ import {
 } from './oidc';
 import { createPkcePair, randomToken } from './pkce';
 import { applyAccountCachePolicy, holdLeftImages } from '../media/accountImages';
-import { moveAccountEpoch, readAccountEpoch } from '../local/accountWrites';
+import { moveAccountEpoch, readAccountEpoch, type AccountMove } from '../local/accountWrites';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
 import { clearTraces } from '../report/traces';
@@ -218,7 +218,7 @@ export class AuthSession implements DpopCredentials {
     clearTraces();
     this.currentSub = sub;
     // ACCT-SWITCH: a page another account left in the back-forward cache reloads on its return (src/auth/restore.ts)
-    this.moveEpoch();
+    this.moveEpoch('sign-in');
     this.gate.settle(ticket, 'signed-in');
     this.deps.announce?.();
     try {
@@ -263,7 +263,7 @@ export class AuthSession implements DpopCredentials {
     clearTraces();
     // A clear that fails keeps the owner's record, so the next sign-in of another account clears first.
     await this.imagesFor(store, null).catch(() => undefined);
-    this.moveEpoch();
+    this.moveEpoch('sign-out');
     // SHOWC-U6a F1: the other pages still showing this account reload, so they show and keep nothing more of it
     this.deps.announce?.();
     this.gate.settle(ticket, 'signed-out');
@@ -422,9 +422,12 @@ export class AuthSession implements DpopCredentials {
     return tokens;
   }
 
-  /** ACCT-SWITCH: the account changed here: the device's epoch moves on, and this page notes it as its own. */
-  private moveEpoch(): void {
-    moveAccountEpoch(this.deps.localStorage);
+  /**
+   * ACCT-SWITCH: the account changed here: the device's epoch moves on, and this page notes it as its own (a restore
+   * spares only a sign-in's move its reload, src/auth/restore.ts).
+   */
+  private moveEpoch(kind: AccountMove): void {
+    moveAccountEpoch(this.deps.localStorage, kind);
     this.epoch = readAccountEpoch(this.deps.localStorage);
   }
 

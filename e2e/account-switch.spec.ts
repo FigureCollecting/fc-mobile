@@ -330,6 +330,40 @@ test('X1 control: the same document restored after the epoch moved elsewhere is 
   expect(after.map((s) => s.persisted)).toEqual([true, false]);
 });
 
+test('X11: sign out to the sign-in server’s own page, Back, tap Sign in: the restored sign-out page reloads and signs in', async ({ page, context }, info) => {
+  onlyBfcache(info);
+  await stubOffMachine(context);
+  // the sign-in server answers with its own page instead of the redirect (an error or logged-out page), so Chromium
+  // keeps the sign-out page in the cache
+  await context.route(`${IDP}/application/o/fc-coordinator/end-session/**`, (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>signed out</title><p>signed out' }),
+  );
+  const authorize: string[] = [];
+  await context.route(`${IDP}/application/o/authorize/**`, (route) => {
+    authorize.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>authorize</title><p>authorize' });
+  });
+  await watchFrames(context);
+  await seedSignedIn(page);
+  await controlled(page);
+  await page.goto('/profile');
+  await expect(page.getByText(ACCOUNT_A)).toBeVisible({ timeout: 15_000 });
+  const before = (await shows(page)).length;
+  await signOutFromProfile(page);
+  await page.waitForURL(`${IDP}/application/o/fc-coordinator/end-session/**`, { timeout: 15_000 });
+  await page.waitForTimeout(500);
+  await page.goBack({ waitUntil: 'commit' });
+  await expect.poll(async () => (await shows(page).catch(() => [])).length - before, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+  await page.waitForTimeout(1500);
+  const after = (await shows(page)).slice(before);
+  info.annotations.push({ type: 'pageshow from the Back on', description: JSON.stringify(after.map((s) => [s.path, s.persisted])) });
+  // the premise: the browser restored the sign-out page (else this test proves nothing about the restore)
+  expect(after[0]?.persisted).toBe(true);
+  expect(after.map(framesWithA)).toEqual(after.map(() => []));
+  await page.getByRole('button', { name: 'Sign in' }).first().click();
+  await expect.poll(() => authorize, { timeout: 15_000 }).toEqual(['/application/o/authorize/']);
+});
+
 /** G1: Chromium does not restore these legs today; whatever it does, no frame shows A. Its reasons are logged. */
 test.describe('G1: the switch legs, then Back', () => {
   test('sign-out, then Back twice: no frame of A', async ({ page, context }, info) => {

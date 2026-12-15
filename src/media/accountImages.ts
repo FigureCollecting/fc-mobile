@@ -94,7 +94,7 @@ export async function holdLeftImages(storage: CacheStorage | undefined): Promise
  */
 export async function forgetAccountImages(device: ImageDevice): Promise<void> {
   // localStorage full: the clear goes on
-  moveAccountEpoch(device.localStorage);
+  moveAccountEpoch(device.localStorage, 'clear');
   for (const key of ACCOUNT_LOCAL_KEYS) if (key !== ACCOUNT_WRITES_KEY) device.localStorage?.removeItem(key);
   // ACCT-SWITCH: the case look stays, the last account's dismissed misfits (its figure ids) go
   forgetDismissedMisfits(device.localStorage);

@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCoordinatorTransport } from '../../api/transport';
 import { diagIdsDefault, setDiagIds } from '../../auth/diagIds';
 import { APP_ORIGIN, SUB_A, SUB_B } from '../../auth/__tests__/fakes';
-import { World } from '../../auth/__tests__/world';
+import { compareInit, compareUrl, World } from '../../auth/__tests__/world';
 import type { AuthSession, AuthStatus } from '../../auth/session';
 import type { LocalDb } from '../../storage/localDb';
 import { ManualTimers } from '../../sync/__tests__/engineSupport';
@@ -115,6 +115,28 @@ function page(session: AuthSession = tab, win: EventTarget = new EventTarget()) 
 
 const sentIds = () => world.coord.reports.map((b) => (JSON.parse(b) as { report: { reportId: string } }).report.reportId);
 const consentOf = async (id: string) => (await db.get('report_drafts', id))?.consent;
+
+/**
+ * ACCT-SWITCH: a page that signed out has left for the end-session, and its sign-out latch refuses a sign-in for its
+ * life (src/auth/session.ts), so the next account on the device signs in in a fresh page (signed out if no `sub`).
+ */
+async function nextPage(sub?: string): Promise<AuthSession> {
+  const next = world.tab();
+  if (sub === undefined) await next.start();
+  else await world.signIn(next, sub);
+  return next;
+}
+
+/** While this page still shows A, another tab signs A out and a fresh page signs `sub` in. */
+async function otherTabSwitchesTo(sub: string): Promise<void> {
+  const other = world.tab();
+  await other.start();
+  await other.signOut();
+  await nextPage(sub);
+}
+
+/** This page's next token request (its sync, a Submit) reads the device's account again (session.ts requireSub). */
+const tokenRequest = (session: AuthSession) => session.fetch(compareUrl, compareInit()).catch(() => undefined);
 
 beforeEach(() => {
   spied = [];
@@ -524,15 +546,17 @@ describe('U4t not sent at once', () => {
 describe('U5t signed out', () => {
   it('no Submit and no ask; the draft waits; after sign-in a signed-out draft is asked about and goes with no traces', async () => {
     await tab.signOut();
+    // the signed-out page the sign-in server sends the browser back to; it signs in itself below
+    const out = await nextPage();
     const d = await put({ owner: null });
-    const p = page();
+    const p = page(out);
     p.sender.start();
     await p.sender.drain();
     await p.consent.refresh();
     expect(p.consent.ask.value).toBeUndefined();
     expect(p.consent.always.value).toBeUndefined();
     expect(world.coord.reports).toEqual([]);
-    await world.signIn(tab, SUB_A);
+    await world.signIn(out, SUB_A);
     await p.consent.refresh();
     expect(p.consent.ask.value).toMatchObject({ id: d.id, state: 'ask' });
     expect(p.consent.ask.value!.body).not.toContain(TRACE);
@@ -551,13 +575,15 @@ describe('U5t signed out', () => {
     expect(p.consent.ask.value).toBeUndefined();
   });
 
-  it("an ask left over from another account is not answered as this one's", async () => {
+  // The controller outlives the account change only while its page stays: another tab switches the device to B
+  // (this page's own sign-out leaves it). Its session reads B at its next token request.
+  it("an ask left over from another account is not answered as this one's (another tab switched; this page's next token request read B)", async () => {
     const a = await put();
     const p = page();
     await p.consent.refresh();
     // A's draft is asked about; the device now belongs to B (the account clear removes A's drafts later)
-    await tab.signOut();
-    await world.signIn(tab, SUB_B);
+    await otherTabSwitchesTo(SUB_B);
+    await tokenRequest(tab);
     await db.put('report_drafts', { ...a });
     await p.consent.answer(true);
     expect(await consentOf(a.id)).toBeNull();
@@ -589,16 +615,22 @@ describe('U5t signed out', () => {
     });
     expect(p.consent.ask.value).toBeUndefined();
     world.net.offline = false;
+    // this page has left; B signs in in a fresh page while this one's controller is still around, and B's own sheet
+    // is the one on screen
+    let q: ReturnType<typeof page> | undefined;
     await act(async () => {
-      await world.signIn(tab, SUB_B);
+      q = page(await nextPage(SUB_B));
       await p.consent.refresh();
+      reportConsent.value = q.consent;
+      await q.consent.refresh();
     });
     expect(p.consent.ask.value).toBeUndefined();
+    expect(q!.consent.ask.value).toBeUndefined();
     expect(screen.queryByText(REPORT_TEXT.number(d.id))).toBeNull();
     expect(screen.queryByText(REPORT_TEXT.waiting)).toBeNull();
   });
 
-  it('a result shown for A is dropped when the next read finds B signed in (no signed-out read between)', async () => {
+  it('a result shown for A is dropped when the next read finds B signed in (no signed-out read between; another tab switched)', async () => {
     const d = await put();
     const p = page();
     world.net.offline = true;
@@ -606,8 +638,9 @@ describe('U5t signed out', () => {
     await p.consent.answer(true);
     expect(p.consent.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
     world.net.offline = false;
-    await tab.signOut();
-    await world.signIn(tab, SUB_B);
+    // this page stays; another tab signs A out and B in, and this page's next token request reads B
+    await otherTabSwitchesTo(SUB_B);
+    await tokenRequest(tab);
     const b = await put({ owner: SUB_B });
     await p.consent.refresh();
     expect(p.consent.ask.value).toMatchObject({ id: b.id, state: 'ask' });
@@ -717,9 +750,10 @@ describe('U6t the switch, per account', () => {
     expect(await readPref(db, SUB_A)).toMatchObject({ choice: 'ask', always_since_ms: null });
     await p.consent.setAlways(true);
     await tab.signOut();
-    await world.signIn(tab, SUB_B);
-    await p.consent.refresh();
-    expect(p.consent.always.value).toBe(false);
+    // this page has left; B signs in in a fresh page
+    const q = page(await nextPage(SUB_B));
+    await q.consent.refresh();
+    expect(q.consent.always.value).toBe(false);
     expect(await readPref(db, SUB_B)).toBeUndefined();
   });
 

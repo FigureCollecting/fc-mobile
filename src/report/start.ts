@@ -17,7 +17,7 @@ import type { AuthSession } from '../auth/session';
 import { createCoordinatorTransport } from '../api/transport';
 import { errorReportsEnabled } from '../config/features';
 import { configureReportCapture, installWindowCapture } from './capture';
-import { createReportConsent, type ReportConsentController } from './consent';
+import { createReportConsent, sessionAccounts, type ReportConsentController } from './consent';
 import { reportConsent } from './consentState';
 import { createReportSender, type ReportSender } from './sender';
 
@@ -46,7 +46,7 @@ export function startErrorReports(win: Window): () => void {
     (s) => {
       if (done) return;
       const client = createClient(ReportService, createCoordinatorTransport(s.fetch));
-      const sub = () => (s.status.peek() === 'signed-in' ? s.sub() : undefined);
+      const { sub, account } = sessionAccounts(s);
       const made = createReportSender({
         db: () => s.localDb(),
         submit: (request, options) => client.submit(request, options),
@@ -55,7 +55,7 @@ export function startErrorReports(win: Window): () => void {
         onOutcome: (id, outcome) => consent?.outcome(id, outcome),
       });
       sender = made;
-      consent = createReportConsent({ db: () => s.localDb(), sub, drain: () => made.drain() });
+      consent = createReportConsent({ db: () => s.localDb(), sub, account, drain: () => made.drain() });
       reportConsent.value = consent;
       stopEffect = effect(() => {
         if (s.status.value === 'signed-in') void made.drain();

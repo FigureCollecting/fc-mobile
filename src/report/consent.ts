@@ -11,6 +11,7 @@ import { signal } from '@preact/signals';
 import { toJsonString } from '@bufbuild/protobuf';
 import { SubmitRequestSchema } from '@figurecollecting/fc-api-contract';
 import { COORDINATOR_JSON_OPTIONS } from '../api/transport';
+import type { AuthSession } from '../auth/session';
 import type { LocalDb } from '../storage/localDb';
 import type { ReportAsk, ReportConsent } from './consentState';
 import { listDrafts, maySend, onPrefChange, readPref, REPORT_EXPIRY_MS, setConsent, writePref, type ReportDraft } from './drafts';
@@ -20,6 +21,9 @@ export interface ReportConsentDeps {
   db: () => Promise<LocalDb>;
   /** The signed-in account; undefined while nobody is. */
   sub: () => string | undefined;
+  /** The account the session holds, also while offline or needing a new sign-in; undefined once signed out. A
+   * shown Send result stays while it is the account that tapped Send. Defaults to sub. */
+  account?: () => string | undefined;
   /** Runs the sender now (it waits out its pause or backoff). */
   drain: () => Promise<void>;
   now?: () => number;
@@ -44,8 +48,17 @@ function shownAfter(outcome: Outcome | undefined): ReportAsk['state'] {
   return 'waiting';
 }
 
+/** The page's two views of its session: the signed-in account (sub) and the account it holds (account). */
+export function sessionAccounts(s: Pick<AuthSession, 'status' | 'sub'>): Required<Pick<ReportConsentDeps, 'sub' | 'account'>> {
+  return {
+    sub: () => (s.status.peek() === 'signed-in' ? s.sub() : undefined),
+    account: () => (s.status.peek() === 'signed-out' ? undefined : s.sub()),
+  };
+}
+
 export function createReportConsent(deps: ReportConsentDeps): ReportConsentController {
   const now = deps.now ?? Date.now;
+  const account = deps.account ?? deps.sub;
   const ask = signal<ReportAsk | undefined>(undefined);
   const always = signal<boolean | undefined>(undefined);
   /** The last outcome of each draft a Send was tapped for, until its result is shown. */
@@ -64,7 +77,9 @@ export function createReportConsent(deps: ReportConsentDeps): ReportConsentContr
     const sub = deps.sub();
     if (sub === undefined) {
       always.value = undefined;
-      ask.value = undefined;
+      // nothing is asked; a Send result stays until a sign-out or another account (offline still shows it)
+      const shown = ask.peek();
+      if (shown !== undefined && (shown.state === 'ask' || account() !== resultFor)) ask.value = undefined;
       return;
     }
     const db = await deps.db();

@@ -5,6 +5,7 @@
 // pause (F-5); U5t signed out; U6t the switch's controller half (Settings.reports.test.tsx has its screen); U7t the
 // checkbox.
 import { create, toJson, type MessageInitShape } from '@bufbuild/protobuf';
+import { signal } from '@preact/signals';
 import { createClient } from '@connectrpc/connect';
 import { ClientReportSchema, ReportKind, ReportService } from '@figurecollecting/fc-api-contract';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/preact';
@@ -14,11 +15,11 @@ import { createCoordinatorTransport } from '../../api/transport';
 import { diagIdsDefault, setDiagIds } from '../../auth/diagIds';
 import { APP_ORIGIN, SUB_A, SUB_B } from '../../auth/__tests__/fakes';
 import { World } from '../../auth/__tests__/world';
-import type { AuthSession } from '../../auth/session';
+import type { AuthSession, AuthStatus } from '../../auth/session';
 import type { LocalDb } from '../../storage/localDb';
 import { ManualTimers } from '../../sync/__tests__/engineSupport';
 import { inDiagIdsBuild } from '../../test/diagIdsBuild';
-import { createReportConsent, type ReportConsentController } from '../consent';
+import { createReportConsent, sessionAccounts, type ReportConsentController } from '../consent';
 import { REPORT_TEXT, reportConsent } from '../consentState';
 import { listDrafts, readPref, REPORT_EXPIRY_MS, type ReportDraft } from '../drafts';
 import ReportPrompt from '../ReportPrompt';
@@ -95,7 +96,7 @@ function page(session: AuthSession = tab, win: EventTarget = new EventTarget()) 
     return session.fetch(input, init);
   };
   const client = createClient(ReportService, createCoordinatorTransport(fetch));
-  const sub = () => (session.status.peek() === 'signed-in' ? session.sub() : undefined);
+  const { sub, account } = sessionAccounts(session);
   let consent: ReportConsentController | undefined;
   const sender = createReportSender({
     db: () => session.localDb(),
@@ -107,7 +108,7 @@ function page(session: AuthSession = tab, win: EventTarget = new EventTarget()) 
     window: win,
     onOutcome: (id, outcome) => consent?.outcome(id, outcome),
   });
-  consent = createReportConsent({ db: () => session.localDb(), sub, drain: () => sender.drain(), now: () => world.t });
+  consent = createReportConsent({ db: () => session.localDb(), sub, account, drain: () => sender.drain(), now: () => world.t });
   pages.push({ sender, consent });
   return { sender, consent, win };
 }
@@ -621,6 +622,86 @@ describe('U5t signed out', () => {
     await put();
     await p.consent.refresh();
     expect(p.consent.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
+  });
+
+  // CHAL2 R6: "Not sent yet" must outlast the session going offline or needing a new sign-in (still A's account)
+  it('R6 a result stays when a Send with a stale token goes offline and the status refresh runs', async () => {
+    const d = await put();
+    const p = page();
+    reportConsent.value = p.consent;
+    render(<ReportPrompt />);
+    await act(() => p.consent.refresh());
+    world.t += 6 * 3600_000;
+    world.net.offline = true;
+    await userEvent.setup().click(screen.getByRole('button', { name: REPORT_TEXT.send }));
+    await vi.waitFor(() => expect(p.consent.ask.value?.state).toBe('waiting'));
+    expect(tab.status.peek()).toBe('offline');
+    await act(() => p.consent.refresh());
+    expect(p.consent.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
+    expect(screen.getByText(REPORT_TEXT.waiting)).toBeTruthy();
+    expect(await consentOf(d.id)).toBe('tapped');
+  });
+
+  it('a result stays when the session needs a new sign-in, and goes on the sign-out after it', async () => {
+    const d = await put();
+    const p = page();
+    world.net.offline = true;
+    await p.consent.refresh();
+    await p.consent.answer(true);
+    world.net.offline = false;
+    world.idp.revokeAll(SUB_A);
+    world.t += 6 * 3600_000;
+    await tab.fetch(`${APP_ORIGIN}/x`).catch(() => undefined);
+    expect(tab.status.peek()).toBe('reauth-required');
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
+    await tab.signOut();
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toBeUndefined();
+  });
+
+  it('a draft still waiting for an answer is not asked about while the session is offline', async () => {
+    await put();
+    const p = page();
+    await p.consent.refresh();
+    expect(p.consent.ask.value?.state).toBe('ask');
+    world.t += 6 * 3600_000;
+    world.net.offline = true;
+    await tab.fetch(`${APP_ORIGIN}/x`).catch(() => undefined);
+    expect(tab.status.peek()).toBe('offline');
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toBeUndefined();
+  });
+});
+
+describe('sessionAccounts: the two views of the session the controller reads', () => {
+  const fake = (status: AuthStatus, sub: string | undefined) => ({ status: signal(status), sub: () => sub });
+  it('sub is the signed-in account only; account is held until signed out', () => {
+    for (const [status, sub, account] of [
+      ['signed-in', SUB_A, SUB_A],
+      ['offline', undefined, SUB_A],
+      ['reauth-required', undefined, SUB_A],
+      ['signed-out', undefined, undefined],
+    ] as const) {
+      const v = sessionAccounts(fake(status, SUB_A));
+      expect([status, v.sub(), v.account()]).toEqual([status, sub, account]);
+    }
+  });
+
+  it('a result for A is dropped when the session is signed out though it still names A (a store cleared under it)', async () => {
+    const d = await put();
+    const s = fake('signed-in', SUB_A);
+    const c = createReportConsent({ db: () => tab.localDb(), ...sessionAccounts(s), drain: () => Promise.resolve(), now: () => world.t });
+    await c.refresh();
+    await c.answer(true);
+    expect(c.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
+    s.status.value = 'offline';
+    await c.refresh();
+    expect(c.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
+    s.status.value = 'signed-out';
+    await c.refresh();
+    expect(c.ask.value).toBeUndefined();
+    c.stop();
   });
 });
 

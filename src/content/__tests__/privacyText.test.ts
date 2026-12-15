@@ -131,12 +131,12 @@ describe('the privacy text (src/content/privacy.md)', () => {
     expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 15 December 2026.' }]);
   });
 
-  // LGMOB-2 U3b (U8t): the error-report paragraph in the words Ross approved on 12-14 (Q1 a, as drafted), and Q2 a:
+  // LGMOB-2 U3b (U8t): the error-report paragraph extends the Q1 a wording (12-14) with the fields actually sent; Q2 a:
   // the report is never called anonymous. Neither the paragraph nor the sheet and switch words promise a 14-day keep
   // or "no account details" (the report is sent while signed in).
   // CHAL1 S4: the list names every field a report carries (report.proto ClientReport: report_id, kind/error_class/
   // connect_code, http_status, route, frames, build_id, online, device, minute, repeats, traces), in plain words.
-  it('carries the approved error-report paragraph verbatim, naming every field a report carries', () => {
+  it('carries the error-report paragraph verbatim (Q1 a plus the fields sent), naming every field a report carries', () => {
     expect(PRIVACY.sections.find((s) => s.heading === 'Error reports')!.blocks).toEqual([
       {
         kind: 'p',

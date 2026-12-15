@@ -49,7 +49,7 @@ describe('openLocalDb', () => {
     const db = await openLocalDb({ factory });
     expect(db.version).toBe(LOCAL_DB_VERSION);
     expect([...db.objectStoreNames].sort()).toEqual(
-      ['auth', 'device_key', 'facets', 'legacy_pending', 'outbox', 'products', 'sync_meta'].sort(),
+      ['auth', 'device_key', 'facets', 'legacy_pending', 'outbox', 'products', 'report_drafts', 'report_prefs', 'sync_meta'].sort(),
     );
     const tx = db.transaction(['facets', 'outbox', 'products', 'sync_meta', 'device_key', 'auth', 'legacy_pending']);
     expect(tx.objectStore('facets').keyPath).toEqual(['sub', 'facet_key']);

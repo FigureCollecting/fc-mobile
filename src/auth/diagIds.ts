@@ -108,10 +108,21 @@ export function diagIdsOn(): boolean {
   }
 }
 
+/** Told of every off this page makes (LGMOB-2: the error reports' trace ring forgets its ids). */
+const offListeners = new Set<() => void>();
+
+export function onDiagIdsOff(fn: () => void): () => void {
+  offListeners.add(fn);
+  return () => offListeners.delete(fn);
+}
+
 export function setDiagIds(on: boolean): void {
   if (!diagIdsEnabled()) return;
   chosen = on;
-  if (!on) markClearOwed();
+  if (!on) {
+    markClearOwed();
+    for (const fn of [...offListeners]) fn();
+  }
   try {
     localStorage.setItem(DIAG_IDS_KEY, on ? ON : OFF);
     saved = true;
@@ -158,6 +169,14 @@ function markClearOwed(): void {
   } catch {
     clearHere = mark;
   }
+}
+
+/**
+ * Ids may leave only while the switch is on and no off's device-wide clear is still owed (originTraceGate.ts
+ * re-exports it; it lives here so the error reports' trace ring can read it without that module's codecs).
+ */
+export function originTracesMayLeave(): boolean {
+  return diagIdsOn() && diagIdsClearPending() === undefined;
 }
 
 /** The mark of an off whose device-wide clear has not committed, or undefined when none is owed. */

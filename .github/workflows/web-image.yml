@@ -70,6 +70,28 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
 
+      - name: Export the source maps of image N
+        # LGMOB-2: the Dockerfile's sourcemaps target, from the build just cached (no token: the npm ci layer is
+        # cached, so a miss fails loudly here rather than building different maps).
+        id: maps
+        run: |
+          set -euo pipefail
+          build_id="sha-${GITHUB_SHA::7}"
+          DOCKER_BUILDKIT=1 docker build \
+            --build-arg "VITE_BUILD_ID=${build_id}" \
+            --target sourcemaps \
+            --output "type=local,dest=${RUNNER_TEMP}/sourcemaps" .
+          echo "build_id=${build_id}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the source maps
+        # For scripts/symbolicate.mjs: an error report's build_id names the artifact its frames resolve against.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sourcemaps-${{ steps.maps.outputs.build_id }}
+          path: ${{ runner.temp }}/sourcemaps
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Verify the image runs as a non-root user
         run: |
           user=$(docker inspect "${FC_WEB_IMAGE}" --format '{{.Config.User}}')
@@ -87,6 +109,8 @@ jobs:
           docker cp "${cid}:/usr/share/nginx/html" "${RUNNER_TEMP}/html"
           docker rm "${cid}" >/dev/null
           sh scripts/assert-bundle-auth.sh "${RUNNER_TEMP}/html"
+          # LGMOB-2: the hidden source maps never reach the image
+          test -z "$(find "${RUNNER_TEMP}/html" -name '*.map')"
 
       - name: Trivy image scan (fail on fixable HIGH/CRITICAL)
         # publish needs this job, so a finding here stops the push.
@@ -213,6 +237,7 @@ jobs:
           docker cp "${cid}:/usr/share/nginx/html" "${RUNNER_TEMP}/published-html"
           docker rm "${cid}" >/dev/null
           sh scripts/assert-bundle-auth.sh "${RUNNER_TEMP}/published-html"
+          test -z "$(find "${RUNNER_TEMP}/published-html" -name '*.map')"
 
       - name: Report the digest
         run: |

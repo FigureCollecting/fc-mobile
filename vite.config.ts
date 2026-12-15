@@ -37,6 +37,9 @@ function fixtureArtOnlyWhereFixturesRun(mode: string): Plugin {
 
 export default defineConfig(({ mode }) => ({
   define: appVersionDefine(),
+  // LGMOB-2: maps for symbolicating error reports (scripts/symbolicate.mjs). Hidden: no chunk names its map. The
+  // Dockerfile moves them out before the image is made; CI keeps them as an artifact named by the build id.
+  build: { sourcemap: 'hidden' },
   // `npm run dev` against a local coordinator started with
   // COORDINATOR_PUBLIC_ORIGIN=http://localhost:5173 and COORDINATOR_ROUTE_PREFIX=/api:
   // the path and Host pass through unchanged, so every DPoP htu matches.

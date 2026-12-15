@@ -275,7 +275,7 @@ describe('a v3 store queued before origin_trace existed', () => {
 
     const db = await openLocalDb({ factory });
     expect(db.version).toBe(LOCAL_DB_VERSION);
-    expect([...db.objectStoreNames].sort()).toEqual(['auth', 'device_key', 'facets', 'legacy_pending', 'outbox', 'products', 'sync_meta']);
+    expect([...db.objectStoreNames].sort()).toEqual(['auth', 'device_key', 'facets', 'legacy_pending', 'outbox', 'products', 'report_drafts', 'report_prefs', 'sync_meta']);
     expect([...db.transaction('facets').objectStore('facets').indexNames].sort()).toEqual(['by_head', 'by_occ', 'by_tag']);
     let batches = 0;
     const store = await UserStore.open(db, { sub: 'user-a', deviceId: DEVICE, clock: new FakeClock(T0 + 10_000), newClientId: () => `b-post-${++batches}` });

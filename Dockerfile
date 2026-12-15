@@ -15,6 +15,12 @@ COPY . .
 ARG VITE_BUILD_ID=dev
 ENV VITE_BUILD_ID=${VITE_BUILD_ID}
 RUN npm run build
+# The build's hidden source maps leave dist for /app/maps: the image serves none (the sourcemaps target exports them).
+RUN mkdir /app/maps && find dist -name '*.map' -exec mv {} /app/maps/ \; && test -z "$(find dist -name '*.map')"
+
+# `docker build --target sourcemaps --output type=local,dest=<dir>`: the maps alone (CI uploads them per build id).
+FROM scratch AS sourcemaps
+COPY --from=build /app/maps /
 
 # The official image (nginx.org lists 1.30.7+ as fixed for CVE-2026-121810 and eight more; no
 # nginx-unprivileged 1.30.7 exists yet), run as its nginx user (uid 101) with

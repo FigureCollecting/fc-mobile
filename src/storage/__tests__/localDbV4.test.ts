@@ -75,15 +75,15 @@ async function seedV3(factory: IDBFactory, rows: unknown[] = OLD_ROWS): Promise<
 }
 
 describe('F6 a v3 store from a 0.7.0 build upgrades to v4 and reindexes', () => {
-  it('is version 4', () => {
-    expect(LOCAL_DB_VERSION).toBe(4);
+  it('is version 4 or later (v5 added the report stores: localDbV5.test.ts)', () => {
+    expect(LOCAL_DB_VERSION).toBeGreaterThanOrEqual(4);
   });
 
   it('gives every preference and pick row its family, and a pick its head, tombstones included', async () => {
     const factory = new IDBFactory();
     await seedV3(factory);
     const db = await openLocalDb({ factory });
-    expect(db.version).toBe(4);
+    expect(db.version).toBe(LOCAL_DB_VERSION);
     const byKey = new Map((await db.getAll('facets')).map((r) => [`${r.sub} ${r.facet_key}`, r]));
     expect(byKey.get('user-a pref/theme')).toMatchObject({ family: 'pref/theme', value: OLD_ROWS[0].value });
     expect(byKey.get('user-a pref/recents')).toMatchObject({ family: 'pref/recents', value: OLD_ROWS[1].value });
@@ -143,7 +143,7 @@ describe('F6 a v3 store from a 0.7.0 build upgrades to v4 and reindexes', () => 
     const factory = new IDBFactory();
     await seedV3(factory, []);
     const db = await openLocalDb({ factory });
-    expect(db.version).toBe(4);
+    expect(db.version).toBe(LOCAL_DB_VERSION);
     expect(await db.getAll('facets')).toEqual([]);
     db.close();
   });

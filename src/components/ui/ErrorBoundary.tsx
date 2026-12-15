@@ -2,6 +2,7 @@ import { Component } from 'preact';
 import type { ComponentChildren } from 'preact';
 import { clearAllCaches, getCacheStats } from '../../storage/cacheManager';
 import { Style } from '../../styles/Style';
+import { captureFailure } from '../../report/capture';
 
 interface Props {
   children: ComponentChildren;
@@ -28,6 +29,8 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error) {
     console.error('[ErrorBoundary]', error);
+    // LGMOB-2: a draft of the render failure (a no-op in a build without error reports)
+    void captureFailure(error, 'render');
   }
 
   private handleRetry = () => {

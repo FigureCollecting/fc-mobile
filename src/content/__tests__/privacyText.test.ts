@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { REPORT_TEXT } from '../../report/consentState';
 import { CONTACT_ADDRESS, PRIVACY, parsePrivacy, splitContact } from '../privacyText';
 
 const FILE = readFileSync(path.resolve(__dirname, '../privacy.md'), 'utf8');
@@ -77,6 +78,7 @@ describe('the privacy text (src/content/privacy.md)', () => {
       'Pictures',
       'Server logs',
       'Diagnostic ids',
+      'Error reports',
       'Where it is kept',
       'What we never do',
       'Getting an account',
@@ -125,8 +127,39 @@ describe('the privacy text (src/content/privacy.md)', () => {
     expect(logs).toMatch(/kept for 14 days, or less if it reaches its size limit/);
   });
 
-  it('is the version of 13 December 2026', () => {
-    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 13 December 2026.' }]);
+  it('is the version of 15 December 2026', () => {
+    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 15 December 2026.' }]);
+  });
+
+  // LGMOB-2 U3b (U8t): the error-report paragraph extends the Q1 a wording (12-14) with the fields actually sent; Q2 a:
+  // the report is never called anonymous. Neither the paragraph nor the sheet and switch words promise a 14-day keep
+  // or "no account details" (the report is sent while signed in).
+  // CHAL1 S4: the list names every field a report carries (report.proto ClientReport: report_id, kind/error_class/
+  // connect_code, http_status, route, frames, build_id, online, device, minute, repeats, traces), in plain words.
+  it('carries the error-report paragraph verbatim (Q1 a plus the fields sent), naming every field a report carries', () => {
+    expect(PRIVACY.sections.find((s) => s.heading === 'Error reports')!.blocks).toEqual([
+      {
+        kind: 'p',
+        text: "If the app hits an error, it can send us a short report: its report number, which screen, the error type and code, the server's reply code, where in the app's code it happened, the app version, the kind of device, whether it was online, the time to the minute, how often it repeated, and the diagnostic ids above if they are on. It has nothing you typed. It is sent while you are signed in, so our servers log it like any other request. You choose each time, or turn on Always send in Settings. A report not sent within 14 days is deleted from your phone; a sent one is kept like the server logs above.",
+      },
+    ]);
+  });
+
+  // CHAL1 S3: the sheet words Ross approved on 12-14 (Q1 a, as drafted; PLAN.md section 7), word for word
+  it('carries the approved sheet words verbatim: the ask, the Always send note and the link', () => {
+    expect(REPORT_TEXT.ask).toBe('Something went wrong. Send us a report? It has nothing you typed.');
+    expect(REPORT_TEXT.always).toBe('Always send (you can turn this off any time in your profile)');
+    expect(REPORT_TEXT.see).toBe('See what is sent');
+  });
+
+  it('never calls a report anonymous, nor promises a 14-day keep or no account details, in the page or the app words', () => {
+    expect(FILE).not.toMatch(/anonym/i);
+    const words = [section('Error reports'), JSON.stringify(Object.values(REPORT_TEXT).map((t) => (typeof t === 'function' ? t('R') : t)))];
+    for (const text of words) {
+      expect(text).not.toMatch(/anonym/i);
+      expect(text).not.toMatch(/kept for 14 days/i);
+      expect(text).not.toMatch(/no account details/i);
+    }
   });
 
   // Challenge round 1: sentences that were false or said less than is recorded. Each is pinned by what it must

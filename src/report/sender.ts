@@ -63,6 +63,8 @@ export interface ReportSenderDeps {
   locks?: LockManagerLike;
   /** Where a pause is kept across reloads: the page's localStorage when absent; null keeps it in memory only. */
   storage?: Storage | null;
+  /** Told what each Submit of a draft came to (U3b's sheet shows a tapped one's). */
+  onOutcome?: (id: string, outcome: Outcome) => void;
 }
 
 export interface ReportSender {
@@ -71,7 +73,17 @@ export interface ReportSender {
   stop(): void;
 }
 
-type Outcome = 'sent' | 'dropped' | 'limited' | 'unimplemented' | 'paused' | 'retry' | 'aborted';
+export type Outcome = 'sent' | 'dropped' | 'limited' | 'unimplemented' | 'paused' | 'retry' | 'aborted';
+
+/**
+ * The Submit request of `draft` as the sender sends it: without trace ids for a signed-out draft or while ids may not
+ * leave (read now). U3b's "See what is sent" serialises this same request.
+ */
+export function submitRequestOf(draft: ReportDraft): SubmitRequest {
+  const report = draftReport(draft);
+  if (draft.owner === null || !originTracesMayLeave()) report.traces = [];
+  return create(SubmitRequestSchema, { report });
+}
 
 function outcomeOf(err: unknown, aborted: boolean): Outcome {
   if (aborted) return 'aborted';
@@ -179,9 +191,7 @@ export function createReportSender(deps: ReportSenderDeps): ReportSender {
   }
 
   async function sendOne(draft: ReportDraft, sub: string): Promise<Outcome> {
-    const report = draftReport(draft);
-    if (draft.owner === null || !originTracesMayLeave()) report.traces = [];
-    const request = create(SubmitRequestSchema, { report });
+    const request = submitRequestOf(draft);
     if (validateSubmitRequest(request, now()) !== null) return 'dropped';
     const controller = new AbortController();
     const auto = draft.consent !== 'tapped';
@@ -212,6 +222,11 @@ export function createReportSender(deps: ReportSenderDeps): ReportSender {
       // another page may have sent or deleted it meanwhile
       if ((await db.get('report_drafts', draft.id)) === undefined) continue;
       const outcome = await sendOne(draft, sub);
+      try {
+        deps.onOutcome?.(draft.id, outcome);
+      } catch {
+        // a listener's failure is not the sender's
+      }
       if (outcome === 'sent' || outcome === 'dropped' || outcome === 'limited') await deleteDraft(db, draft.id);
       if (outcome === 'sent' || outcome === 'dropped') attempt = 0;
       if (outcome === 'limited') return hold(REPORT_LIMIT_PAUSE_MS, true);

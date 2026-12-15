@@ -12,6 +12,9 @@ import { reportInterceptor } from '../report/capture';
 
 export const COORDINATOR_BASE_URL = '/api';
 
+/** The JSON options every request body is written with (Connect's defaults); "See what is sent" writes with them too. */
+export const COORDINATOR_JSON_OPTIONS = Object.freeze({});
+
 function toConnectError(err: unknown): unknown {
   if (err instanceof ConnectError || (err as { name?: unknown } | null)?.name === 'AbortError') return err;
   if (err instanceof AuthRequiredError) return new ConnectError(err.message, Code.Unauthenticated, undefined, undefined, err);
@@ -25,6 +28,7 @@ function toConnectError(err: unknown): unknown {
 export function createCoordinatorTransport(dpopFetch: DpopFetch): Transport {
   return createConnectTransport({
     baseUrl: COORDINATOR_BASE_URL,
+    jsonOptions: COORDINATOR_JSON_OPTIONS,
     // LGMOB-2: outermost, so it sees the failure the caller sees; only in a build with error reports
     interceptors: errorReportsEnabled() ? [reportInterceptor(), traceInterceptor()] : [traceInterceptor()],
     fetch: async (input, init) => {

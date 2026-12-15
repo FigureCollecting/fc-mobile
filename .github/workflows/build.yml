@@ -66,8 +66,9 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run e2e tests
-        # chromium, plus the sign-off shot projects (full Fold8 panels and desktop).
-        run: npx playwright test --project=chromium --project='*-full' --project=desktop
+        # chromium, chromium-bfcache (full Chromium, its back-forward cache on: e2e/account-switch.spec.ts), plus the
+        # sign-off shot projects (full Fold8 panels and desktop).
+        run: npx playwright test --project=chromium --project=chromium-bfcache --project='*-full' --project=desktop
 
       - name: Build application
         run: npm run build

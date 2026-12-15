@@ -13,7 +13,8 @@ export default function ReportPrompt() {
   const consent = reportConsent.value;
   const ask = consent?.ask.value;
   if (consent === undefined) return null;
-  const close = () => (ask?.state === 'ask' ? void consent.answer(false) : ask?.state !== 'sending' && consent.close());
+  // closing while a Send runs hides it only: the Send is stored as tapped first, and goes on
+  const close = () => (ask?.state === 'ask' ? void consent.answer(false) : consent.close());
 
   return (
     <BottomSheet open={ask !== undefined} onClose={close} snapPoint="fit">

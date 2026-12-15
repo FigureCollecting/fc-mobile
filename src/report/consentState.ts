@@ -44,7 +44,7 @@ export interface ReportConsent {
   readonly always: ReadonlySignal<boolean | undefined>;
   /** Send (with Always turned on first when `always`), or Not now. */
   answer(send: boolean, always?: boolean): Promise<void>;
-  /** Closes the result of a Send. */
+  /** Closes a running Send (it goes on; its result is not shown) or the result of a Send. */
   close(): void;
   /** The Settings switch: the signed-in account's Always send. */
   setAlways(on: boolean): Promise<void>;

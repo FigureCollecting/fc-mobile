@@ -70,7 +70,7 @@ If your device is set to a time zone in the EU, Norway, Iceland or Liechtenstein
 
 ## Error reports
 
-If the app hits an error, it can send us a short report: which screen, the error type and code, where in the app's code it happened, the app version, and the diagnostic ids above if they are on. It has nothing you typed. It is sent while you are signed in, so our servers log it like any other request. You choose each time, or turn on Always send in Settings. A report not sent within 14 days is deleted from your phone; a sent one is kept like the server logs above.
+If the app hits an error, it can send us a short report: its report number, which screen, the error type and code, the server's reply code, where in the app's code it happened, the app version, the kind of device, whether it was online, the time to the minute, how often it repeated, and the diagnostic ids above if they are on. It has nothing you typed. It is sent while you are signed in, so our servers log it like any other request. You choose each time, or turn on Always send in Settings. A report not sent within 14 days is deleted from your phone; a sent one is kept like the server logs above.
 
 ## Where it is kept
 

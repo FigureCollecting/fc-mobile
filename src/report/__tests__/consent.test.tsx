@@ -212,7 +212,8 @@ describe('U2t the sheet: what it shows is what is sent', () => {
     expect(world.coord.reports).toEqual([]);
   });
 
-  it('closing the sheet while a Send runs does nothing; closing its result is Done', async () => {
+  // CHAL1 S5: a hanging Send no longer holds the sheet over the app for 30 s; the tapped Send is already stored
+  it('closing the sheet while a Send runs closes it; the tapped Send stays stored, goes, and no result pops up after', async () => {
     const d = await put();
     let release!: () => void;
     const p = page();
@@ -231,7 +232,99 @@ describe('U2t the sheet: what it shows is what is sent', () => {
     await waitFor(() => expect(gate.ask.value?.state).toBe('sending'));
     expect(screen.getByRole('button', { name: REPORT_TEXT.send })).toBeDisabled();
     await user.click(document.querySelector('.bottom-sheet__backdrop')!);
-    expect(gate.ask.value?.state).toBe('sending');
+    await waitFor(() => expect(gate.ask.value).toBeUndefined());
+    expect(screen.queryByText(REPORT_TEXT.ask)).toBeNull();
+    expect(await consentOf(d.id)).toBe('tapped');
+    await waitFor(() => expect(release).toBeDefined());
+    await act(async () => release());
+    await waitFor(() => expect(sentIds()).toEqual([d.id]));
+    await act(() => gate.refresh());
+    expect(gate.ask.value).toBeUndefined();
+    expect(screen.queryByText(REPORT_TEXT.number(d.id))).toBeNull();
+  });
+
+  it('closing a running Send asks about the next draft, and the first Send\'s result never replaces that ask', async () => {
+    const d = await put();
+    world.t += 1;
+    const next = await put();
+    let release!: () => void;
+    const p = page();
+    const gate = createReportConsent({
+      db: () => tab.localDb(),
+      sub: () => SUB_A,
+      drain: () => new Promise<void>((r) => (release = r)).then(() => p.sender.drain()),
+      now: () => world.t,
+    });
+    pages.push({ sender: p.sender, consent: gate });
+    await gate.refresh();
+    const sending = gate.answer(true);
+    await vi.waitFor(() => expect(gate.ask.value?.state).toBe('sending'));
+    gate.close();
+    await vi.waitFor(() => expect(gate.ask.value).toMatchObject({ id: next.id, state: 'ask' }));
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await sending;
+    expect(gate.ask.value).toMatchObject({ id: next.id, state: 'ask' });
+    expect(sentIds()).toEqual([d.id]);
+  });
+
+  it('closing at the instant Send starts (with Always checked) never asks about the same draft again', async () => {
+    const d = await put();
+    const p = page();
+    await p.consent.refresh();
+    const off = p.consent.ask.subscribe((a) => {
+      if (a?.state === 'sending') p.consent.close();
+    });
+    await p.consent.answer(true, true);
+    off();
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toBeUndefined();
+    expect(sentIds()).toEqual([d.id]);
+  });
+
+  it('a store failing after the sheet was closed mid-Send leaves the next ask in place', async () => {
+    await put();
+    world.t += 1;
+    const next = await put();
+    const p = page();
+    let fail = false;
+    const gate = createReportConsent({
+      db: () => tab.localDb(),
+      sub: () => SUB_A,
+      drain: async () => {
+        await vi.waitFor(() => expect(gate.ask.value?.id).toBe(next.id));
+        fail = true;
+        throw new Error('drain failed');
+      },
+      now: () => world.t,
+    });
+    pages.push({ sender: p.sender, consent: gate });
+    await gate.refresh();
+    const sending = gate.answer(true);
+    await vi.waitFor(() => expect(gate.ask.value?.state).toBe('sending'));
+    gate.close();
+    await sending;
+    expect(fail).toBe(true);
+    expect(gate.ask.value).toMatchObject({ id: next.id, state: 'ask' });
+  });
+
+  it('closing the result of a Send is Done', async () => {
+    const d = await put();
+    let release!: () => void;
+    const p = page();
+    const gate = createReportConsent({
+      db: () => tab.localDb(),
+      sub: () => SUB_A,
+      drain: () => new Promise<void>((r) => (release = r)).then(() => p.sender.drain()),
+      now: () => world.t,
+    });
+    pages.push({ sender: p.sender, consent: gate });
+    reportConsent.value = gate;
+    render(<ReportPrompt />);
+    await act(() => gate.refresh());
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: REPORT_TEXT.send }));
+    await waitFor(() => expect(release).toBeDefined());
     await act(async () => release());
     await waitFor(() => expect(gate.ask.value?.state).toBe('waiting'));
     // the sender here has no outcome listener on this controller: the draft went, but the sheet was told nothing
@@ -382,6 +475,23 @@ describe('U4t not sent at once', () => {
     expect(screen.queryByText(REPORT_TEXT.pause)).toBeNull();
   });
 
+  // CHAL1 S2: on a limit the sender deletes the draft, so the sheet must not say it stays on this phone
+  it('RESOURCE_EXHAUSTED: deleted, and the sheet says it was not sent', async () => {
+    const d = await put();
+    const p = page();
+    reportConsent.value = p.consent;
+    render(<ReportPrompt />);
+    await act(() => p.consent.refresh());
+    world.coord.reportAnswers.push({ status: 429, body: { code: 'resource_exhausted', message: 'limit' } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: REPORT_TEXT.send }));
+    await screen.findByText(REPORT_TEXT.notSent);
+    expect(screen.getByText(REPORT_TEXT.number(d.id))).toBeInTheDocument();
+    expect(screen.queryByText(REPORT_TEXT.waiting)).toBeNull();
+    expect(sentIds()).toEqual([d.id]);
+    expect(await listDrafts(db)).toEqual([]);
+  });
+
   it('F-5: a pause (1 h after a limit) holds a tapped Send too, and the sheet says so', async () => {
     const d = await put();
     localStorage.setItem(REPORT_PAUSE_KEY, `${world.t + REPORT_LIMIT_PAUSE_MS}:${REPORT_LIMIT_PAUSE_MS}`);
@@ -451,6 +561,66 @@ describe('U5t signed out', () => {
     await p.consent.answer(true);
     expect(await consentOf(a.id)).toBeNull();
     expect(world.coord.reports).toEqual([]);
+  });
+
+  // CHAL1 S1 (G1): the owner guard in read() is pinned; without it B's draft would be asked about as A's
+  it('G1 a draft of account B left on the device is never asked about while A is signed in', async () => {
+    await put({ owner: SUB_B });
+    const p = page();
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toBeUndefined();
+  });
+
+  // CHAL1 S6 (C3): a Send result outlives neither the sign-out nor the account
+  it('C3 a result shown for A is gone after a sign-out, and B never sees A\'s report number', async () => {
+    const d = await put();
+    const p = page();
+    reportConsent.value = p.consent;
+    render(<ReportPrompt />);
+    await act(() => p.consent.refresh());
+    world.net.offline = true;
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: REPORT_TEXT.send }));
+    await screen.findByText(REPORT_TEXT.waiting);
+    await act(async () => {
+      await tab.signOut();
+      await p.consent.refresh();
+    });
+    expect(p.consent.ask.value).toBeUndefined();
+    world.net.offline = false;
+    await act(async () => {
+      await world.signIn(tab, SUB_B);
+      await p.consent.refresh();
+    });
+    expect(p.consent.ask.value).toBeUndefined();
+    expect(screen.queryByText(REPORT_TEXT.number(d.id))).toBeNull();
+    expect(screen.queryByText(REPORT_TEXT.waiting)).toBeNull();
+  });
+
+  it('a result shown for A is dropped when the next read finds B signed in (no signed-out read between)', async () => {
+    const d = await put();
+    const p = page();
+    world.net.offline = true;
+    await p.consent.refresh();
+    await p.consent.answer(true);
+    expect(p.consent.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
+    world.net.offline = false;
+    await tab.signOut();
+    await world.signIn(tab, SUB_B);
+    const b = await put({ owner: SUB_B });
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toMatchObject({ id: b.id, state: 'ask' });
+  });
+
+  it('a result stays for the account it was shown for: a refresh by A keeps it', async () => {
+    const d = await put();
+    const p = page();
+    world.net.offline = true;
+    await p.consent.refresh();
+    await p.consent.answer(true);
+    await put();
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
   });
 });
 

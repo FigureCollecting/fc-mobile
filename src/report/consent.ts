@@ -50,6 +50,8 @@ export function createReportConsent(deps: ReportConsentDeps): ReportConsentContr
   const always = signal<boolean | undefined>(undefined);
   /** The last outcome of each draft a Send was tapped for, until its result is shown. */
   const outcomes = new Map<string, Outcome>();
+  /** The account a Send was tapped by, while its sending or result is shown. */
+  let resultFor: string | undefined;
   let chain: Promise<void> = Promise.resolve();
 
   /** One at a time, in order; a failure is swallowed (nothing is asked rather than something wrong). */
@@ -62,15 +64,15 @@ export function createReportConsent(deps: ReportConsentDeps): ReportConsentContr
     const sub = deps.sub();
     if (sub === undefined) {
       always.value = undefined;
-      if (ask.peek()?.state === 'ask') ask.value = undefined;
+      ask.value = undefined;
       return;
     }
     const db = await deps.db();
     const pref = await readPref(db, sub);
     always.value = pref?.choice === 'always';
     const shown = ask.peek();
-    // the result of a Send stays until it is closed
-    if (shown !== undefined && shown.state !== 'ask') return;
+    // the result of a Send stays until it is closed, for the account that tapped it only
+    if (shown !== undefined && shown.state !== 'ask' && resultFor === sub) return;
     const t = now();
     const next = (await listDrafts(db)).find(
       (d) => d.consent === null && (d.owner === sub || d.owner === null) && t - d.created_ms < REPORT_EXPIRY_MS && !maySend(d, pref, t),
@@ -103,6 +105,7 @@ export function createReportConsent(deps: ReportConsentDeps): ReportConsentContr
       }
       // shown as sending first, so a refresh meanwhile (writePref tells this page too) leaves it
       outcomes.delete(shown.id);
+      resultFor = sub;
       ask.value = { ...shown, state: 'sending' };
       if (turnOnAlways) await writePref(db, sub, 'always', now());
       await setConsent(db, shown.id, 'tapped');
@@ -111,7 +114,8 @@ export function createReportConsent(deps: ReportConsentDeps): ReportConsentContr
       outcomes.delete(shown.id);
       if (ask.peek()?.id === shown.id) ask.value = { ...shown, state: shownAfter(outcome) };
     } catch {
-      ask.value = undefined;
+      // closed mid-Send, the sheet may already ask about another draft: leave that
+      if (ask.peek()?.id === shown.id) ask.value = undefined;
     }
   }
 

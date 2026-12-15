@@ -669,7 +669,7 @@ describe('an answer a view shows, while it is asked again after a sync that with
     await waitFor(() => expect(page.result.current.data).toBeNull());
     await new Promise((res) => setTimeout(res, 300));
     expect(page.result.current.data).toBeNull();
-    expect(docB.getQueryState(['local', 'image', headOf(0), true])?.fetchStatus).toBe('fetching');
+    expect(docB.getQueryCache().findAll({ queryKey: ['local', 'image', headOf(0), true] })[0]?.state.fetchStatus).toBe('fetching');
     coordinator.answer();
     await waitFor(() => expect(docB.isFetching()).toBe(0));
     expect(page.result.current.data).toBeNull();
@@ -699,7 +699,7 @@ describe('an answer a view shows, while it is asked again after a sync that with
     const view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(docA) });
     await waitFor(() => expect(coordinator.asked()).toBeGreaterThanOrEqual(2));
     await waitFor(() => expect(page.result.current.data).toBeNull());
-    expect(docB.getQueryState(['local', 'image', headOf(0), true])?.fetchStatus).toBe('fetching');
+    expect(docB.getQueryCache().findAll({ queryKey: ['local', 'image', headOf(0), true] })[0]?.state.fetchStatus).toBe('fetching');
     coordinator.answer();
     await waitFor(() => expect(docB.isFetching()).toBe(0));
     expect(page.result.current.data).toBeNull();

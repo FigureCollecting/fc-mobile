@@ -98,7 +98,8 @@ export function useStorePrices(headId: string | undefined, gtins: readonly strin
   const reachable = online && session?.engine.state.value.reachability !== 'unreachable';
   const fixture = isFixtureMode() ? getFixtureStores() : null;
   const query = useQuery<StorePrices>({
-    queryKey: ['online', 'stores', headId, [...gtins], fixture !== null],
+    // ACCT-SWITCH: keyed by the account it was asked as (an entitled caller's stock is gated): never shown to another
+    queryKey: ['online', 'stores', session?.sub() ?? null, headId, [...gtins], fixture !== null],
     queryFn: ({ signal }) => {
       if (fixture !== null) return gatherStorePrices(fixtureAsk(fixture), headId!, fixture.gtins);
       const compare = session!.clients.compare;

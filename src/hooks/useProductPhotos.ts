@@ -49,7 +49,8 @@ export function useProductPhotos(headId: string | undefined) {
   // the dev fixtures' Photos tab (?fxphotos=1): three photos each (or ?fxphotocount=), no session, no coordinator
   const fixture = isFixtureMode() && getFixturePhotos();
   return useQuery<ProductPhotos>({
-    queryKey: ['local', 'photos', headId, reachable, fixture],
+    // ACCT-SWITCH: the account it is asked as last (it reads that account's kept lists)
+    queryKey: ['local', 'photos', headId, reachable, fixture, session?.sub() ?? null],
     queryFn: async ({ signal, client }) => {
       if (fixture) return { photos: fixturePhotos(), refreshFailed: false };
       hearKeptSyncs(client);

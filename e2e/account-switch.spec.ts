@@ -124,6 +124,12 @@ const onlyBfcache = (info: TestInfo) => test.skip(info.project.name !== 'chromiu
 test('A3: a Sign in tapped while the sign-out clears never replaces it: end-session first, then B signs in', async ({ page, context }) => {
   await stubOffMachine(context);
   await routeSignIn(context, SUB_B);
+  // The sign-in server slow to answer the end-session (1.5 s): the page stays while it is on the wire, so a sign-out that
+  // navigated before its clear, or let a Sign in through after it navigated, would be replaced by the later authorize.
+  await context.route(`${IDP}/application/o/fc-coordinator/end-session/**`, async (route) => {
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>signed out</title><p>signed out' }).catch(() => undefined);
+  });
   // The sign-out's clear held for 2 s: the window a slow phone opens, made certain.
   await context.addInitScript(() => {
     const del = CacheStorage.prototype.delete;
@@ -145,26 +151,36 @@ test('A3: a Sign in tapped while the sign-out clears never replaces it: end-sess
     if (r.url().startsWith(IDP)) aborted.push(new URL(r.url()).pathname);
   });
 
+  // Tap Sign in the moment one is offered, until the page leaves for the sign-in server. Tapped from inside the page (a
+  // MutationObserver and a 10 ms poll): Playwright's own actions wait while a navigation is pending, which is the window.
+  await page.evaluate(() => {
+    const w = window as unknown as { __a3Taps: number };
+    w.__a3Taps = 0;
+    const tap = () => {
+      for (const b of document.querySelectorAll('button')) {
+        if (b.textContent?.trim() === 'Sign in' && b.offsetParent !== null) {
+          b.click();
+          w.__a3Taps += 1;
+          localStorage.setItem('__a3_taps', String(w.__a3Taps));
+        }
+      }
+    };
+    new MutationObserver(tap).observe(document, { subtree: true, childList: true, characterData: true });
+    setInterval(tap, 10);
+  });
   await signOutFromProfile(page);
-  // Tap Sign in the moment one is offered, until the page leaves for the sign-in server.
-  const signIn = page.getByRole('button', { name: 'Sign in' });
-  let taps = 0;
-  for (const deadline = Date.now() + 10_000; Date.now() < deadline && !page.url().startsWith(IDP); ) {
-    if (await signIn.first().isVisible().catch(() => false)) {
-      await signIn.first().click({ timeout: 200 }).then(() => (taps += 1), () => undefined);
-    }
-    await page.waitForTimeout(20);
-  }
   await page.waitForURL(`${IDP}/application/o/fc-coordinator/end-session/**`, { timeout: 15_000 });
   expect({ sent, aborted }).toEqual({ sent: ['/application/o/fc-coordinator/end-session/'], aborted: [] });
 
   // Back from the sign-in server's sign-out: the next sign-in is B's.
   await page.goto('/profile');
+  const taps = await page.evaluate(() => localStorage.getItem('__a3_taps') ?? '0');
   await page.getByRole('button', { name: 'Sign in' }).first().click();
   await page.waitForURL((url) => url.pathname === '/profile' && url.hostname === 'localhost', { timeout: 15_000 });
   await expect(page.getByText(ACCOUNT_B)).toBeVisible({ timeout: 15_000 });
   expect(sent).toEqual(['/application/o/fc-coordinator/end-session/', '/application/o/authorize/']);
-  test.info().annotations.push({ type: 'taps during the sign-out', description: String(taps) });
+  test.info().annotations.push({ type: 'taps during the sign-out', description: taps });
+  console.log('A3 taps during the sign-out:', taps);
 });
 
 /** One of A's figures in the local store, as the sync engine writes its facets (the label is what the collection shows). */

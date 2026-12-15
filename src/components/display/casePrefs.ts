@@ -130,6 +130,22 @@ export function readCasePrefs(): CasePrefs {
   };
 }
 
+/**
+ * ACCT-SWITCH: the account policy's part of the case look (src/media/accountImages.ts). The look is the device's, but
+ * misfitsDismissed names the last account's figures: it goes when the account changes, the rest stays as stored.
+ * Prefs that cannot be read are left as they are (readCasePrefs reads them as the defaults anyway).
+ */
+export function forgetDismissedMisfits(storage: Storage | undefined): void {
+  try {
+    const stored = parse(storage?.getItem(CASE_PREFS_KEY) ?? null);
+    if (!('misfitsDismissed' in stored)) return;
+    delete stored.misfitsDismissed;
+    storage?.setItem(CASE_PREFS_KEY, JSON.stringify(stored));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export function writeCasePrefs(patch: Partial<CasePrefs>): CasePrefs {
   const next = { ...readCasePrefs(), ...patch };
   try {

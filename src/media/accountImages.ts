@@ -4,7 +4,7 @@
 // searches in localStorage. AuthSession forgets them all on a sign-out and before another account signs
 // in (src/auth/session.ts), and so do every other account's error-report drafts (LGMOB-2, src/report/drafts.ts; the
 // signed-out ones stay for whoever signs in next). Nothing else is touched: the shell's precache, the device's look (theme,
-// case look: not private), and every per-account row of the local store (the outbox, facets, tokens,
+// case look: not private; but the case look's dismissed misfits, ids of the account's figures, go: ACCT-SWITCH), and every per-account row of the local store (the outbox, facets, tokens,
 // device keys) are keyed or kept elsewhere.
 import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
@@ -13,6 +13,7 @@ import { forgetAccountRecents } from '../storage/accountRecents';
 import type { LocalDb } from '../storage/localDb';
 import { forgetReports } from '../report/drafts';
 import { moveAccountGeneration } from '../sw/accountGeneration';
+import { forgetDismissedMisfits } from '../components/display/casePrefs';
 
 /** Every cache that holds an account's images or their records (IMG-FRESH-PERSIST: its last sync's too); never the workbox precache. */
 export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE, IMAGE_SYNC_CACHE];
@@ -95,6 +96,8 @@ export async function forgetAccountImages(device: ImageDevice): Promise<void> {
   // localStorage full: the clear goes on
   moveAccountEpoch(device.localStorage);
   for (const key of ACCOUNT_LOCAL_KEYS) if (key !== ACCOUNT_WRITES_KEY) device.localStorage?.removeItem(key);
+  // ACCT-SWITCH: the case look stays, the last account's dismissed misfits (its figure ids) go
+  forgetDismissedMisfits(device.localStorage);
   const storage = device.caches;
   // ACCT-SWITCH: the worker stores no image it was asked for before this point (src/sw/accountGeneration.ts). One that
   // cannot be moved (quota) never stops the clear.

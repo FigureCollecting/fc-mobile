@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signal } from '@preact/signals';
-import { clone, toBinary } from '@bufbuild/protobuf';
-import { PushRequestSchema, isTraceId, ufFacetKey, type PushRequest } from '@figurecollecting/fc-api-contract';
+import { clone, create, fromJson, toBinary, toJsonString, type DescMessage } from '@bufbuild/protobuf';
+import { CatalogService, PushRequestSchema, SyncService, isTraceId, ufFacetKey, type PushRequest } from '@figurecollecting/fc-api-contract';
 import { diagIdsClearPending, diagIdsDefault, setDiagIds } from '../../auth/diagIds';
-import { NetworkError } from '../../auth/errors';
+import { AuthRequiredError, NetworkError } from '../../auth/errors';
 import type { AuthStatus } from '../../auth/statusGate';
 import type { LocalDb } from '../../storage/localDb';
 import { UserStore } from '../../storage/userStore';
@@ -313,5 +313,169 @@ describe('the off clear, signed out', () => {
     const pushes = server.calls.slice(from).filter((c) => c.rpc === 'push').map((c) => c.request as PushRequest);
     expect(pushes.flatMap((p) => p.events.map((e) => e.originTrace))).toEqual([undefined, undefined]);
     next.dispose();
+  });
+});
+
+/**
+ * ACCT-SWITCH: the page's session as its DPoP fetch behaves (src/auth/session.ts; pinnedAccount.test.ts proves it): a
+ * call pinned to an account is refused unless that account is the device's; any other goes with the device's account's
+ * token. Each account's coordinator answers the calls made with its token, in Connect JSON.
+ */
+function wiredSession(db: LocalDb, servers: Record<string, FakeCoordinator>, status: AuthStatus = 'signed-in') {
+  const s = session(db, status);
+  let device = 'user-a';
+  let offline = false;
+  const sent: Array<[string, string]> = [];
+  let before: ((rpc: string) => void) | undefined;
+  let after: ((rpc: string) => void) | undefined;
+  s.fetch.mockImplementation((async (input: string, init?: RequestInit) => {
+    const rpc = input.split('/').at(-1)!;
+    before?.(rpc);
+    if (offline) throw new NetworkError(new TypeError('Failed to fetch'));
+    const pin = (init as { account?: string } | undefined)?.account;
+    if (pin !== undefined && pin !== device) throw new AuthRequiredError('account_changed');
+    sent.push([rpc, device]);
+    const service = input.includes('SyncService') ? SyncService : CatalogService;
+    const method = Object.values(service.method).find((m) => m.name === rpc)!;
+    const server = servers[device]!;
+    const calls = (service === SyncService ? server.sync : server.catalog) as unknown as Record<string, (req: unknown, opts: unknown) => Promise<unknown>>;
+    const request = fromJson(method.input as DescMessage, JSON.parse(new TextDecoder().decode(init!.body as Uint8Array)));
+    const answer = await calls[method.localName]!(request, { signal: init?.signal });
+    const body = toJsonString(method.output as DescMessage, create(method.output as DescMessage, answer as never));
+    after?.(rpc);
+    return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as never);
+  return {
+    s,
+    sent,
+    /** Runs right before the next call named `rpc` reads its token. */
+    at: (rpc: string, run: () => void) => {
+      before = (r) => {
+        if (r !== rpc) return;
+        before = undefined;
+        run();
+      };
+    },
+    /** Runs once the next call named `rpc` has been answered (before the pass's next call). */
+    afterCall: (rpc: string, run: () => void) => {
+      after = (r) => {
+        if (r !== rpc) return;
+        after = undefined;
+        run();
+      };
+    },
+    /** Another page makes `sub` the device's account; this page reads it at its next store read. */
+    switchTo: (sub: string) => {
+      device = sub;
+      s.set.sub(sub);
+    },
+    offline: (on: boolean) => (offline = on),
+  };
+}
+
+describe('ACCT-SWITCH: every call of a pass goes only as the account whose store it opened', () => {
+  const note = ufFacetKey(headOf(0), 'note');
+  const storeOf = (db: LocalDb, sub: string) => UserStore.open(db, { sub, deviceId: DEVICE });
+  const outboxOf = async (db: LocalDb, sub: string) => (await db.getAll('outbox')).filter((r) => r.sub === sub);
+
+  async function wired(status: AuthStatus = 'signed-in') {
+    const { db } = await freshDb();
+    const servers = { 'user-a': new FakeCoordinator(T0), 'user-b': new FakeCoordinator(T0) };
+    const w = wiredSession(db, servers, status);
+    const sync = createBrowserSync({ session: w.s });
+    if (status === 'signed-in') await vi.waitFor(() => expect(sync.engine.state.value).toMatchObject({ phase: 'idle', reachability: 'reachable' }));
+    return { db, servers, w, ...sync };
+  }
+
+  it("push: the device switches to B before the Push reads its token: A's edit is not sent, stays queued in A's store, B's pass runs, and it goes as A when A is back", async () => {
+    const { db, servers, w, engine, dispose } = await wired();
+    w.at('Push', () => w.switchTo('user-b'));
+    await engine.write((store) => store.writeFacet(note, { note: 'A' }));
+    await engine.trigger('manual');
+    expect(w.sent.filter(([rpc]) => rpc === 'Push')).toEqual([]);
+    expect(servers['user-b'].facets.get(note)).toBeUndefined();
+    const kept = await outboxOf(db, 'user-a');
+    expect(kept).toHaveLength(1);
+    expect(kept.every((r) => r.state !== 'APPLIED')).toBe(true);
+    // quiet, as a signed-out pass: no retry of its own
+    const calls = w.sent.length;
+    await settle();
+    expect(w.sent.length).toBe(calls);
+    // B's own pass: B's store, B's token, and A's edit stays A's
+    await engine.trigger('manual');
+    expect(w.sent.slice(calls).length).toBeGreaterThan(0);
+    expect(w.sent.slice(calls).every(([, as]) => as === 'user-b')).toBe(true);
+    expect(servers['user-b'].facets.get(note)).toBeUndefined();
+    // A is back: A's edit goes, with A's token
+    w.switchTo('user-a');
+    await engine.trigger('manual');
+    expect(servers['user-a'].facets.get(note)).toBeDefined();
+    expect(w.sent.filter(([rpc]) => rpc === 'Push').map(([, as]) => as)).toEqual(['user-a']);
+    expect((await outboxOf(db, 'user-a')).map((r) => r.state)).toEqual(['APPLIED']);
+    dispose();
+  });
+
+  it("push: the device switches to B between the pass's Status and its Push: the Push goes as the pass's account (A) or not at all, never as B", async () => {
+    const { db, servers, w, engine, dispose } = await wired();
+    await engine.write((store) => store.writeFacet(note, { note: 'A' }));
+    w.afterCall('Status', () => w.switchTo('user-b'));
+    await engine.trigger('manual');
+    expect(w.sent.filter(([rpc]) => rpc === 'Push')).toEqual([]);
+    expect(servers['user-b'].facets.get(note)).toBeUndefined();
+    expect((await outboxOf(db, 'user-a')).every((r) => r.state !== 'APPLIED')).toBe(true);
+    dispose();
+  });
+
+  it("pull: the device switches to B before a Delta reads its token: none of B's rows land in A's store, and B's own pass pulls them into B's", async () => {
+    const { db, servers, w, engine, dispose } = await wired();
+    seedCopies(servers['user-b'], 3);
+    w.at('Delta', () => w.switchTo('user-b'));
+    await engine.trigger('manual');
+    expect((await (await storeOf(db, 'user-a')).getView()).copies).toHaveLength(0);
+    await engine.trigger('manual');
+    expect((await (await storeOf(db, 'user-b')).getView()).copies).toHaveLength(3);
+    expect((await (await storeOf(db, 'user-a')).getView()).copies).toHaveLength(0);
+    dispose();
+  });
+
+  it('the first sync after a sign-in goes as the account that signed in', async () => {
+    const { servers, w, engine, dispose } = await wired('signed-out');
+    w.s.set.sub(undefined);
+    await settle();
+    expect(w.sent).toEqual([]);
+    w.s.set.sub('user-a');
+    w.s.status.value = 'signed-in';
+    await vi.waitFor(() => expect(engine.state.value).toMatchObject({ phase: 'idle', reachability: 'reachable' }));
+    await engine.write((store) => store.writeFacet(note, { note: 'A' }));
+    await engine.trigger('manual');
+    expect(servers['user-a'].facets.get(note)).toBeDefined();
+    expect(w.sent.every(([, as]) => as === 'user-a')).toBe(true);
+    dispose();
+  });
+
+  it('offline, then online: the edit goes as the same account', async () => {
+    const { servers, w, engine, dispose } = await wired();
+    w.offline(true);
+    await engine.write((store) => store.writeFacet(note, { note: 'A' }));
+    await engine.trigger('manual');
+    expect(engine.state.value.pending).toBe(1);
+    w.offline(false);
+    await engine.trigger('manual');
+    expect(servers['user-a'].facets.get(note)).toBeDefined();
+    expect(engine.state.value.pending).toBe(0);
+    expect(w.sent.every(([, as]) => as === 'user-a')).toBe(true);
+    dispose();
+  });
+
+  it('a re-auth of the same account: held, then its edit goes as that account', async () => {
+    const { servers, w, engine, dispose } = await wired();
+    w.s.status.value = 'reauth-required';
+    await engine.write((store) => store.writeFacet(note, { note: 'A' }));
+    await settle();
+    expect(servers['user-a'].facets.get(note)).toBeUndefined();
+    w.s.status.value = 'signed-in';
+    await vi.waitFor(() => expect(servers['user-a'].facets.get(note)).toBeDefined());
+    expect(w.sent.every(([, as]) => as === 'user-a')).toBe(true);
+    dispose();
   });
 });

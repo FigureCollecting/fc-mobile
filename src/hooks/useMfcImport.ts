@@ -37,12 +37,16 @@ async function markerNumber(session: LocalSession): Promise<number> {
 export async function runImport(session: LocalSession, csvText: string, exportDate: string): Promise<ImportMfcExportResponse> {
   if (new TextEncoder().encode(csvText).byteLength > IMPORT_MAX_BYTES) throw new ImportRefusedError('This file is larger than 2 MiB, the most one import takes.');
   if (!DATE.test(exportDate)) throw new ImportRefusedError('Give the date MFC stamped on the export (YYYY-MM-DD).');
+  // ACCT-SWITCH: the import goes only as the account whose page it was asked on, never from a page another page's
+  // account change left behind (it reloads)
+  const account = session.sub();
+  if (account === undefined || !session.current()) throw new ImportRefusedError('The account on this device changed. Reload, then import again.');
   // Push first: the import must see every edit this device made.
   await session.engine.trigger('manual');
   const state = session.engine.state.peek();
   if (state.pending > 0) throw new ImportRefusedError(`${changes(state.pending)} still waiting to sync. Import once it has synced.`);
   if (state.reachability !== 'reachable') throw new ImportRefusedError("Can't reach the server. Importing needs a connection.");
-  const response = await session.clients.import.importMfcExport({ csvText, exportDate }, { signal: AbortSignal.timeout(IMPORT_TIMEOUT_MS) });
+  const response = await session.clients.import(account).importMfcExport({ csvText, exportDate }, { signal: AbortSignal.timeout(IMPORT_TIMEOUT_MS) });
   for (let i = 0; i < MARKER_PULLS && (await markerNumber(session)) < response.importNumber; i++) await session.engine.trigger('manual');
   return response;
 }

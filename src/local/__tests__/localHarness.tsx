@@ -22,6 +22,7 @@ export interface LocalRig extends Rig {
     getProductImages: ReturnType<typeof vi.fn>;
     searchProducts: ReturnType<typeof vi.fn>;
     importMfcExport: ReturnType<typeof vi.fn>;
+    importAs: string[];
   };
 }
 
@@ -38,11 +39,16 @@ export async function localRig(opts: { status?: AuthStatus; publish?: boolean; d
     getProductImages: vi.fn(async () => create(GetProductImagesResponseSchema, {})),
     searchProducts: vi.fn(async () => create(SearchProductsResponseSchema, {})),
     importMfcExport: vi.fn(async () => create(ImportMfcExportResponseSchema, {})),
+    /** The account each import client was made for (ACCT-SWITCH). */
+    importAs: [] as string[],
   };
   const online: OnlineClients = {
     compare: { compare: clients.compare as never },
     catalog: { getProducts: clients.getProducts as never, getProductImages: clients.getProductImages as never, searchProducts: clients.searchProducts as never },
-    import: { importMfcExport: clients.importMfcExport as never },
+    import: (account) => {
+      clients.importAs.push(account);
+      return { importMfcExport: clients.importMfcExport as never };
+    },
   };
   const session: LocalSession = {
     engine: r.engine,

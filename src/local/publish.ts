@@ -31,7 +31,7 @@ export function publishLocalSession(session: PublishableSession, engine: SyncEng
     clients: {
       compare: createClient(CompareService, transport),
       catalog: createClient(CatalogService, transport),
-      import: createClient(ImportService, transport),
+      import: (account) => createClient(ImportService, createCoordinatorTransport((input, init) => session.fetch(input, { ...init, account }))),
     },
   };
   localSession.value = local;

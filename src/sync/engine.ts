@@ -143,6 +143,12 @@ export interface SyncEngineDeps {
   localDb?: () => Promise<LocalDb>;
   sync: SyncCalls;
   catalog: CatalogCalls;
+  /**
+   * ACCT-SWITCH: the calls bound to one account (src/auth/dpopFetch.ts account): every call of a pass goes only as the
+   * account whose store it opened, so its edits never go, and another account's rows never land in it, with another
+   * account's token. Absent: sync and catalog as given.
+   */
+  as?: (sub: string) => { sync: SyncCalls; catalog: CatalogCalls };
   /** True while the session cannot sync (sign in to sync, reload required): nothing goes out. */
   blocked?: () => boolean;
   clock?: HlcClock;
@@ -608,7 +614,7 @@ export class SyncEngine {
   // into [0, the probe's bound] (a monotonic glitch or a stalled tab must not skew the offset).
   private async probe(store: UserStore): Promise<void> {
     const sent = this.clock.monoMs();
-    const status = await bounded(this.timeoutSignal(PROBE_TIMEOUT_MS), (signal) => this.deps.sync.status({}, this.options(signal)));
+    const status = await bounded(this.timeoutSignal(PROBE_TIMEOUT_MS), (signal) => this.calls(store).sync.status({}, this.options(signal)));
     const rtt = Math.min(Math.max(this.clock.monoMs() - sent, 0), PROBE_TIMEOUT_MS);
     if (!isCanonicalVersion(status.serverNowIso)) throw new ProtocolError(`unreadable server_now_iso: ${JSON.stringify(status.serverNowIso)}`);
     this.reached = true;
@@ -619,6 +625,11 @@ export class SyncEngine {
 
   private call<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
     return bounded(this.timeoutSignal(CALL_TIMEOUT_MS), fn);
+  }
+
+  /** The coordinator calls of a pass on `store`: as its account (deps.as) where the page binds them. */
+  private calls(store: UserStore): { sync: SyncCalls; catalog: CatalogCalls } {
+    return this.deps.as?.(store.sub) ?? this.deps;
   }
 
   private options(signal: AbortSignal): CallOptions {
@@ -651,7 +662,7 @@ export class SyncEngine {
         const request = strip() ? withoutOriginTraces(next.batch.request) : next.batch.request;
         // the ids this Push sends are this account's own: an error report may name them (report/traces.ts)
         for (const event of request.events) noteTrace(event.originTrace);
-        return this.deps.sync.push(request, this.options(signal));
+        return this.calls(store).sync.push(request, this.options(signal));
       });
       await store.recordPush(next.batch.clientId, answer);
       this.passChanged = true;
@@ -668,7 +679,7 @@ export class SyncEngine {
     // SC-MOBILE-PREFS B2: erased recents (a sign-out) owe the account a replay: the cursor is already past its list.
     if (replayOwed !== true) {
       try {
-        await this.walk(cursor, async (events, commit) => {
+        await this.walk(store, cursor, async (events, commit) => {
           if ((await store.apply(events, { cursor: commit })).applied > 0) this.passChanged = true;
         });
         return;
@@ -679,7 +690,7 @@ export class SyncEngine {
     // The cursor is unreadable here (a restored server), or a replay is owed: replay the whole feed onto an empty replica.
     const all: SyncEvent[] = [];
     let last = '';
-    await this.walk('', async (events, commit) => {
+    await this.walk(store, '', async (events, commit) => {
       all.push(...events);
       last = commit;
     });
@@ -689,7 +700,8 @@ export class SyncEngine {
 
   // Delta from `from` until has_more is false. Each page's complete transactions go to `take` with
   // the commit_cursor of the last; events after it stay staged and are fetched again next time.
-  private async walk(from: string, take: (events: SyncEvent[], commit: string) => Promise<void>): Promise<void> {
+  private async walk(store: UserStore, from: string, take: (events: SyncEvent[], commit: string) => Promise<void>): Promise<void> {
+    const { sync } = this.calls(store);
     let cursor = from;
     let staged: SyncEvent[] = [];
     const sent = new Set<string>();
@@ -697,7 +709,7 @@ export class SyncEngine {
       if (sent.size === MAX_DELTA_PAGES) throw new ProtocolError(`Delta still has_more after ${MAX_DELTA_PAGES} pages`);
       if (from === '' || sent.size > 0) this.set({ loading: { step: 'pull', pages: sent.size } });
       sent.add(cursor);
-      const page = await this.call((signal) => this.deps.sync.delta({ cursor, limit: DELTA_PAGE }, this.options(signal)));
+      const page = await this.call((signal) => sync.delta({ cursor, limit: DELTA_PAGE }, this.options(signal)));
       const complete: SyncEvent[] = [];
       let commit: string | undefined;
       for (const event of page.events) {
@@ -794,7 +806,7 @@ export class SyncEngine {
       do {
         if (sent.size === MAX_PRODUCT_PAGES) throw new ProtocolError(`GetProducts still paging after ${MAX_PRODUCT_PAGES} pages`);
         sent.add(pageToken);
-        const page = await this.call((signal) => this.deps.catalog.getProducts({ refs, pageToken }, this.options(signal)));
+        const page = await this.call((signal) => this.calls(store).catalog.getProducts({ refs, pageToken }, this.options(signal)));
         await store.putProducts(page.products);
         if (page.products.length > 0) this.passChanged = true;
         for (const u of page.unresolved) if (u.ref.case === 'headId') answeredUnresolved.add(u.ref.value);

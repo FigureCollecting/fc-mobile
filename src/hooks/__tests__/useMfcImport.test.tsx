@@ -8,7 +8,8 @@ import { localRig } from '../../local/__tests__/localHarness';
 import { localSession } from '../../local/session';
 import { serverVersion } from '../../sync/__tests__/engineSupport';
 import { T0 } from '../../sync/__tests__/harness';
-import { runImport } from '../useMfcImport';
+import { ACCOUNT_EPOCH_KEY } from '../../local/accountWrites';
+import { ImportRefusedError, runImport } from '../useMfcImport';
 
 afterEach(() => {
   localSession.value = undefined;
@@ -46,6 +47,27 @@ describe('runImport', () => {
     await runImport(r.session, 'ID,Status\n', '2026-10-05');
     // One sync before the import, one pull that applies its marker.
     expect(r.server.count('status')).toBe(2);
+  });
+
+  // ACCT-SWITCH: the CSV a person picked on A's page never goes once another page changed the device's account
+  it("refuses on a page whose account another page changed, sending nothing (A's CSV never goes as B)", async () => {
+    const r = await localRig();
+    const was = localStorage.getItem(ACCOUNT_EPOCH_KEY);
+    localStorage.setItem(ACCOUNT_EPOCH_KEY, `${was ?? ''}moved`);
+    try {
+      await expect(runImport(r.session, 'ID,Status\n', '2026-10-05')).rejects.toBeInstanceOf(ImportRefusedError);
+      expect(r.clients.importMfcExport).not.toHaveBeenCalled();
+      expect(r.server.calls).toEqual([]);
+    } finally {
+      if (was === null) localStorage.removeItem(ACCOUNT_EPOCH_KEY);
+      else localStorage.setItem(ACCOUNT_EPOCH_KEY, was);
+    }
+  });
+
+  it('sends the import as the account whose page asked it', async () => {
+    const r = await localRig();
+    await runImport(r.session, 'ID,Status\n', '2026-10-05');
+    expect(r.clients.importAs).toEqual(['user-a']);
   });
 
   it('reads an unreadable marker as no import yet', async () => {

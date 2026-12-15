@@ -48,11 +48,15 @@ function shownAfter(outcome: Outcome | undefined): ReportAsk['state'] {
   return 'waiting';
 }
 
-/** The page's two views of its session: the signed-in account (sub) and the account it holds (account). */
-export function sessionAccounts(s: Pick<AuthSession, 'status' | 'sub'>): Required<Pick<ReportConsentDeps, 'sub' | 'account'>> {
+/**
+ * The page's two views of its session: the signed-in account (sub) and the account it holds (account). ACCT-SWITCH:
+ * neither names one once another page changed the device's account (session.current(), the check every account write
+ * makes): the page then answers, sends and shows a result for nobody until the change's notice reloads it.
+ */
+export function sessionAccounts(s: Pick<AuthSession, 'status' | 'sub' | 'current'>): Required<Pick<ReportConsentDeps, 'sub' | 'account'>> {
   return {
-    sub: () => (s.status.peek() === 'signed-in' ? s.sub() : undefined),
-    account: () => (s.status.peek() === 'signed-out' ? undefined : s.sub()),
+    sub: () => (s.status.peek() === 'signed-in' && s.current() ? s.sub() : undefined),
+    account: () => (s.status.peek() === 'signed-out' || !s.current() ? undefined : s.sub()),
   };
 }
 

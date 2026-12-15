@@ -38,11 +38,14 @@ let db: LocalDb;
 let timers: ManualTimers;
 let pages: Array<{ sender: ReportSender; consent: ReportConsentController }>;
 
+/** A page of the device: its session on the device's localStorage, where the account epoch is (session.current()). */
+const devicePage = () => world.tab({ localStorage });
+
 beforeEach(async () => {
   vi.stubEnv('VITE_ERROR_REPORTS', 'true');
   localStorage.clear();
   world = await World.create();
-  tab = world.tab();
+  tab = devicePage();
   await world.signIn(tab, SUB_A);
   db = await tab.localDb();
   timers = new ManualTimers();
@@ -89,18 +92,28 @@ async function put(over: Partial<ReportDraft> = {}, report: ReportInit = {}): Pr
 /** The bodies the transport handed to the DPoP fetch for a Submit, decoded as UTF-8 (U2t's fetch spy). */
 let spied: string[] = [];
 
+/** ACCT-SWITCH: run as a Submit is about to read its token (the race test changes the account here). */
+let beforeSubmit: (() => Promise<void>) | undefined;
+
 /** One page of the app: its sender and its consent controller on `session`, wired as start.ts wires them. */
 function page(session: AuthSession = tab, win: EventTarget = new EventTarget()) {
-  const fetch = (input: string, init?: RequestInit) => {
-    if (input.includes('ReportService')) spied.push(new TextDecoder().decode(init!.body as Uint8Array));
-    return session.fetch(input, init);
-  };
-  const client = createClient(ReportService, createCoordinatorTransport(fetch));
+  // ACCT-SWITCH: a Submit goes only with the credentials of the account that sends it (`as`)
+  const clientAs = (as: string) =>
+    createClient(
+      ReportService,
+      createCoordinatorTransport(async (input, init) => {
+        if (input.includes('ReportService')) {
+          spied.push(new TextDecoder().decode(init!.body as Uint8Array));
+          await beforeSubmit?.();
+        }
+        return session.fetch(input, { ...init, account: as });
+      }),
+    );
   const { sub, account } = sessionAccounts(session);
   let consent: ReportConsentController | undefined;
   const sender = createReportSender({
     db: () => session.localDb(),
-    submit: (req, opts) => client.submit(req, opts),
+    submit: (req, opts, as) => clientAs(as).submit(req, opts),
     sub,
     now: () => world.t,
     timers,
@@ -121,18 +134,18 @@ const consentOf = async (id: string) => (await db.get('report_drafts', id))?.con
  * life (src/auth/session.ts), so the next account on the device signs in in a fresh page (signed out if no `sub`).
  */
 async function nextPage(sub?: string): Promise<AuthSession> {
-  const next = world.tab();
+  const next = devicePage();
   if (sub === undefined) await next.start();
   else await world.signIn(next, sub);
   return next;
 }
 
-/** While this page still shows A, another tab signs A out and a fresh page signs `sub` in. */
-async function otherTabSwitchesTo(sub: string): Promise<void> {
-  const other = world.tab();
+/** While this page still shows A, another tab signs A out and a fresh page signs `sub` in (returned). */
+async function otherTabSwitchesTo(sub: string): Promise<AuthSession> {
+  const other = devicePage();
   await other.start();
   await other.signOut();
-  await nextPage(sub);
+  return nextPage(sub);
 }
 
 /** This page's next token request (its sync, a Submit) reads the device's account again (session.ts requireSub). */
@@ -140,7 +153,16 @@ const tokenRequest = (session: AuthSession) => session.fetch(compareUrl, compare
 
 beforeEach(() => {
   spied = [];
+  beforeSubmit = undefined;
 });
+
+/**
+ * The accounts whose access tokens went with any Submit, each once (a fresh page's first Submit is sent again for the
+ * DPoP nonce), from the fake IdP's `at-<n>-<first 4 of the sub>` tokens.
+ */
+const submittedAs = () => [
+  ...new Set(world.net.sent.filter((r) => r.url.includes('ReportService/Submit')).map((r) => r.headers.get('authorization')?.split('-').at(-1))),
+];
 
 describe('U1t no pref row: a draft is never sent without a tap', () => {
   it('0 Submits across capture, start, online and a reload; the draft is asked about', async () => {
@@ -407,7 +429,7 @@ describe('U3t Always send', () => {
     await p.consent.setAlways(true);
     world.t += 1000;
     await put();
-    const other = world.tab();
+    const other = devicePage();
     await other.start();
     const q = page(other);
     await p.consent.setAlways(false);
@@ -590,6 +612,64 @@ describe('U5t signed out', () => {
     expect(world.coord.reports).toEqual([]);
   });
 
+  // ACCT-SWITCH: a report answered as A goes only with A's credentials, or not at all; refused, it stays A's
+  it("a Send tapped on A's page after another tab switched to B (no request since): nothing goes, A's draft stays unanswered, and A is asked again", async () => {
+    const a = await put();
+    const p = page();
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toMatchObject({ id: a.id, state: 'ask' });
+    const b = await otherTabSwitchesTo(SUB_B);
+    // A's draft is still on the device: this page drafted it after the switch (its capture names its own account), or
+    // the sign-out's clear of A's drafts failed
+    await db.put('report_drafts', { ...a });
+    await p.consent.answer(true);
+    expect(world.coord.reports).toEqual([]);
+    expect(submittedAs()).toEqual([]);
+    expect(await db.get('report_drafts', a.id)).toMatchObject({ id: a.id, owner: SUB_A, consent: null });
+    expect(p.consent.ask.value).toBeUndefined();
+    const bPage = page(b);
+    await bPage.consent.refresh();
+    expect(bPage.consent.ask.value).toBeUndefined();
+    // A signs in again: asked about it again, and its Send goes with A's credentials
+    const again = page(await nextPage(SUB_A));
+    await again.consent.refresh();
+    expect(again.consent.ask.value).toMatchObject({ id: a.id, state: 'ask' });
+    await again.consent.answer(true);
+    expect(sentIds()).toEqual([a.id]);
+    expect(submittedAs()).toEqual([SUB_A.slice(0, 4)]);
+  });
+
+  it("a Send A tapped, with the account changed after the sender's checks and before its token read: nothing goes, the draft is kept, and it goes as A when A is back", async () => {
+    const a = await put();
+    const p = page();
+    await p.consent.refresh();
+    let b: AuthSession | undefined;
+    beforeSubmit = async () => {
+      beforeSubmit = undefined;
+      const tapped = await db.get('report_drafts', a.id);
+      b = await otherTabSwitchesTo(SUB_B);
+      // still on the device, as above (the sign-out's clear of A's drafts failed)
+      await db.put('report_drafts', tapped!);
+    };
+    await p.consent.answer(true);
+    expect(world.coord.reports).toEqual([]);
+    expect(submittedAs()).toEqual([]);
+    // A's own tap is kept with the draft, which is neither sent nor deleted
+    expect(await db.get('report_drafts', a.id)).toMatchObject({ id: a.id, owner: SUB_A, consent: 'tapped' });
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toBeUndefined();
+    const bPage = page(b);
+    await bPage.consent.refresh();
+    await bPage.sender.drain();
+    expect(bPage.consent.ask.value).toBeUndefined();
+    expect(world.coord.reports).toEqual([]);
+    // A signs in again: the report A tapped goes, with A's credentials
+    const again = page(await nextPage(SUB_A));
+    await again.sender.drain();
+    expect(sentIds()).toEqual([a.id]);
+    expect(submittedAs()).toEqual([SUB_A.slice(0, 4)]);
+  });
+
   // CHAL1 S1 (G1): the owner guard in read() is pinned; without it B's draft would be asked about as A's
   it('G1 a draft of account B left on the device is never asked about while A is signed in', async () => {
     await put({ owner: SUB_B });
@@ -639,11 +719,16 @@ describe('U5t signed out', () => {
     expect(p.consent.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
     world.net.offline = false;
     // this page stays; another tab signs A out and B in, and this page's next token request reads B
-    await otherTabSwitchesTo(SUB_B);
+    const bSession = await otherTabSwitchesTo(SUB_B);
     await tokenRequest(tab);
     const b = await put({ owner: SUB_B });
     await p.consent.refresh();
-    expect(p.consent.ask.value).toMatchObject({ id: b.id, state: 'ask' });
+    // A's result is gone; this page, whose account another page changed, asks nothing until its reload ...
+    expect(p.consent.ask.value).toBeUndefined();
+    // ... and B's draft is asked about on B's own page
+    const q = page(bSession);
+    await q.consent.refresh();
+    expect(q.consent.ask.value).toMatchObject({ id: b.id, state: 'ask' });
   });
 
   it('a result stays for the account it was shown for: a refresh by A keeps it', async () => {
@@ -708,7 +793,7 @@ describe('U5t signed out', () => {
 });
 
 describe('sessionAccounts: the two views of the session the controller reads', () => {
-  const fake = (status: AuthStatus, sub: string | undefined) => ({ status: signal(status), sub: () => sub });
+  const fake = (status: AuthStatus, sub: string | undefined, current = true) => ({ status: signal(status), sub: () => sub, current: () => current });
   it('sub is the signed-in account only; account is held until signed out', () => {
     for (const [status, sub, account] of [
       ['signed-in', SUB_A, SUB_A],
@@ -718,6 +803,15 @@ describe('sessionAccounts: the two views of the session the controller reads', (
     ] as const) {
       const v = sessionAccounts(fake(status, SUB_A));
       expect([status, v.sub(), v.account()]).toEqual([status, sub, account]);
+    }
+  });
+
+  // ACCT-SWITCH: the page's own view is stale once another page changed the device's account (the epoch the account
+  // writes check, session.current()): it answers, sends and shows a result for nobody until its reload
+  it('neither names an account once another page changed the device’s account, in any status', () => {
+    for (const status of ['signed-in', 'offline', 'reauth-required', 'signed-out'] as const) {
+      const v = sessionAccounts(fake(status, SUB_A, false));
+      expect([status, v.sub(), v.account()]).toEqual([status, undefined, undefined]);
     }
   });
 

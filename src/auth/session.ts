@@ -277,20 +277,20 @@ export class AuthSession implements DpopCredentials {
 
   // ------------------------------------------------------------ DpopCredentials
 
-  async accessToken(): Promise<string> {
+  async accessToken(account?: string): Promise<string> {
     const ticket = this.gate.ticket();
-    const sub = await this.requireSub(ticket);
+    const sub = await this.requireSub(ticket, account);
     const tokens = await this.requireTokens(sub, ticket);
-    return this.expiring(tokens) ? this.refresh(tokens.accessToken, ticket) : tokens.accessToken;
+    return this.expiring(tokens) ? this.refresh(tokens.accessToken, ticket, account) : tokens.accessToken;
   }
 
-  async refreshAfterReject(rejected: string): Promise<string> {
+  async refreshAfterReject(rejected: string, account?: string): Promise<string> {
     const ticket = this.gate.ticket();
-    return this.refresh(rejected, ticket);
+    return this.refresh(rejected, ticket, account);
   }
 
-  private async refresh(rejected: string, ticket: Ticket): Promise<string> {
-    const sub = await this.requireSub(ticket);
+  private async refresh(rejected: string, ticket: Ticket, account?: string): Promise<string> {
+    const sub = await this.requireSub(ticket, account);
     return this.locks.request(this.refreshLock(sub), async () => {
       const tokens = await this.requireTokens(sub, ticket);
       // Another tab or call refreshed while this one waited for the lock.
@@ -313,15 +313,15 @@ export class AuthSession implements DpopCredentials {
     });
   }
 
-  async requireReauth(): Promise<void> {
+  async requireReauth(account?: string): Promise<void> {
     const ticket = this.gate.ticket();
-    const sub = await this.requireSub(ticket);
+    const sub = await this.requireSub(ticket, account);
     await this.reauth(await this.requireTokens(sub, ticket), ticket).catch(() => undefined);
   }
 
-  async deviceKey(enrolment: boolean): Promise<DeviceKeyRecord> {
+  async deviceKey(enrolment: boolean, account?: string): Promise<DeviceKeyRecord> {
     const ticket = this.gate.ticket();
-    const sub = await this.requireSub(ticket);
+    const sub = await this.requireSub(ticket, account);
     const store = await this.store();
     const key = (await store.getDeviceKey(sub)) ?? (await store.addDeviceKey(await generateDeviceKey(sub, this.now())));
     if (enrolment || key.deviceId !== undefined) return key;
@@ -401,9 +401,14 @@ export class AuthSession implements DpopCredentials {
     };
   }
 
-  private async requireSub(ticket: Ticket): Promise<string> {
+  /**
+   * The device's account, read now. ACCT-SWITCH: a request made for `account` refuses any other, before this page's
+   * view of its account moves (its tokens and key are then read by that account's key, so never another's).
+   */
+  private async requireSub(ticket: Ticket, account?: string): Promise<string> {
     await this.start();
     const sub = await (await this.store()).getCurrentSub();
+    if (account !== undefined && sub !== account) throw new AuthRequiredError('account_changed');
     this.currentSub = sub;
     if (sub === undefined) {
       // ACCT-SWITCH: a sign-out under way settles it itself, once it has cleared

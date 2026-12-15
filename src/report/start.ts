@@ -45,11 +45,12 @@ export function startErrorReports(win: Window): () => void {
   void ready.then(
     (s) => {
       if (done) return;
-      const client = createClient(ReportService, createCoordinatorTransport(s.fetch));
+      // ACCT-SWITCH: each Submit only with the credentials of the account it is sent for (src/auth/dpopFetch.ts account)
+      const clientAs = (as: string) => createClient(ReportService, createCoordinatorTransport((input, init) => s.fetch(input, { ...init, account: as })));
       const { sub, account } = sessionAccounts(s);
       const made = createReportSender({
         db: () => s.localDb(),
-        submit: (request, options) => client.submit(request, options),
+        submit: (request, options, as) => clientAs(as).submit(request, options),
         sub,
         window: win,
         onOutcome: (id, outcome) => consent?.outcome(id, outcome),

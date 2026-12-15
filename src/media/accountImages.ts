@@ -12,6 +12,7 @@ import { ACCOUNT_WRITES_KEY, moveAccountEpoch } from '../local/accountWrites';
 import { forgetAccountRecents } from '../storage/accountRecents';
 import type { LocalDb } from '../storage/localDb';
 import { forgetReports } from '../report/drafts';
+import { moveAccountGeneration } from '../sw/accountGeneration';
 
 /** Every cache that holds an account's images or their records (IMG-FRESH-PERSIST: its last sync's too); never the workbox precache. */
 export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE, IMAGE_SYNC_CACHE];
@@ -95,6 +96,9 @@ export async function forgetAccountImages(device: ImageDevice): Promise<void> {
   moveAccountEpoch(device.localStorage);
   for (const key of ACCOUNT_LOCAL_KEYS) if (key !== ACCOUNT_WRITES_KEY) device.localStorage?.removeItem(key);
   const storage = device.caches;
+  // ACCT-SWITCH: the worker stores no image it was asked for before this point (src/sw/accountGeneration.ts). One that
+  // cannot be moved (quota) never stops the clear.
+  if (storage !== undefined) await moveAccountGeneration(storage).catch(() => undefined);
   if (storage !== undefined) await Promise.all(ACCOUNT_IMAGE_CACHES.map((name) => storage.delete(name)));
   if (device.indexedDB !== undefined) await forgetExpiryRows(device.indexedDB);
   device.localStorage?.removeItem(ACCOUNT_WRITES_KEY);

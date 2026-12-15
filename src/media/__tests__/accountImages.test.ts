@@ -4,6 +4,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { fakeCaches } from '../../test/fakeCaches';
 import { ACCOUNT_IMAGE_CACHES, ACCOUNT_LOCAL_KEYS, applyAccountCachePolicy, forgetAccountImages } from '../accountImages';
 import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE } from '../keptImages';
+import { ACCOUNT_GENERATION_CACHE } from '../../sw/accountGeneration';
 
 // IMG-FRESH-PERSIST F1: the record of the last completed sync is the account's, and goes with its image caches.
 describe('the record of the last completed sync', () => {
@@ -70,7 +71,8 @@ describe('applyAccountCachePolicy', () => {
       markAccountWrites('a');
       await applyAccountCachePolicy(null, null, { caches: storage, localStorage });
       expect([localStorage.getItem('fc-recent-searches'), localStorage.getItem('fc-account-writes')]).toEqual([null, null]);
-      expect([...storage.stores.keys()]).toEqual([]);
+      // only the device's account generation, moved on (ACCT-SWITCH)
+      expect([...storage.stores.keys()]).toEqual([ACCOUNT_GENERATION_CACHE]);
       // Forgotten with it: the next signed-out start keeps what a signed-out page then leaves.
       const again = await filled();
       await applyAccountCachePolicy(null, null, { caches: again, localStorage });
@@ -106,7 +108,7 @@ describe('forgetAccountImages', () => {
     const storage = fakeCaches();
     for (const name of [...ACCOUNT_IMAGE_CACHES, 'workbox-precache-v2-x', 'other']) await (await storage.open(name)).put(`https://x.test/${name}`, new Response('b'));
     await forgetAccountImages({ caches: storage });
-    expect([...storage.stores.keys()].sort()).toEqual(['other', 'workbox-precache-v2-x']);
+    expect([...storage.stores.keys()].sort()).toEqual([ACCOUNT_GENERATION_CACHE, 'other', 'workbox-precache-v2-x']);
   });
 
   it('removes the recent searches from localStorage and nothing else there', async () => {

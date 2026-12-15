@@ -6,6 +6,7 @@ import { CacheFirst } from 'workbox-strategies';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { API_NAVIGATION, isDerivativeRequest } from './sw/routes';
+import { accountGenerationPlugin } from './sw/accountGeneration';
 import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from './media/keptImages';
 
 declare const self: ServiceWorkerGlobalScope;
@@ -59,7 +60,12 @@ const browsed = new CacheFirst({
   cacheName: BROWSED_MEDIA_CACHE,
   matchOptions: IGNORE_VARY,
   fetchOptions: NO_STORE,
-  plugins: [new CacheableResponsePlugin({ statuses: [200] }), new ExpirationPlugin({ maxEntries: 200, purgeOnQuotaError: true })],
+  // ACCT-SWITCH: last, so it undoes what ExpirationPlugin booked for an answer the account changed under
+  plugins: [
+    new CacheableResponsePlugin({ statuses: [200] }),
+    new ExpirationPlugin({ maxEntries: 200, purgeOnQuotaError: true }),
+    accountGenerationPlugin(self.caches, self.indexedDB),
+  ],
 });
 registerRoute(isDerivativeRequest, async (options: { request: Request }) => {
   if ((await (await self.caches.open(WITHHELD_CACHE)).match(withheldKey(options.request.url))) !== undefined) return Response.error();

@@ -19,6 +19,8 @@ import {
   withheldKey,
 } from '../../media/keptImages';
 import type { LocalDb } from '../../storage/localDb';
+import { ACCOUNT_IMAGE_CACHES } from '../../media/accountImages';
+import { ACCOUNT_GENERATION_CACHE, readAccountGeneration } from '../../sw/accountGeneration';
 import { RECENT_SEARCHES_KEY } from '../../local/recentSearches';
 import { ACCOUNT_WRITES_KEY } from '../../local/accountWrites';
 import { localSession, type LocalSession } from '../../local/session';
@@ -322,6 +324,44 @@ describe('SHOWC-U6a: account images on a shared device', () => {
 
     storage.delete = deleteCache;
     await world.signIn(world.tab({ caches: storage }), SUB_B);
+    expect(leftovers(storage)).toEqual(NOTHING);
+  });
+
+  it('ACCT-SWITCH: the clear moves the worker’s account generation before it deletes any image cache; one it cannot move still clears', async () => {
+    const world = await World.create();
+    const storage = fakeCaches();
+    const tab = world.tab({ caches: storage });
+    await world.signIn(tab, SUB_A);
+    await seedAccountImages(storage);
+    const order: string[] = [];
+    const before = await readAccountGeneration(storage);
+    const open = storage.open.bind(storage);
+    const deleteCache = storage.delete.bind(storage);
+    storage.open = async (name: string) => {
+      const cache = await open(name);
+      if (name === ACCOUNT_GENERATION_CACHE) {
+        const put = cache.put.bind(cache);
+        cache.put = async (r, res) => {
+          order.push('generation');
+          return put(r, res);
+        };
+      }
+      return cache;
+    };
+    storage.delete = async (name: string) => {
+      order.push(`delete ${name}`);
+      return deleteCache(name);
+    };
+    await tab.signOut();
+    expect(order[0]).toBe('generation');
+    expect(order.filter((o) => o.startsWith('delete'))).toHaveLength(ACCOUNT_IMAGE_CACHES.length);
+    expect(await readAccountGeneration(storage)).not.toBe(before);
+
+    storage.open = async (name: string) => (name === ACCOUNT_GENERATION_CACHE ? Promise.reject(new DOMException('quota', 'QuotaExceededError')) : open(name));
+    const b = world.tab({ caches: storage });
+    await world.signIn(b, SUB_B);
+    await seedAccountImages(storage);
+    await b.signOut();
     expect(leftovers(storage)).toEqual(NOTHING);
   });
 

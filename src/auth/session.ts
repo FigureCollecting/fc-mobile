@@ -367,6 +367,8 @@ export class AuthSession implements DpopCredentials {
       body: JSON.stringify({ label: this.deps.deviceLabel ?? 'fc-mobile web' }),
       signal: AbortSignal.timeout(this.timeoutMs),
       enrolment: true,
+      // ACCT-SWITCH: as the key's own account only, so another account's deviceId never lands on this key's record
+      account: key.sub,
     });
     const body = (await res.json().catch(() => ({}))) as { deviceId?: unknown; enrolledAt?: unknown };
     if ((res.status !== 200 && res.status !== 201) || typeof body.deviceId !== 'string') throw new EnrolmentError(res.status);

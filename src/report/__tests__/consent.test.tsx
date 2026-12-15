@@ -731,6 +731,45 @@ describe('U5t signed out', () => {
     expect(q.consent.ask.value).toMatchObject({ id: b.id, state: 'ask' });
   });
 
+  // R1 (recheck): the same two on a page whose current() stays true (no localStorage, so no epoch to read), so #186's
+  // own guards are what hold: the owner check in answer() and the result's account in read()
+  async function pageThatSeesNoEpoch() {
+    const s = world.tab();
+    await s.start();
+    expect(s.sub()).toBe(SUB_A);
+    return { s, p: page(s) };
+  }
+
+  it("same page, current() true: an ask left over from A is not answered once this page's session reads B", async () => {
+    const a = await put();
+    const { s, p } = await pageThatSeesNoEpoch();
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toMatchObject({ id: a.id, state: 'ask' });
+    await otherTabSwitchesTo(SUB_B);
+    await tokenRequest(s);
+    expect([s.current(), s.sub()]).toEqual([true, SUB_B]);
+    await db.put('report_drafts', { ...a });
+    await p.consent.answer(true);
+    expect(await consentOf(a.id)).toBeNull();
+    expect(world.coord.reports).toEqual([]);
+  });
+
+  it("same page, current() true: A's result is dropped when the next read finds B, and B's own ask shows", async () => {
+    const d = await put();
+    const { s, p } = await pageThatSeesNoEpoch();
+    world.net.offline = true;
+    await p.consent.refresh();
+    await p.consent.answer(true);
+    expect(p.consent.ask.value).toMatchObject({ id: d.id, state: 'waiting' });
+    world.net.offline = false;
+    await otherTabSwitchesTo(SUB_B);
+    await tokenRequest(s);
+    expect([s.current(), s.sub()]).toEqual([true, SUB_B]);
+    const b = await put({ owner: SUB_B });
+    await p.consent.refresh();
+    expect(p.consent.ask.value).toMatchObject({ id: b.id, state: 'ask' });
+  });
+
   it('a result stays for the account it was shown for: a refresh by A keeps it', async () => {
     const d = await put();
     const p = page();

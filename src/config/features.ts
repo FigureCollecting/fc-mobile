@@ -21,10 +21,10 @@ export function diagIdsEnabled(): boolean {
 }
 
 /**
- * LGMOB-2 error reports (src/report/): capture, drafts kept on the device and their sender. Off unless
- * VITE_ERROR_REPORTS=true. No env file, the Dockerfile or a workflow sets it until the consent screens ship
- * (deploy/__tests__/errorReportsFlag.test.ts), so a web roll of other work ships none of it. Read at each call so a
- * test can stub it; a build fixes it.
+ * LGMOB-2 error reports (src/report/): capture, drafts kept on the device, their sender, the consent sheet and the
+ * Settings switch. Off unless VITE_ERROR_REPORTS=true. .env.production sets it (U3b), so the web image has them; no
+ * other env file, not the Dockerfile and no workflow set it (deploy/__tests__/errorReportsFlag.test.ts). Read at each
+ * call so a test can stub it; a build fixes it.
  */
 export function errorReportsEnabled(): boolean {
   return import.meta.env.VITE_ERROR_REPORTS === 'true';

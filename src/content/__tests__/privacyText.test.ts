@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { REPORT_TEXT } from '../../report/consentState';
 import { CONTACT_ADDRESS, PRIVACY, parsePrivacy, splitContact } from '../privacyText';
 
 const FILE = readFileSync(path.resolve(__dirname, '../privacy.md'), 'utf8');
@@ -77,6 +78,7 @@ describe('the privacy text (src/content/privacy.md)', () => {
       'Pictures',
       'Server logs',
       'Diagnostic ids',
+      'Error reports',
       'Where it is kept',
       'What we never do',
       'Getting an account',
@@ -125,8 +127,30 @@ describe('the privacy text (src/content/privacy.md)', () => {
     expect(logs).toMatch(/kept for 14 days, or less if it reaches its size limit/);
   });
 
-  it('is the version of 13 December 2026', () => {
-    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 13 December 2026.' }]);
+  it('is the version of 15 December 2026', () => {
+    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 15 December 2026.' }]);
+  });
+
+  // LGMOB-2 U3b (U8t): the error-report paragraph in the words Ross approved on 12-14 (Q1 a, as drafted), and Q2 a:
+  // the report is never called anonymous. Neither the paragraph nor the sheet and switch words promise a 14-day keep
+  // or "no account details" (the report is sent while signed in).
+  it('carries the approved error-report paragraph verbatim', () => {
+    expect(PRIVACY.sections.find((s) => s.heading === 'Error reports')!.blocks).toEqual([
+      {
+        kind: 'p',
+        text: "If the app hits an error, it can send us a short report: which screen, the error type and code, where in the app's code it happened, the app version, and the diagnostic ids above if they are on. It has nothing you typed. It is sent while you are signed in, so our servers log it like any other request. You choose each time, or turn on Always send in Settings. A report not sent within 14 days is deleted from your phone; a sent one is kept like the server logs above.",
+      },
+    ]);
+  });
+
+  it('never calls a report anonymous, nor promises a 14-day keep or no account details, in the page or the app words', () => {
+    expect(FILE).not.toMatch(/anonym/i);
+    const words = [section('Error reports'), JSON.stringify(Object.values(REPORT_TEXT).map((t) => (typeof t === 'function' ? t('R') : t)))];
+    for (const text of words) {
+      expect(text).not.toMatch(/anonym/i);
+      expect(text).not.toMatch(/kept for 14 days/i);
+      expect(text).not.toMatch(/no account details/i);
+    }
   });
 
   // Challenge round 1: sentences that were false or said less than is recorded. Each is pinned by what it must

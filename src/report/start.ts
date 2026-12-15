@@ -7,8 +7,9 @@
 // as nobody's only if nobody is signed in); if the session cannot start, it is dropped. At most REPORT_DEFERRED_CAP
 // wait at once. On a page that had not started the session yet (onboarding, fixture mode), a failure starts it early:
 // that is the same shared start() the page runs at boot (it applies the account cache policy and sets the status),
-// done once and only sooner, so nothing runs that the page would not run anyway. No UI: U3b's sheet and Settings
-// switch drive consent.
+// done once and only sooner, so nothing runs that the page would not run anyway. U3b: the consent controller
+// (consent.ts) is published in reportConsent for the sheet (ReportPrompt) and the Settings switch; it reads the drafts
+// again after each new draft and each change of the session's status.
 import { effect } from '@preact/signals';
 import { createClient } from '@connectrpc/connect';
 import { ReportService } from '@figurecollecting/fc-api-contract';
@@ -16,11 +17,14 @@ import type { AuthSession } from '../auth/session';
 import { createCoordinatorTransport } from '../api/transport';
 import { errorReportsEnabled } from '../config/features';
 import { configureReportCapture, installWindowCapture } from './capture';
+import { createReportConsent, type ReportConsentController } from './consent';
+import { reportConsent } from './consentState';
 import { createReportSender, type ReportSender } from './sender';
 
 export function startErrorReports(win: Window): () => void {
   if (!errorReportsEnabled()) return () => {};
   let sender: ReportSender | undefined;
+  let consent: ReportConsentController | undefined;
   let stopEffect: (() => void) | undefined;
   let done = false;
   const ready: Promise<AuthSession> = import('../auth').then(({ getAuthSession }) => getAuthSession());
@@ -31,7 +35,10 @@ export function startErrorReports(win: Window): () => void {
       await s.start();
       return s.sub();
     }),
-    onDraft: () => void sender?.drain(),
+    onDraft: () => {
+      void sender?.drain();
+      void consent?.refresh();
+    },
     storage: win.localStorage,
   });
   const stopWindow = installWindowCapture(win);
@@ -39,16 +46,23 @@ export function startErrorReports(win: Window): () => void {
     (s) => {
       if (done) return;
       const client = createClient(ReportService, createCoordinatorTransport(s.fetch));
-      sender = createReportSender({
+      const sub = () => (s.status.peek() === 'signed-in' ? s.sub() : undefined);
+      const made = createReportSender({
         db: () => s.localDb(),
         submit: (request, options) => client.submit(request, options),
-        sub: () => (s.status.peek() === 'signed-in' ? s.sub() : undefined),
+        sub,
         window: win,
+        onOutcome: (id, outcome) => consent?.outcome(id, outcome),
       });
+      sender = made;
+      consent = createReportConsent({ db: () => s.localDb(), sub, drain: () => made.drain() });
+      reportConsent.value = consent;
       stopEffect = effect(() => {
-        if (s.status.value === 'signed-in') void sender?.drain();
+        if (s.status.value === 'signed-in') void made.drain();
+        // a sign-in asks about its drafts (and nobody's); a sign-out takes the sheet and the switch away
+        void consent?.refresh();
       });
-      sender.start();
+      made.start();
     },
     () => undefined,
   );
@@ -58,5 +72,7 @@ export function startErrorReports(win: Window): () => void {
     stopEffect?.();
     stopWindow();
     sender?.stop();
+    consent?.stop();
+    if (reportConsent.peek() === consent) reportConsent.value = undefined;
   };
 }

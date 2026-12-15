@@ -117,6 +117,38 @@ describe('startErrorReports', () => {
     stop();
   });
 
+  it('U3b: publishes the consent for the sheet and the switch; a new draft is asked about once signed in; Send sends it; stop takes it away', async () => {
+    vi.stubEnv('VITE_ERROR_REPORTS', 'true');
+    const { startErrorReports } = await import('../start');
+    const { reportConsent } = await import('../consentState');
+    const { captureFailure } = await import('../capture');
+    expect(reportConsent.value).toBeUndefined();
+    const stop = startErrorReports(window);
+    await vi.waitFor(() => expect(reportConsent.value).toBeDefined());
+    const consent = reportConsent.value!;
+    // signed out: the signed-out draft waits, nothing is asked and the switch has no state
+    await captureFailure(new Error('x'), 'window');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(consent.ask.value).toBeUndefined();
+    expect(consent.always.value).toBeUndefined();
+    status.value = 'signed-in';
+    await vi.waitFor(() => expect(consent.ask.value?.state).toBe('ask'));
+    expect(consent.always.value).toBe(false);
+    // a new draft while one is asked about leaves the sheet on the first
+    const first = consent.ask.value!.id;
+    await captureFailure(new RangeError('y'), 'window');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(consent.ask.value!.id).toBe(first);
+    await consent.answer(true);
+    expect(fetchCalls).toEqual(['/api/coordinator.v1.ReportService/Submit']);
+    expect(consent.ask.value).toMatchObject({ id: first, state: 'sent' });
+    // signing out takes the switch's state away
+    status.value = 'signed-out';
+    await vi.waitFor(() => expect(consent.always.value).toBeUndefined());
+    stop();
+    expect(reportConsent.value).toBeUndefined();
+  });
+
   it('C34: a session that needs a sign-in again sends nothing, though it still names its account', async () => {
     vi.stubEnv('VITE_ERROR_REPORTS', 'true');
     status.value = 'reauth-required';

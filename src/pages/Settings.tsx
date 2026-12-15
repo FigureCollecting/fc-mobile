@@ -8,7 +8,8 @@ import { theme } from '../stores/theme';
 import type { Theme } from '../stores/theme';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { getCacheStats, clearAllCaches } from '../storage/cacheManager';
-import { LEGACY_SCREENS_ENABLED, diagIdsEnabled } from '../config/features';
+import { LEGACY_SCREENS_ENABLED, diagIdsEnabled, errorReportsEnabled } from '../config/features';
+import { REPORT_TEXT, reportConsent } from '../report/consentState';
 import { APP_VERSION } from '../config/version';
 import type { CacheStats } from '../storage/cacheManager';
 import { readStorageStatus, type StorageStatus } from '../pwa/storage';
@@ -152,6 +153,11 @@ export function Settings() {
   // Privacy: the Diagnostic ids choice, read from and written through src/auth/diagIds.ts
   const [diagIds, setDiagIdsShown] = useState(diagIdsOn);
   const [diagIdsKept, setDiagIdsKept] = useState(diagIdsSaved);
+
+  // LGMOB-2: error reports' Always send, the signed-in account's (src/report/consent.ts); none while signed out or in a
+  // build without error reports. Read from the signal, so another page's change or an account change shows here.
+  const reports = errorReportsEnabled() ? reportConsent.value : undefined;
+  const reportsAlways = reports?.always.value;
 
   // Another tab of the app saved a choice: show what this page now sends.
   useEffect(() => {
@@ -313,6 +319,21 @@ export function Settings() {
               <p class="settings__hint" id="settings-diag-ids-desc">{DIAG_IDS_TEXT.description}</p>
               <p class="settings__hint">{DIAG_IDS_TEXT.hint}</p>
               <p class="settings__hint" aria-live="polite">{!diagIdsKept && DIAG_IDS_TEXT.unsaved}</p>
+            </>
+          )}
+
+          {reportsAlways !== undefined && (
+            <>
+              <div class="settings__row">
+                <span class="settings__label" id="settings-report-always">{REPORT_TEXT.settingsLabel}</span>
+                <Toggle
+                  checked={reportsAlways}
+                  onChange={(v) => void reports?.setAlways(v)}
+                  labelledBy="settings-report-always"
+                  describedBy="settings-report-always-desc"
+                />
+              </div>
+              <p class="settings__hint" id="settings-report-always-desc">{REPORT_TEXT.settingsNote}</p>
             </>
           )}
 

@@ -292,6 +292,24 @@ describe('M10 the answers', () => {
     expect(timers.delays()).toEqual([]);
   });
 
+  it('U3b: tells onOutcome what each Submit came to; a listener that throws stops nothing', async () => {
+    const bad = await put({ consent: 'tapped' });
+    const good = await put({ consent: 'tapped' });
+    world.coord.reportAnswers.push({ status: 400, body: { code: 'invalid_argument', message: 'no' } });
+    const told: Array<[string, string]> = [];
+    await sender({
+      onOutcome: (id, outcome) => {
+        told.push([id, outcome]);
+        throw new Error('listener');
+      },
+    }).drain();
+    expect(told).toEqual([
+      [bad.id, 'dropped'],
+      [good.id, 'sent'],
+    ]);
+    expect(await remaining()).toEqual([]);
+  });
+
   it('INVALID_ARGUMENT deletes it and the drain goes on', async () => {
     const bad = await put({ consent: 'tapped' });
     const good = await put({ consent: 'tapped' });

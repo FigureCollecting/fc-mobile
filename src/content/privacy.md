@@ -1,6 +1,6 @@
 # Privacy
 
-Version of 13 December 2026.
+Version of 15 December 2026.
 
 ## Who runs this
 
@@ -67,6 +67,10 @@ We also keep one central copy of these logs so we can trace a problem. It is kep
 The app adds a random id to its requests to our own servers and to each change you make, so we can trace a problem. A new id is made for each sync, each online search or lookup, and each action (changes you make together share one). The id is made from nothing about your phone or your account, but our servers log it next to the request it arrived with, which they already link to your account. We use it only to find and fix faults, never for analytics or advertising. The id for a change stays on your phone with that change only until that change has synced. It is seen only by our services and, in transit, by our network provider (Cloudflare). You can turn it off in Settings, under Privacy, on each device; that stops new ids and removes them from every change on that device not yet sent, but not the normal log our servers keep of every request, which includes your account and IP address.
 
 If your device is set to a time zone in the EU, Norway, Iceland or Liechtenstein, or to one that names no place, the ids start off, and the app asks whether you want them on.
+
+## Error reports
+
+If the app hits an error, it can send us a short report: which screen, the error type and code, where in the app's code it happened, the app version, and the diagnostic ids above if they are on. It has nothing you typed. It is sent while you are signed in, so our servers log it like any other request. You choose each time, or turn on Always send in Settings. A report not sent within 14 days is deleted from your phone; a sent one is kept like the server logs above.
 
 ## Where it is kept
 

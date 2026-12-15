@@ -9,6 +9,7 @@ import { ToastContainer } from './components/ui/Toast';
 import { Onboarding } from './pages/Onboarding';
 import { Privacy } from './pages/Privacy';
 import { isFixtureMode } from './dev-fixtures/fixtures';
+import { errorReportsEnabled } from './config/features';
 import { UpdatePrompt } from './pwa/UpdatePrompt';
 import { UpdatedNotice } from './pwa/UpdatedNotice';
 
@@ -16,6 +17,8 @@ import { UpdatedNotice } from './pwa/UpdatedNotice';
 // factors; the session publishes the page's sync to the screens. Lazy, so the first paint does not
 // wait for it. Dev fixture mode runs fully offline with no session at all.
 const OidcSession = lazy(() => import('./components/auth/OidcSession'));
+// LGMOB-2: the error-report sheet (src/report/ReportPrompt.tsx), a lazy chunk, only in a build with error reports.
+const ReportPrompt = lazy(() => import('./report/ReportPrompt'));
 
 const ONBOARDING_KEY = 'onboarding_complete';
 
@@ -84,6 +87,11 @@ function AppInner() {
         </Suspense>
       )}
       <AppShell />
+      {errorReportsEnabled() && (
+        <Suspense fallback={null}>
+          <ReportPrompt />
+        </Suspense>
+      )}
     </>
   );
 }

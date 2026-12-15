@@ -17,6 +17,8 @@ const ISSUER = `${IDP}/application/o/fc-coordinator/`;
 const SUB_B = '7c4d2e90-1b3a-4f5e-8d6c-9a0b1c2d3e4f';
 const ACCOUNT_A = `Account ${E2E_SUB.slice(0, 8)}`;
 const ACCOUNT_B = `Account ${SUB_B.slice(0, 8)}`;
+/** The label of a figure of A's (synthetic). */
+const FIGURE_A = 'ZZFIGUREOFA';
 
 const b64url = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
 
@@ -56,7 +58,7 @@ const SHOWS_KEY = '__acct_switch_shows';
  */
 async function watchFrames(context: BrowserContext): Promise<void> {
   await context.addInitScript(
-    ([account, key]) => {
+    ([account, figure, key]) => {
       addEventListener('pageshow', (event) => {
         const t = performance.now();
         const shows = JSON.parse(sessionStorage.getItem(key!) ?? '[]') as Show[];
@@ -65,7 +67,8 @@ async function watchFrames(context: BrowserContext): Promise<void> {
         // sampled at each frame, after every pageshow listener (the app's included) has run
         const sample = () => {
           const hidden = getComputedStyle(document.documentElement).visibility === 'hidden';
-          show.frames.push([Math.round(performance.now() - t), !hidden && document.documentElement.outerHTML.includes(account!)]);
+          const html = document.documentElement.outerHTML;
+          show.frames.push([Math.round(performance.now() - t), !hidden && (html.includes(account!) || html.includes(figure!))]);
           sessionStorage.setItem(key!, JSON.stringify(shows));
           if (performance.now() - t < 3000) requestAnimationFrame(sample);
         };
@@ -73,7 +76,7 @@ async function watchFrames(context: BrowserContext): Promise<void> {
         requestAnimationFrame(sample);
       });
     },
-    [ACCOUNT_A, SHOWS_KEY],
+    [ACCOUNT_A, FIGURE_A, SHOWS_KEY],
   );
 }
 
@@ -98,7 +101,19 @@ async function signOutFromProfile(page: Page): Promise<void> {
   await page.locator('.sign-out-confirm__btn--danger').click();
 }
 
-/** A page of this origin with no app in it: the worker never answers /api, so it is answered here. */
+/**
+ * The coordinator (same origin, /api), answered here as e2e/add-search-create.spec.ts does: the device is enrolled, so the
+ * local store opens and the collection reads; every other call gets an empty answer.
+ */
+async function routeCoordinator(context: BrowserContext): Promise<void> {
+  await context.route('**/api/**', (route) => {
+    const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (new URL(route.request().url()).pathname === '/api/auth/devices') return json(201, { deviceId: '0f3a5c7e-9b1d-4f4a-8c8e-0b2d4f6a8c0e', enrolledAt: '2026-10-01T00:00:00.000000Z' });
+    return json(200, {});
+  });
+}
+
+/** A page of this origin with no app in it: the worker never answers /api, so it is answered here (after the coordinator route, so it wins). */
 const AWAY = '/api/__acct-switch-away';
 async function routeAway(context: BrowserContext): Promise<void> {
   await context.route(`**${AWAY}`, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>away</title><p>away' }));
@@ -152,50 +167,77 @@ test('A3: a Sign in tapped while the sign-out clears never replaces it: end-sess
   test.info().annotations.push({ type: 'taps during the sign-out', description: String(taps) });
 });
 
-test('A4: a page of A restored by Back after the account changed elsewhere paints no frame of A and ends signed out', async ({ page, context }, info) => {
+/** One of A's figures in the local store, as the sync engine writes its facets (the label is what the collection shows). */
+async function seedFigureOfA(page: Page): Promise<void> {
+  await page.evaluate(
+    async ({ sub, name }) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open('fc-mobile');
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const occ = 'a0000001-0000-4000-8000-000000000001';
+      const head = 'b0000001-0000-4000-8000-000000000001';
+      const st = { edited_at: '2026-09-26T07:00:00.000-05:00', tz: 'America/Chicago' };
+      const rows: [string, string, Record<string, unknown>, Record<string, string>][] = [
+        ['occ/head', `occ/${occ}/head`, { head_id: head, ...st }, { occ_id: occ, head_id: head }],
+        ['occ/status', `occ/${occ}/status`, { status: 'owned', ...st }, { occ_id: occ }],
+        ['uf/label', `uf/${head}/label`, { name, ...st }, { head_id: head }],
+      ];
+      const tx = db.transaction('facets', 'readwrite');
+      rows.forEach(([family, facet_key, payload, ids], i) => {
+        const v = { version: `2026-09-26T07:00:00.000000Z#000000000${i}#cccccccccccccccccccccccccccccccc`, op: 'upsert', payload: JSON.stringify(payload) };
+        tx.objectStore('facets').put({ sub, facet_key, family, ...ids, value: v, known: v, pending_id: null, overwritten: null });
+      });
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    },
+    { sub: E2E_SUB, name: FIGURE_A },
+  );
+}
+
+/** As a sign-out or sign-in elsewhere moves it, first and synchronously (src/local/accountWrites.ts ACCOUNT_EPOCH_KEY). */
+async function epochMoved(page: Page): Promise<void> {
+  await page.evaluate(() => localStorage.setItem('fc-account-epoch', String((Number(localStorage.getItem('fc-account-epoch')) || 0) + 1)));
+}
+
+test('A4: a page of A restored by Back after the account epoch moved elsewhere paints no frame of A and reloads', async ({ page, context }, info) => {
   onlyBfcache(info);
   await stubOffMachine(context);
+  await routeCoordinator(context);
   await routeAway(context);
   await watchFrames(context);
   await seedSignedIn(page);
   await controlled(page);
-  await page.goto('/profile');
-  await expect(page.getByText(ACCOUNT_A)).toBeVisible({ timeout: 15_000 });
+  await seedFigureOfA(page);
+  await page.goto('/');
+  await expect(page.getByText(FIGURE_A).first()).toBeVisible({ timeout: 15_000 });
   await page.waitForTimeout(500);
-  // An ordinary navigation to a page of this origin that runs no app (a running app page made Chromium evict the cached
-  // one: Circumstantial:IgnoreEventAndEvict): A's profile goes into the cache.
+  // An ordinary navigation to a page of this origin that runs no app: A's collection goes into the cache. Meanwhile a
+  // sign-out elsewhere moves the epoch, its first and synchronous step. Only the epoch is moved here: a store write while
+  // the page sits in the cache made Chromium evict it in 8 of 9 runs (Circumstantial:IgnoreEventAndEvict), and the page
+  // it did restore showed no A even at develop, so the store's rows stay A's and the reload brings A back (correctly).
   await page.goto(AWAY);
   await page.waitForTimeout(300);
-  // Meanwhile the device's account changes (as another page's sign-out leaves it: the auth rows gone, the epoch moved on),
-  // with no message on the app's channel (in Chromium a channel message evicts the cached page; in WebKit, unknown).
-  await page.evaluate(async (sub) => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('fc-mobile');
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction('auth', 'readwrite');
-      tx.objectStore('auth').delete(`tokens:${sub}`);
-      tx.objectStore('auth').delete('current');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    db.close();
-    localStorage.setItem('fc-account-epoch', String((Number(localStorage.getItem('fc-account-epoch')) || 0) + 1));
-  }, E2E_SUB);
+  await epochMoved(page);
   const before = (await shows(page)).length;
   const { reasons } = await notRestoredReasons(page);
   await page.goBack({ waitUntil: 'commit' });
-  // The page reloads into the device's account: signed out.
-  await expect(page.getByText('Sign in to sync your data')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText(ACCOUNT_A)).toHaveCount(0);
+  // Shown again (restored or not), then 1.5 s for the reload to come.
+  // (a read that meets the reload's navigation counts as not yet)
+  await expect.poll(async () => (await shows(page).catch(() => [])).length - before, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+  await page.waitForTimeout(1500);
   const after = (await shows(page)).slice(before);
-  // The precondition: the browser did restore A's page from the cache (else this test proves nothing).
-  const restore = after[0];
-  expect(restore?.persisted, JSON.stringify({ after, reasons })).toBe(true);
-  // No animation frame of the restored page painted A's account line, nor of the reload after it.
-  expect(after.map(framesWithA)).toEqual(after.map(() => []));
+  // The precondition: the browser did restore A's page from the cache (else this run proves nothing) ...
+  expect(after[0]?.persisted, `not restored: ${JSON.stringify(reasons)}`).toBe(true);
+  // ... and sampled its first frame at least (a background tab gets none, and no frames would hold no A).
+  expect(after[0]!.frames.length).toBeGreaterThanOrEqual(1);
+  // No animation frame of the restored page painted A's figure: it was hidden at once, then reloaded (a fresh document).
+  expect(framesWithA(after[0]), JSON.stringify(after[0])).toEqual([]);
+  expect(after.slice(1).map((s) => s.persisted)).toEqual([false]);
 });
 
 test('A4 (b): an ordinary Back with the account unchanged keeps the cache: restored, not reloaded, A shown', async ({ page, context }, info) => {

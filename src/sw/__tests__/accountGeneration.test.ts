@@ -101,6 +101,20 @@ describe('ACCT-SWITCH: the worker stores no image answered after the account cha
   });
 
   it("A6/A7: A's image asked before the switch and answered after it lands in neither the browsed cache nor the expiry book", async () => {
+    // every write to the browsed cache, so a refusal is told from a write undone after it
+    const puts: string[] = [];
+    const open = storage.open.bind(storage);
+    storage.open = async (name: string) => {
+      const cache = await open(name);
+      if (name !== BROWSED_MEDIA_CACHE) return cache;
+      const put = cache.put.bind(cache);
+      return Object.assign(Object.create(cache) as Cache, {
+        put: (req: RequestInfo | URL, res: Response) => {
+          puts.push(String(req instanceof Request ? req.url : req));
+          return put(req, res);
+        },
+      });
+    };
     const { done } = ask(browsedStrategy());
     await asked;
     // the page's clear (sign-out of A, sign-in of B) moves the generation while the answer is on the wire
@@ -109,6 +123,8 @@ describe('ACCT-SWITCH: the worker stores no image answered after the account cha
     await done;
     expect(await stored()).toEqual([]);
     expect(await expiryUrls()).toEqual([]);
+    // refused before it is written: never written, then undone
+    expect(puts).toEqual([]);
   });
 
   it('A7: a switch landing between the check and the put is undone: the entry and its expiry row go', async () => {
@@ -145,6 +161,20 @@ describe('ACCT-SWITCH: the worker stores no image answered after the account cha
     answer(image());
     await done;
     expect(await stored()).toEqual([]);
+  });
+
+  it('stores nothing when the generation cannot be read from the start either (unread is never equal to unread)', async () => {
+    const open = storage.open.bind(storage);
+    storage.open = async (name: string) => {
+      if (name === ACCOUNT_GENERATION_CACHE) throw new DOMException('quota', 'QuotaExceededError');
+      return open(name);
+    };
+    const { done } = ask(browsedStrategy());
+    await asked;
+    answer(image());
+    await done;
+    expect(await stored()).toEqual([]);
+    expect(await expiryUrls()).toEqual([]);
   });
 });
 

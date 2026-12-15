@@ -12,6 +12,7 @@ import { localRig, queryWrapper } from '../../local/__tests__/localHarness';
 import { localSession } from '../../local/session';
 import { headOf } from '../../sync/__tests__/engineSupport';
 import { fakeCaches } from '../../test/fakeCaches';
+import { PHOTO_CHOICES_KEY, __resetPhotoChoices, usePhotoChoices } from '../../media/photoChoice';
 
 const url = (c: string) => `https://images.figurecollecting.com/d/${c.repeat(64)}`;
 const images = () =>
@@ -55,5 +56,33 @@ describe('ACCT-SWITCH A8: the image answers are keyed by the account they were a
     const shownAtOnce = b.result.current !== undefined;
     await waitFor(() => expect(b.result.current).toBeDefined());
     expect({ askedAsB: r.clients.getProductImages.mock.calls.length - askedAsA, shownAtOnce }).toEqual({ askedAsB: 1, shownAtOnce: false });
+  });
+
+  it("['local', 'image'] with the same photo chosen by both accounts is asked again as B too", async () => {
+    // what the earlier tests' reads left held in this document goes, so the choices come from storage
+    __resetPhotoChoices();
+    for (const who of ['user-a', 'user-b']) localStorage.setItem(PHOTO_CHOICES_KEY(who), JSON.stringify({ [headOf(0)]: url('a') }));
+    try {
+      const r = await localRig();
+      let sub = 'user-a';
+      localSession.value = { ...r.session, sub: () => sub };
+      r.clients.getProductImages.mockImplementation(async () => images());
+      const wrapper = queryWrapper();
+      const read = () => ({ data: useProductImage(headOf(0)).data, chosen: usePhotoChoices().get(headOf(0)) });
+      const a = renderHook(read, { wrapper });
+      await waitFor(() => expect(a.result.current.data).toBeDefined());
+      expect(a.result.current.chosen).toBe(url('a'));
+      const askedAsA = r.clients.getProductImages.mock.calls.length;
+      a.unmount();
+      sub = 'user-b';
+      const b = renderHook(read, { wrapper });
+      const shownAtOnce = b.result.current.data !== undefined;
+      await waitFor(() => expect(b.result.current.data).toBeDefined());
+      expect(b.result.current.chosen).toBe(url('a'));
+      expect({ askedAsB: r.clients.getProductImages.mock.calls.length - askedAsA, shownAtOnce }).toEqual({ askedAsB: 1, shownAtOnce: false });
+    } finally {
+      for (const who of ['user-a', 'user-b']) localStorage.removeItem(PHOTO_CHOICES_KEY(who));
+      __resetPhotoChoices();
+    }
   });
 });

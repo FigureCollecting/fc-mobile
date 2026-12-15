@@ -722,6 +722,9 @@ describe('ACCT-SWITCH: a Sign in during a sign-out never replaces it', () => {
     device.release();
     await out;
     expect(paths(world.navigations.slice(before))).toEqual([END_SESSION]);
+    // refused as it is asked: it leaves no login pending either
+    const keys = (await (await world.inspect()).getAllKeys('auth')).map(String);
+    expect(keys.filter((k) => k.startsWith('pending:'))).toEqual([]);
   });
 
   it('A1: a sign-in already under way when the sign-out starts does not navigate after it', async () => {
@@ -780,6 +783,12 @@ describe('ACCT-SWITCH: a Sign in during a sign-out never replaces it', () => {
     // a token request of the page's sync during the clear is refused, but shows no Sign in either
     await expect(tab.fetch(compareUrl, compareInit())).rejects.toBeInstanceOf(AuthRequiredError);
     expect(tab.status.value).not.toBe('signed-out');
+    // ... and one that still finds the account current but its tokens gone (it read between the two deletes)
+    const db = await world.inspect();
+    await db.put('auth', { sub: SUB_A }, 'current');
+    await expect(tab.fetch(compareUrl, compareInit())).rejects.toBeInstanceOf(AuthRequiredError);
+    expect(tab.status.value).not.toBe('signed-out');
+    await db.delete('auth', 'current');
     device.release();
     await out;
     expect(atAnnounce).toEqual(['signed-in']);

@@ -17,9 +17,13 @@ test.beforeEach(({}, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium', 'runs in the chromium project');
 });
 
+/**
+ * axe in each theme. The theme is drawn from html[data-theme] (stores/theme.ts); it is set here on the page, not through
+ * the fc-theme setting, which is an account setting this device would then wait to sync (and the import waits for that).
+ */
 async function axeClean(page: Page, include: string): Promise<void> {
   for (const colorScheme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme });
+    await page.evaluate((theme) => document.documentElement.setAttribute('data-theme', theme), colorScheme);
     const result = await new AxeBuilder({ page }).include(include).analyze();
     expect(result.violations.map((v) => `${colorScheme} ${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
   }
@@ -49,7 +53,7 @@ test('a placeholder is queued for lookup on its tile, its page and Profile; an o
   await expect(page.getByText(/your own entry/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Move…' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove copy' })).toBeVisible();
-  await axeClean(page, '.figure-detail__header');
+  await axeClean(page, '.figure-detail__as-of--queued');
 
   await page.goto(`/figure/${OWN_ENTRY}`);
   await expect(page.getByText('Not in the catalogue: your own entry.')).toBeVisible({ timeout: 15_000 });

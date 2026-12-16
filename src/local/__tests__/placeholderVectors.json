@@ -1,0 +1,27 @@
+{
+  "about": "IMPORT-FILL U6a: placeholder heads ph('mfc', id) as fc-coordinator mints them (PLAN-2 5.U2A.1, the u2-proof ph() layout: tag fc1d0001, version 8, variant 10, the id in 56 bits). Compare byte for byte with fc-coordinator's golden vectors once U2A publishes them.",
+  "placeholders": [
+    { "id": "1", "head": "fc1d0001-0000-8000-8000-000000000001" },
+    { "id": "61092", "head": "fc1d0001-0000-8000-8000-00000000eea4" },
+    { "id": "1234567", "head": "fc1d0001-0000-8000-8012-00000000d687" },
+    { "id": "999999999", "head": "fc1d0001-0000-8003-8b9a-00000000c9ff" },
+    { "id": "2147483648", "head": "fc1d0001-0000-8008-8000-000000000000" },
+    { "id": "9999999999999999", "head": "fc1d0001-2386-8f26-8fc0-00000000ffff" }
+  ],
+  "notPlaceholders": [
+    { "why": "a spine product id (v4)", "head": "5eed0000-0000-4000-8000-00000000a001" },
+    { "why": "an app-minted label head (v5)", "head": "886313e1-3b8a-5372-9b90-0c9aee199e5d" },
+    { "why": "uppercase", "head": "FC1D0001-0000-8000-8000-00000000EEA4" },
+    { "why": "id 0 (off the MFC id shape)", "head": "fc1d0001-0000-8000-8000-000000000000" },
+    { "why": "id 10^16 (17 digits)", "head": "fc1d0001-2386-8f26-8fc1-000000000000" },
+    { "why": "the 56-bit maximum (17 digits)", "head": "fc1d0001-ffff-8fff-8fff-00000000ffff" },
+    { "why": "version 4 in the tag's place", "head": "fc1d0001-0000-4000-8000-00000000eea4" },
+    { "why": "variant not 10", "head": "fc1d0001-0000-8000-c000-00000000eea4" },
+    { "why": "padding not zero", "head": "fc1d0001-0000-8000-8000-10000000eea4" },
+    { "why": "another tag", "head": "fc1d0002-0000-8000-8000-00000000eea4" },
+    { "why": "a trailing space", "head": "fc1d0001-0000-8000-8000-00000000eea4 " },
+    { "why": "in braces", "head": "{fc1d0001-0000-8000-8000-00000000eea4}" },
+    { "why": "the tag alone", "head": "fc1d0001-" },
+    { "why": "empty", "head": "" }
+  ]
+}

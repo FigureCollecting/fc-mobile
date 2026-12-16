@@ -15,6 +15,7 @@ import { MoveSheet, type MoveTarget } from '../components/collection/MoveSheet';
 import { CopyList } from '../components/collection/CopyList';
 import { TAB_LABEL } from '../components/collection/holdings';
 import { SyncBadge, formatAsOf } from '../components/sync/SyncBadge';
+import { QUEUED_DETAIL } from '../components/sync/QueuedBadge';
 import { showToast } from '../stores/toast';
 import type { Disposal } from '../storage/userStore';
 import { Style } from '../styles/Style';
@@ -193,7 +194,7 @@ export function FigureDetail() {
             {figure.collectionStatus && <StatusBadge status={figure.collectionStatus} size="md" />}
             <SyncBadge sync={local.sync} asOf={local.asOf} id={`sync-${figure._id}`} />
           </div>
-          <p class="figure-detail__as-of">{local.hasCard ? `Facts ${local.factsAsOf === null ? 'of unknown date' : formatAsOf(local.factsAsOf)}` : local.label === undefined ? 'Details arrive with the next sync.' : 'Not in the catalogue: your own entry.'}</p>
+          <p class={`figure-detail__as-of${local.queued === true ? ' figure-detail__as-of--queued' : ''}`}>{local.hasCard ? `Facts ${local.factsAsOf === null ? 'of unknown date' : formatAsOf(local.factsAsOf)}` : local.queued === true ? QUEUED_DETAIL : local.label === undefined ? 'Details arrive with the next sync.' : 'Not in the catalogue: your own entry.'}</p>
         </div>
 
         {facts.some(([, v]) => v !== '') && (
@@ -408,6 +409,11 @@ const styles = `
     margin-top: var(--space-1);
     font-size: var(--font-xs);
     color: var(--text-tertiary);
+  }
+
+  /* IMPORT-FILL U6a: a sentence the member needs to read, so at body contrast in both themes */
+  .figure-detail__as-of--queued {
+    color: var(--text-secondary);
   }
 
   .figure-detail__hero-placeholder {

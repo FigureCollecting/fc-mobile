@@ -50,6 +50,13 @@ export function useCollectionCounts(): Record<CollectionTab, number> | undefined
   return useSnapshot(countKinds).data;
 }
 
+const countQueued = (s: Snapshot): number => new Set(s.figures.filter((f) => f.local.queued === true).map((f) => f._id)).size;
+
+/** IMPORT-FILL U6a: figures queued for lookup on MFC (imported rows with no card yet), each counted once whatever its tabs. */
+export function useQueuedCount(): number {
+  return useSnapshot(countQueued).data ?? 0;
+}
+
 const listCollections = (s: Snapshot): CollectionView[] => s.collections;
 
 /** The collections a copy can be filed in: the four defaults and every live user collection. */

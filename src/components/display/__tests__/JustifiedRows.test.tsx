@@ -204,6 +204,17 @@ describe('JustifiedRows on local figures (WK-15)', () => {
     expect(screen.getByRole('button', { name: 'Figure b' })).toHaveAttribute('aria-pressed', 'true');
   });
 
+  it('says on the plate, and to a screen reader, that an imported MFC row with no card yet is queued for lookup (IMPORT-FILL U6a)', () => {
+    const queued = local('q', { local: { headId: 'q', kind: 'owned', sync: 'known', asOf: null, queued: true } });
+    renderWithProviders(<JustifiedRows figures={[queued, local('b')]} density="compact" />);
+    const q = screen.getByRole('button', { name: 'Figure q' });
+    expect(q.querySelector('.jrows__plate')).toHaveTextContent('Queued for lookup on MFC');
+    expect(q).toHaveAccessibleDescription('Synced Queued for lookup on MFC');
+    const b = screen.getByRole('button', { name: 'Figure b' });
+    expect(b).not.toHaveTextContent(/Queued/);
+    expect(b).toHaveAccessibleDescription('Synced');
+  });
+
   it('marks nothing on a fixture figure, which has no local state', () => {
     renderWithProviders(<JustifiedRows figures={FIXTURE_FIGURES.slice(0, 1)} density="compact" />);
     const b = screen.getByRole('button', { name: FIXTURE_FIGURES[0]!.name });

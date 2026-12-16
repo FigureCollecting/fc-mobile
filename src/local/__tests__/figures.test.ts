@@ -144,6 +144,38 @@ describe('buildFigures', () => {
     });
   });
 
+  describe('a placeholder head: an imported MFC row the catalogue has no card for yet (IMPORT-FILL U6a)', () => {
+    const PH = 'fc1d0001-0000-8000-8000-00000000eea4'; // ph('mfc', '61092')
+    const labelRow = (head: string, fields: Record<string, unknown>) => row(ufFacetKey(head, 'label'), fields);
+
+    it('is marked queued, with or without its MFC title as a label, and keeps its label name', () => {
+      const [bare] = buildFigures(inputs(copy(O[0], PH, 'owned')));
+      expect(bare!.local).toMatchObject({ headId: PH, hasCard: false, queued: true });
+      const [titled] = buildFigures(inputs([...copy(O[0], PH, 'wished'), labelRow(PH, { name: 'Rem 1/7' })]));
+      expect(titled).toMatchObject({ name: 'Rem 1/7', local: { queued: true, label: { name: 'Rem 1/7' } } });
+    });
+
+    it('is named by its MFC id when the export gave it no title, not "Untitled figure"', () => {
+      const [bare] = buildFigures(inputs(copy(O[0], PH, 'owned')));
+      expect(bare!.name).toBe('MFC item 61092');
+      const [blank] = buildFigures(inputs([...copy(O[0], PH, 'owned'), labelRow(PH, { name: '' })]));
+      expect(blank!.name).toBe('MFC item 61092');
+    });
+
+    it('is no longer queued once a card answers for it', () => {
+      const [f] = buildFigures(inputs(copy(O[0], PH, 'owned'), [product(card(PH))]));
+      expect(f!.local.hasCard).toBe(true);
+      expect(f!.local.queued).toBeUndefined();
+    });
+
+    it('never marks a spine head, an own entry (labelled, v5) or a head with no card as queued (F12)', () => {
+      const facets = [...copy(O[0], H[0], 'owned'), ...copy(O[1], H[2], 'owned'), labelRow(H[2], { name: 'Mine' }), ...copy(O[2], 'fc1d0001-0000-8000-8000-000000000000', 'owned')];
+      const figures = buildFigures(inputs(facets));
+      expect(figures).toHaveLength(3);
+      for (const f of figures) expect(f.local.queued).toBeUndefined();
+    });
+  });
+
   it('names a figure whose card has no title by its character, then maker and scale, before "Untitled figure"', () => {
     const facets = [...copy(O[0], H[0], 'owned'), ...copy(O[1], H[1], 'owned')];
     const untitledCard = (head: string, extra: Record<string, unknown>) => card(head, { title: undefined, ...extra });

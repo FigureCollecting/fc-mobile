@@ -1,6 +1,7 @@
 import { useLocation } from 'wouter';
 import type { LocalMeta } from '../../local/figures';
 import { SyncBadge } from '../sync/SyncBadge';
+import { QueuedBadge } from '../sync/QueuedBadge';
 import type { Figure } from '@figurecollecting/fc-shared';
 import { StatusBadge } from '../ui/StatusBadge';
 import { Style } from '../../styles/Style';
@@ -36,7 +37,7 @@ export function GoToIcon() {
   );
 }
 
-type Shown = Figure & { local?: Pick<LocalMeta, 'headId' | 'kind' | 'sync' | 'asOf'> & Partial<Pick<LocalMeta, 'character'>> };
+type Shown = Figure & { local?: Pick<LocalMeta, 'headId' | 'kind' | 'sync' | 'asOf'> & Partial<Pick<LocalMeta, 'character' | 'queued'>> };
 
 /** Every field the figure has beyond the summary's badges (maker, scale, status, count), in reading order, as [label, value]; the ones it lacks are left out. */
 function fieldsOf(figure: Shown, photoFit?: PhotoFit): [string, string][] {
@@ -104,6 +105,7 @@ export function FigureDetailContent({ figure, index, total, onBeforeOpen, goTo }
         {figure.collectionStatus && <StatusBadge status={figure.collectionStatus} size="sm" />}
         {quantity > 1 && <span class="figure-viewer-sheet__count">×{quantity}</span>}
         {local !== undefined && <SyncBadge sync={local.sync} asOf={local.asOf} id={`viewer-sync-${figure._id}`} />}
+        {local?.queued === true && <QueuedBadge />}
         {/* the card's actions, on the badges' line where they fit and on their own below where not, together either way: the
             summary stays short enough to peek on the sideways cover (CARD-VIEW-1) */}
         {(goTo !== undefined || openCopies !== null) && (

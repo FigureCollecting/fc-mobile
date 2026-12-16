@@ -13,6 +13,7 @@ import type { FacetRecord, ProductRecord } from '../storage/records';
 import { buildView, effectiveTags, shownCopies, type CopyView, type LocalView } from '../sync/occurrences';
 import { readPayload } from '../sync/payload';
 import { cardName } from './cardName';
+import { isPlaceholderHead, placeholderMfcId } from './placeholder';
 
 export type ItemSync = 'known' | 'pending' | 'offline-stale';
 export type UfField = 'score' | 'note' | 'wishability';
@@ -63,6 +64,8 @@ export interface LocalMeta {
   uf: { score?: UfValue<number>; note?: UfValue<string>; wishability?: UfValue<number> };
   /** The figure's label, shown only while it has no card: a card always wins, and the label is kept, hidden. */
   label?: FigureLabel;
+  /** IMPORT-FILL U6a: an imported MFC row the catalogue has no card for yet (a placeholder head), being looked up. */
+  queued?: true;
   /** Where a new write of each uf field goes. */
   ufTarget: Record<UfField, string>;
 }
@@ -177,6 +180,13 @@ function model(input: FigureInputs, built?: LocalView): Model {
 /** The name a label shows: its title, with its edition in parentheses when it has one. */
 const labelName = (label: FigureLabel): string => (label.edition === undefined ? label.name : `${label.name} (${label.edition})`);
 
+/** The name of a figure with no card: its label, else its MFC id for a placeholder (an export without a Title column), else the card fallback. */
+function uncardedName(d: string, label: FigureLabel | undefined): string {
+  if (label !== undefined) return labelName(label);
+  const mfcId = placeholderMfcId(d);
+  return mfcId === null ? cardName(undefined) : `MFC item ${mfcId}`;
+}
+
 function toFigure(m: Model, d: string, kind: OccurrenceStatus, copies: CopyView[], counted: CopyView[]): LocalFigure {
   const product = m.product(d);
   const card = product?.card;
@@ -194,7 +204,7 @@ function toFigure(m: Model, d: string, kind: OccurrenceStatus, copies: CopyView[
 
   const figure: LocalFigure = {
     _id: d,
-    name: label === undefined ? cardName(card) : labelName(label),
+    name: card === undefined ? uncardedName(d, label) : cardName(card),
     manufacturer: card?.manufacturer?.value ?? label?.maker ?? '',
     scale: card?.scale?.value ?? label?.scale ?? '',
     userId: m.sub,
@@ -218,6 +228,7 @@ function toFigure(m: Model, d: string, kind: OccurrenceStatus, copies: CopyView[
     },
   };
   if (label !== undefined) figure.local.label = label;
+  if (card === undefined && isPlaceholderHead(d)) figure.local.queued = true;
   if (card?.kind !== undefined) figure.local.productKind = card.kind;
   if (COLLECTION_STATUSES.has(kind)) figure.collectionStatus = kind as CollectionStatus;
   if (card?.series?.value) figure.origin = card.series.value;

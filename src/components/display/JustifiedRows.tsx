@@ -10,6 +10,7 @@ import { useVirtualizer } from '../../hooks/useVirtualizer';
 import { useScrollParent } from '../../hooks/useScrollParent';
 import { Style } from '../../styles/Style';
 import { SyncBadge } from '../sync/SyncBadge';
+import { QueuedBadge } from '../sync/QueuedBadge';
 import type { LocalMeta } from '../../local/figures';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
 
@@ -28,7 +29,7 @@ interface JustifiedRowsProps {
 }
 
 /** The local-store state of an item (src/local/figures.ts); fixture figures have none. */
-const localOf = (figure: Figure): Pick<LocalMeta, 'kind' | 'sync' | 'asOf'> | undefined =>
+const localOf = (figure: Figure): Pick<LocalMeta, 'kind' | 'sync' | 'asOf' | 'queued'> | undefined =>
   (figure as Figure & { local?: LocalMeta }).local;
 
 /**
@@ -88,6 +89,8 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
               const local = localOf(item.figure);
               const quantity = item.figure.quantity ?? 1;
               const badgeId = local === undefined ? undefined : `sync-${item.figure._id}-${local.kind}`;
+              // IMPORT-FILL U6a: a placeholder has no card, so no image: its plate says it is queued for lookup
+              const queuedId = local?.queued === true && !shownUrl(item.figure) ? `queued-${item.figure._id}-${local.kind}` : undefined;
               return (
                 <button
                   key={item.figure._id}
@@ -97,7 +100,7 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                   data-index={item.index}
                   data-sync={local?.sync}
                   data-quantity={local === undefined ? undefined : quantity}
-                  aria-describedby={badgeId}
+                  aria-describedby={queuedId === undefined ? badgeId : `${badgeId} ${queuedId}`}
                   aria-pressed={isSelected === undefined ? undefined : isSelected(item.figure)}
                   onClick={onSelect ? () => onSelect(item.figure, item.index) : undefined}
                 >
@@ -106,6 +109,7 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                   ) : (
                     // A placeholder plate (MG-2): no image anywhere, so the figure's name.
                     <span class="jrows__plate" aria-hidden="true">
+                      {queuedId !== undefined && <QueuedBadge id={queuedId} />}
                       <span class="jrows__plate-name">{item.figure.name}</span>
                       {item.figure.manufacturer && <span class="jrows__plate-mfr">{item.figure.manufacturer}</span>}
                     </span>
@@ -204,6 +208,10 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
           text-align: left;
           background: linear-gradient(180deg, var(--surface-tertiary), var(--surface-secondary));
           overflow: hidden;
+        }
+
+        .jrows__plate .queued-badge {
+          align-self: flex-start;
         }
 
         .jrows__plate-name {

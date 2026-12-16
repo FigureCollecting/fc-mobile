@@ -22,6 +22,7 @@ import {
   checkCabinetProfile,
   checkCabinetRegistry,
   unverifiedFields,
+  CASE_PAIR_GAP_MM,
   adjacencyGapMm,
   buyLink,
   sideOverhangMm,
@@ -547,9 +548,9 @@ describe('footprint, adjacency gap and buy link (Ross 2026-10-11)', () => {
   const splayed = (widthMm: number, depthMm = 450, frontOverhangMm = 50) =>
     box({ footprint: { widthMm, depthMm, frontOverhangMm } });
 
-  it('a cabinet without a footprint stands on its own body: no overhang, no gap', () => {
+  it('a cabinet without a footprint stands on its own body: no overhang, and the pair gap beside another', () => {
     expect(sideOverhangMm(box())).toBe(0);
-    expect(adjacencyGapMm(box(), box())).toBe(0);
+    expect(adjacencyGapMm(box(), box())).toBe(CASE_PAIR_GAP_MM);
   });
 
   it('splayed legs reach half the extra footprint width out on each side; two such cabinets keep both apart', () => {

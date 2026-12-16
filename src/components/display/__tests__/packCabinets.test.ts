@@ -16,7 +16,7 @@ import {
 import { UNMATTED_META } from '../displayMeta';
 import { propertySeed } from '../../../test/propertySeed';
 import { TALL_ON_OPENED_TOPS, TALL_SHELF_REMOVAL_DEFAULT } from '../caseInterim';
-import { DEFAULT_CLEARANCE_MM, DETOLF_PAIR_GAP_MM, FIT_EPSILON_MM, clearHeightsMm, inchesToMm, liftOutShelves, stableLayout, withClearance, withShelfLayout } from '../cabinetProfile';
+import { DEFAULT_CLEARANCE_MM, CASE_PAIR_GAP_MM, FIT_EPSILON_MM, clearHeightsMm, inchesToMm, liftOutShelves, stableLayout, withClearance, withShelfLayout } from '../cabinetProfile';
 
 /** The rules before CASE-FB2a and FB2b: tall figures on the first top from the shelf cursor on, no shelf taken out. */
 const AS_BEFORE = { tallOnOpenedTops: false, shelfRemoval: false } as const;
@@ -282,20 +282,21 @@ describe('packCabinets', () => {
 });
 
 describe('wallLayout (side by side, the adjacency gap between neighbours)', () => {
-  it('stands two KLINGSBOs 95 mm apart, a Detolf 47.5 mm from a KLINGSBO and touching the rack', () => {
+  it('stands two KLINGSBOs 95 mm apart, a Detolf 47.5 mm from a KLINGSBO and the pair gap from the rack', () => {
+    const gap = CASE_PAIR_GAP_MM;
     const wall = wallLayout([IKEA_KLINGSBO, IKEA_KLINGSBO, IKEA_DETOLF, OPEN_STEEL_RACK]);
     expect(wall.cabinets.map((c) => [c.leftMm, c.rightMm])).toEqual([
       [0, 450],
       [545, 995],
       [1042.5, 1472.5],
-      [1472.5, 1472.5 + 914.4],
+      [1472.5 + gap, 1472.5 + gap + 914.4],
     ]);
-    expect(wall.cabinets.map((c) => c.centerMm)).toEqual([225, 770, 1257.5, 1472.5 + 457.2]);
-    expect(wall.cabinets.map((c) => c.gapBeforeMm)).toEqual([0, 95, 47.5, 0]);
+    expect(wall.cabinets.map((c) => c.centerMm)).toEqual([225, 770, 1257.5, 1472.5 + gap + 457.2]);
+    expect(wall.cabinets.map((c) => c.gapBeforeMm)).toEqual([0, 95, 47.5, gap]);
   });
 
-  it('stands Detolfs DETOLF_PAIR_GAP_MM apart (Ross 2026-11-15): each one after the first widens the wall by 430 mm and the gap', () => {
-    const gap = DETOLF_PAIR_GAP_MM;
+  it('stands Detolfs CASE_PAIR_GAP_MM apart (Ross 2026-11-15): each one after the first widens the wall by 430 mm and the gap', () => {
+    const gap = CASE_PAIR_GAP_MM;
     const three = wallLayout([IKEA_DETOLF, IKEA_DETOLF, IKEA_DETOLF]);
     expect(three.cabinets.map((c) => c.gapBeforeMm)).toEqual([0, gap, gap]);
     three.cabinets.forEach((c, i) => {
@@ -309,10 +310,11 @@ describe('wallLayout (side by side, the adjacency gap between neighbours)', () =
     }
   });
 
-  it('keeps every mixed pair as it was: a Detolf 47.5 mm from a KLINGSBO and touching the rack, either side', () => {
+  it('stands a mixed wall apart: 47.5 mm beside a KLINGSBO, the pair gap between Detolfs and racks (Ross 2026-12-16)', () => {
+    const gap = CASE_PAIR_GAP_MM;
     const wall = wallLayout([IKEA_DETOLF, IKEA_KLINGSBO, IKEA_DETOLF, OPEN_STEEL_RACK, IKEA_DETOLF, IKEA_DETOLF]);
-    expect(wall.cabinets.map((c) => c.gapBeforeMm)).toEqual([0, 47.5, 47.5, 0, 0, DETOLF_PAIR_GAP_MM]);
-    expect(wallLayout([OPEN_STEEL_RACK, OPEN_STEEL_RACK]).cabinets[1].gapBeforeMm).toBe(0);
+    expect(wall.cabinets.map((c) => c.gapBeforeMm)).toEqual([0, 47.5, 47.5, gap, gap, gap]);
+    expect(wallLayout([OPEN_STEEL_RACK, OPEN_STEEL_RACK]).cabinets[1].gapBeforeMm).toBe(gap);
   });
 
   it("reaches out to the first and last cabinet's feet", () => {

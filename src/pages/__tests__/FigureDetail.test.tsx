@@ -64,6 +64,51 @@ describe('FigureDetail page', () => {
     expect(await statuses(r)).toEqual(['owned']);
   });
 
+  describe('IMPORT-FILL U6a: an imported MFC row the catalogue has no card for yet (a placeholder head)', () => {
+    const PH = 'fc1d0001-0000-8000-8000-00000000eea4';
+    const OCC = 'a0000001-0000-4000-8000-000000000001';
+
+    async function openPlaceholder(): Promise<LocalRig> {
+      const r = await localRig();
+      r.server.write([
+        { facetKey: ufFacetKey(PH, 'label'), version: serverVersion(T0 - 60_000, 1), op: SyncOp.UPSERT, payload: JSON.stringify({ name: 'Rem: Crystal Dress', ...STAMP }) },
+        { facetKey: occFacetKey(OCC, 'head'), version: serverVersion(T0 - 60_000, 2), op: SyncOp.UPSERT, payload: JSON.stringify({ head_id: PH, ...STAMP }) },
+        { facetKey: occFacetKey(OCC, 'status'), version: serverVersion(T0 - 60_000, 3), op: SyncOp.UPSERT, payload: JSON.stringify({ status: 'owned', ...STAMP }) },
+      ]);
+      await r.engine.trigger('manual');
+      renderWithProviders(<FigureDetail />, { initialPath: `/figure/${PH}` });
+      await screen.findByRole('heading', { level: 1 });
+      return r;
+    }
+
+    it('says it is queued for lookup on MFC, never that it is the user\'s own entry', async () => {
+      await openPlaceholder();
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Rem: Crystal Dress');
+      expect(screen.getByText('Queued for lookup on MFC; details fill in when it arrives.')).toBeInTheDocument();
+      expect(screen.queryByText(/your own entry/)).toBeNull();
+    });
+
+    it('can still be moved and removed like any figure', async () => {
+      const r = await openPlaceholder();
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('button', { name: 'Move…' }));
+      await user.click(await screen.findByRole('button', { name: 'Wished' }));
+      await waitFor(async () => expect(await statuses(r)).toEqual(['wished']));
+      await user.click(await screen.findByRole('button', { name: 'Remove copy' }));
+      await waitFor(async () => expect(await statuses(r)).toEqual([]));
+    });
+
+    it('can still have its score and note edited, under its own head', async () => {
+      const r = await openPlaceholder();
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('button', { name: 'Edit' }));
+      const sheet = await screen.findByRole('form', { name: 'Edit figure' });
+      await user.selectOptions(within(sheet).getByLabelText('Score'), '9');
+      await user.click(within(sheet).getByRole('button', { name: 'Save' }));
+      await waitFor(async () => expect(JSON.parse((await r.store.getFacet(ufFacetKey(PH, 'score')))!.value!.payload)).toMatchObject({ score: 9 }));
+    });
+  });
+
   it('GK2-IMPORT-2: a card that carries no as_of stamp says its facts are of unknown date', async () => {
     const r = await localRig();
     r.server.write([

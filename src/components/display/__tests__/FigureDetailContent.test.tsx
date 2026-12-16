@@ -122,6 +122,15 @@ describe('FigureDetailContent on a local figure (WK-15)', () => {
     expect(currentPath()).toBe('/figure/h1');
   });
 
+  it('badges an imported MFC row with no card yet as queued for lookup, and nothing else (IMPORT-FILL U6a)', () => {
+    const queued = { ...(local as object), local: { headId: 'h1', kind: 'owned', sync: 'known', asOf: null, queued: true } } as never;
+    const { unmount } = renderWithProviders(<FigureDetailContent figure={queued} index={0} total={1} />);
+    expect(screen.getByText('Queued for lookup on MFC')).toBeInTheDocument();
+    unmount();
+    renderWithProviders(<FigureDetailContent figure={local} index={0} total={1} />);
+    expect(screen.queryByText(/Queued for lookup/)).toBeNull();
+  });
+
   // CARD-VIEW-1 part 3 (Ross 10-25: "a go to button on card view"): in the card's action row, icon and text, a thumb's height
   describe('Go to', () => {
     it('stands in the row with the card\'s other actions, labelled "Go to" with its icon, and goes when tapped', async () => {

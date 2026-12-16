@@ -5,7 +5,7 @@ import { act, renderHook, screen, within } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { ImportMfcExportResponseSchema, SyncOp, importMarkerKey } from '@figurecollecting/fc-api-contract';
+import { ImportMfcExportResponseSchema, SyncOp, importMarkerKey, occFacetKey } from '@figurecollecting/fc-api-contract';
 
 vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
 
@@ -13,7 +13,7 @@ import { Import } from '../Import';
 import { renderWithProviders } from '../../test/testUtils';
 import { localRig, type LocalRig } from '../../local/__tests__/localHarness';
 import { localSession } from '../../local/session';
-import { headOf, serverVersion } from '../../sync/__tests__/engineSupport';
+import { STAMP, headOf, serverVersion } from '../../sync/__tests__/engineSupport';
 import { T0 } from '../../sync/__tests__/harness';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { IMPORT_MAX_BYTES } from '../../hooks/useMfcImport';
@@ -77,6 +77,40 @@ describe('Import page', () => {
     expect(within(result).getByText(/99999.*line 4.*no product/i)).toBeInTheDocument();
     // The import's transaction was pulled before the counts showed.
     expect(await r.store.getFacet(importMarkerKey('mfc'))).toBeDefined();
+  });
+
+  it('IMPORT-FILL U6a: says how many imported figures are queued for lookup on MFC, from the synced placeholders with no card', async () => {
+    const r = await localRig();
+    const PH = ['fc1d0001-0000-8000-8000-00000000eea4', 'fc1d0001-0000-8000-8012-00000000d687', 'fc1d0001-0000-8003-8b9a-00000000c9ff'];
+    const zero = '00000000000000000000000000000000';
+    r.clients.importMfcExport.mockImplementation(async () => {
+      // the import's one transaction: three rows MFC knows and the catalogue does not yet, one of them already carded
+      r.server.write(
+        PH.flatMap((head, i) => [
+          { facetKey: occFacetKey(`b000000${i}-0000-4000-8000-000000000001`, 'head'), version: serverVersion(T0, 800 + i * 2, zero), op: SyncOp.UPSERT, payload: JSON.stringify({ head_id: head, ...STAMP }) },
+          { facetKey: occFacetKey(`b000000${i}-0000-4000-8000-000000000001`, 'status'), version: serverVersion(T0, 801 + i * 2, zero), op: SyncOp.UPSERT, payload: JSON.stringify({ status: 'owned', ...STAMP }) },
+        ]),
+      );
+      return create(ImportMfcExportResponseSchema, { resolved: 0, added: 3, occurrencesAdded: 3, importNumber: 1 });
+    });
+    r.server.seedProducts([PH[2]!]);
+    renderWithProviders(<Import />, { initialPath: '/import' });
+    const user = userEvent.setup();
+    await pick(user);
+    await user.click(screen.getByRole('button', { name: 'Import' }));
+    const result = await screen.findByRole('region', { name: 'Import result' });
+    expect(await within(result).findByText('2 queued for lookup on MFC. They fill in by themselves.')).toBeInTheDocument();
+  });
+
+  it('IMPORT-FILL U6a: says nothing of a lookup after an import that queued none (today\'s server)', async () => {
+    const r = await localRig();
+    answering(r);
+    renderWithProviders(<Import />, { initialPath: '/import' });
+    const user = userEvent.setup();
+    await pick(user);
+    await user.click(screen.getByRole('button', { name: 'Import' }));
+    const result = await screen.findByRole('region', { name: 'Import result' });
+    expect(within(result).queryByText(/queued/i)).toBeNull();
   });
 
   it('links to the conflict review when the import left conflicts', async () => {

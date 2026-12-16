@@ -35,6 +35,7 @@ import {
 import { diagIdsClearDone, diagIdsClearPending } from '../auth/diagIds';
 import { originTracesMayLeave, withoutOriginTraces } from '../auth/originTraceGate';
 import { kActionTrace, newTraceId } from '../auth/trace';
+import { isPlaceholderHead } from '../local/placeholder';
 import type { LocalDb } from '../storage/localDb';
 import { clearOriginTraces } from '../storage/originTraces';
 import { CARD_SCHEMA_VERSION } from '../storage/records';
@@ -65,7 +66,10 @@ export const PRODUCT_TTL_JITTER_MS = 12 * 60 * 60 * 1000;
 export const UNRESOLVED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /**
  * SC-CARDS-QUIET: how long an UNLABELLED head the catalogue answered `unresolved` is left alone. Short: such a head may be
- * a real product whose card is not served yet, so its card should land soon, but not by asking on every pass.
+ * a real product whose card is not served yet, so its card should land soon, but not by asking on every pass. A
+ * placeholder head (IMPORT-FILL U6a: an imported MFC row being looked up) waits this long too, even with a label. Asks
+ * again go one batch of PRODUCT_BATCH a pass, oldest first, so a member with 5,000 placeholders costs each device at
+ * most 25 GetProducts an hour, spread over its passes.
  */
 export const UNKNOWN_RETRY_MS = 60 * 60 * 1000;
 
@@ -765,7 +769,8 @@ export class SyncEngine {
         const said = remembered[h];
         if (said !== undefined && (at === undefined || said >= at)) {
           // asked before: what the screens show meanwhile (a kept card or none) stays, so the ask is quiet
-          if (labelled.has(h) ? now - said >= UNRESOLVED_TTL_MS : this.unknownDue(h, now)) reask.push({ head: h, at: said });
+          // a placeholder head (IMPORT-FILL U6a) is being looked up, so it is asked like an unlabelled one, label or not
+          if (labelled.has(h) && !isPlaceholderHead(h) ? now - said >= UNRESOLVED_TTL_MS : this.unknownDue(h, now)) reask.push({ head: h, at: said });
         } else if (at !== undefined) {
           if (now - at >= cardTtlMs(h)) stale.push({ head: h, at });
         } else if (older.has(h)) {

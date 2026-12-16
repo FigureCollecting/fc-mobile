@@ -7,6 +7,8 @@ import { CollectionStats } from '../components/profile/CollectionStats';
 import { localSession } from '../local/session';
 import { useAuthPhase } from '../local/useLocal';
 import { useReview } from '../hooks/useReview';
+import { useQueuedCount } from '../hooks/useCollection';
+import { queuedCount } from '../components/sync/QueuedBadge';
 import { clearCache } from '../storage/figureCache';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { LEGACY_SCREENS_ENABLED } from '../config/features';
@@ -33,6 +35,7 @@ export function Profile() {
   const sub = localSession.value?.sub();
   const review = useReview().data;
   const toReview = review === undefined ? 0 : [...review.conflicts, ...review.divergences].filter((i) => i.answered === null).length;
+  const queued = useQueuedCount();
 
   const [signOutSheetOpen, setSignOutSheetOpen] = useState(false);
   const [cacheClearing, setCacheClearing] = useState(false);
@@ -148,7 +151,10 @@ export function Profile() {
                 <polyline points="17 8 12 3 7 8" />
                 <line x1="12" y1="3" x2="12" y2="15" />
               </svg>
-              <span>Import your MFC export</span>
+              <span class="profile__item-text">
+                <span>Import your MFC export</span>
+                {queued > 0 && <span class="profile__item-sub">{queuedCount(queued)}</span>}
+              </span>
             </div>
             <ChevronRight />
           </button>
@@ -501,6 +507,19 @@ const styles = `
     align-items: center;
     gap: var(--space-3);
     min-width: 0;
+  }
+
+  .profile__item-text {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
+    min-width: 0;
+  }
+
+  .profile__item-sub {
+    font-size: var(--font-xs);
+    color: var(--text-secondary);
   }
 
   .profile__item--gated {

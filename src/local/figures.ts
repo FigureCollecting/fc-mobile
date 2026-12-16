@@ -13,6 +13,7 @@ import type { FacetRecord, ProductRecord } from '../storage/records';
 import { buildView, effectiveTags, shownCopies, type CopyView, type LocalView } from '../sync/occurrences';
 import { readPayload } from '../sync/payload';
 import { cardName } from './cardName';
+import { isPlaceholderHead } from './placeholder';
 
 export type ItemSync = 'known' | 'pending' | 'offline-stale';
 export type UfField = 'score' | 'note' | 'wishability';
@@ -63,6 +64,8 @@ export interface LocalMeta {
   uf: { score?: UfValue<number>; note?: UfValue<string>; wishability?: UfValue<number> };
   /** The figure's label, shown only while it has no card: a card always wins, and the label is kept, hidden. */
   label?: FigureLabel;
+  /** IMPORT-FILL U6a: an imported MFC row the catalogue has no card for yet (a placeholder head), being looked up. */
+  queued?: true;
   /** Where a new write of each uf field goes. */
   ufTarget: Record<UfField, string>;
 }
@@ -218,6 +221,7 @@ function toFigure(m: Model, d: string, kind: OccurrenceStatus, copies: CopyView[
     },
   };
   if (label !== undefined) figure.local.label = label;
+  if (card === undefined && isPlaceholderHead(d)) figure.local.queued = true;
   if (card?.kind !== undefined) figure.local.productKind = card.kind;
   if (COLLECTION_STATUSES.has(kind)) figure.collectionStatus = kind as CollectionStatus;
   if (card?.series?.value) figure.origin = card.series.value;

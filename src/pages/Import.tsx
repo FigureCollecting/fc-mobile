@@ -3,6 +3,8 @@ import { useLocation } from 'wouter';
 import type { ImportMfcExportResponse } from '@figurecollecting/fc-api-contract';
 import { Header } from '../components/layout/Header';
 import { useMfcImport } from '../hooks/useMfcImport';
+import { useQueuedCount } from '../hooks/useCollection';
+import { queuedCount } from '../components/sync/QueuedBadge';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useAuthPhase } from '../local/useLocal';
 import { readFileAsText } from '../utils/fileReader';
@@ -52,6 +54,8 @@ export function Import() {
   const [exportDate, setExportDate] = useState(today);
   const importer = useMfcImport();
   const result = importer.data;
+  // IMPORT-FILL U6a: the member's imported rows the catalogue has no card for yet, as synced: each fills in by itself
+  const queued = useQueuedCount();
 
   const start = async (e: Event) => {
     e.preventDefault();
@@ -109,6 +113,7 @@ export function Import() {
                 </div>
               ))}
           </dl>
+          {queued > 0 && <p class="page-import__queued">{`${queuedCount(queued)}. They fill in by themselves.`}</p>}
           {result.conflictsPending > 0 && (
             <button type="button" class="page-import__go" onClick={() => setLocation('/review')}>
               {`Review ${result.conflictsPending} ${result.conflictsPending === 1 ? 'conflict' : 'conflicts'}`}
@@ -136,6 +141,7 @@ export function Import() {
           padding: var(--space-4) var(--space-page);
         }
         .page-import__intro,
+        .page-import__queued,
         .page-import__note {
           font-size: var(--font-sm);
           color: var(--text-secondary);

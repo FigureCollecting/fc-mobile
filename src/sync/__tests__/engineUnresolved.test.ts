@@ -4,7 +4,7 @@
 import { Code, ConnectError } from '@connectrpc/connect';
 import { SyncOp, occFacetKey, ufFacetKey } from '@figurecollecting/fc-api-contract';
 import { describe, expect, it } from 'vitest';
-import { PRODUCT_TTL_JITTER_MS, PRODUCT_TTL_MS, SyncEngine, UNKNOWN_RETRY_MS, UNRESOLVED_TTL_MS } from '../engine';
+import { PRODUCT_BATCH, PRODUCT_TTL_JITTER_MS, PRODUCT_TTL_MS, SyncEngine, UNKNOWN_RETRY_MS, UNRESOLVED_TTL_MS } from '../engine';
 import { STAMP, headOf, occOf, rig, seedCopies, serverVersion, type Rig } from './engineSupport';
 import { T0 } from './harness';
 
@@ -173,6 +173,66 @@ describe('the negative cache of unresolved heads', () => {
   it('keeps a card the catalogue has even when its sibling in the batch is unresolved', async () => {
     const r = await held();
     expect((await r.store.listProducts()).map((p) => p.head_id).sort()).toEqual([headOf(0), headOf(1)].sort());
+  });
+
+  // IMPORT-FILL U6a: a placeholder head (an imported MFC row the catalogue has no card for yet) is being looked up, so
+  // its card can land any hour: it is asked like an unlabelled head even when the import gave it a label.
+  describe('placeholder heads (fc1d0001-, IMPORT-FILL U6a)', () => {
+    const ph = (n: number): string => `fc1d0001-0000-8000-8000-${n.toString(16).padStart(12, '0')}`;
+
+    /** A copy of the placeholder `head`, with its MFC title as a label when `labelled`, as the import writes it. */
+    function holdPlaceholder(r: Rig, occ: number, head: string, counter: number, labelled = true): void {
+      if (labelled) r.server.write([{ facetKey: ufFacetKey(head, 'label'), version: serverVersion(T0 - 60_000, counter + 2), op: SyncOp.UPSERT, payload: JSON.stringify({ name: `MFC ${head.slice(-4)}`, ...STAMP }) }]);
+      r.server.write([
+        { facetKey: occFacetKey(occOf(occ), 'head'), version: serverVersion(T0 - 60_000, counter), op: SyncOp.UPSERT, payload: JSON.stringify({ head_id: head, ...STAMP }) },
+        { facetKey: occFacetKey(occOf(occ), 'status'), version: serverVersion(T0 - 60_000, counter + 1), op: SyncOp.UPSERT, payload: JSON.stringify({ status: 'owned', ...STAMP }) },
+      ]);
+    }
+
+    it('asks a labelled placeholder head again an hour later, not a week later, while a labelled own entry waits the week', async () => {
+      const r = await rig();
+      holdPlaceholder(r, 1, ph(61092), 100);
+      holdCopy(r, UNKNOWN, UNKNOWN, 200);
+      await r.engine.trigger('start');
+      expect(asks(r)).toEqual([[headOf(UNKNOWN), ph(61092)].sort()]);
+      r.clock.advance(UNKNOWN_RETRY_MS - 1);
+      await r.engine.trigger('manual');
+      expect(asks(r)).toHaveLength(1);
+      r.clock.advance(1);
+      await r.engine.trigger('manual');
+      expect(asks(r)).toEqual([[headOf(UNKNOWN), ph(61092)].sort(), [ph(61092)]]);
+    });
+
+    it('asks a labelled placeholder head at a new launch, and the card that lands ends the asking', async () => {
+      const r = await rig();
+      holdPlaceholder(r, 1, ph(61092), 100);
+      await r.engine.trigger('start');
+      r.server.seedProducts([ph(61092)]);
+      const launch = new SyncEngine({ store: async () => r.store, sync: r.server.sync, catalog: r.server.catalog, clock: r.clock, timers: r.timers, timeoutSignal: r.timeouts.signal, random: () => 0.5 });
+      await launch.trigger('start');
+      expect(r.server.count('getProducts')).toBe(2);
+      expect(await unresolved(r)).toEqual([]);
+      r.clock.advance(UNKNOWN_RETRY_MS);
+      await launch.trigger('manual');
+      expect(r.server.count('getProducts')).toBe(2);
+    });
+
+    it('asks a member with thousands one batch a pass, oldest first, each head at most once an hour', async () => {
+      const r = await rig();
+      const N = 250;
+      for (let i = 0; i < N; i++) holdPlaceholder(r, 1000 + i, ph(1 + i), 10_000 + i * 10);
+      const all = Array.from({ length: N }, (_, i) => ph(1 + i)).sort();
+      await r.engine.trigger('start');
+      expect(asks(r).flat().sort()).toEqual(all);
+      const loaded = asks(r).length;
+      r.clock.advance(UNKNOWN_RETRY_MS);
+      await r.engine.trigger('manual');
+      await r.engine.trigger('manual');
+      await r.engine.trigger('manual');
+      const again = asks(r).slice(loaded);
+      expect(again.map((b) => b.length)).toEqual([PRODUCT_BATCH, N - PRODUCT_BATCH]);
+      expect(again.flat().sort()).toEqual(all);
+    });
   });
 
   it('does not read an old sync meta with no memory as anything but empty', async () => {

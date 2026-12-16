@@ -41,6 +41,31 @@ describe('Profile page', () => {
     expect(screen.getByText(/import your mfc export/i)).toBeInTheDocument();
   });
 
+  it('says how many imported figures are queued for lookup on MFC, counting each figure once (IMPORT-FILL U6a)', async () => {
+    const r = await localRig();
+    await seedFigures(r, [{ title: 'A' }]);
+    const PH = ['fc1d0001-0000-8000-8000-00000000eea4', 'fc1d0001-0000-8000-8012-00000000d687'];
+    const occ = (i: number) => `a000000${i}-0000-4000-8000-000000000001`;
+    const stamp = { edited_at: '2026-12-15T21:00:00.000-06:00', tz: 'America/Chicago' };
+    const hold = (i: number, head: string, status: string) => [
+      { facetKey: `occ/${occ(i)}/head`, version: serverVersion(T0, 100 + i * 2, '00000000000000000000000000000000'), op: SyncOp.UPSERT, payload: JSON.stringify({ head_id: head, ...stamp }) },
+      { facetKey: `occ/${occ(i)}/status`, version: serverVersion(T0, 101 + i * 2, '00000000000000000000000000000000'), op: SyncOp.UPSERT, payload: JSON.stringify({ status, ...stamp }) },
+    ];
+    r.server.write([...hold(1, PH[0]!, 'owned'), ...hold(2, PH[0]!, 'wished'), ...hold(3, PH[1]!, 'ordered')]);
+    await r.engine.trigger('manual');
+    renderWithProviders(<Profile />, { initialPath: '/profile' });
+    const importItem = screen.getByRole('button', { name: /import your mfc export/i });
+    await waitFor(() => expect(importItem).toHaveTextContent('2 queued for lookup on MFC'));
+  });
+
+  it('says nothing of a lookup when no imported figure waits for one', async () => {
+    const r = await localRig();
+    await seedFigures(r, [{ title: 'A' }]);
+    renderWithProviders(<Profile />, { initialPath: '/profile' });
+    await waitFor(() => expect(document.querySelector('.collection-stats__count')?.textContent).toBe('1'));
+    expect(screen.getByRole('button', { name: /import your mfc export/i })).not.toHaveTextContent(/queued/i);
+  });
+
   it('links to the import review while items wait for an answer', async () => {
     const r = await localRig();
     await seedFigures(r, [{ title: 'A' }]);

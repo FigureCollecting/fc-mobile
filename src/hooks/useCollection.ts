@@ -57,7 +57,7 @@ export function useQueuedCount(): number {
   return useSnapshot(countQueued).data ?? 0;
 }
 
-const listCollections =(s: Snapshot): CollectionView[] => s.collections;
+const listCollections = (s: Snapshot): CollectionView[] => s.collections;
 
 /** The collections a copy can be filed in: the four defaults and every live user collection. */
 export function useCollections(): CollectionView[] {

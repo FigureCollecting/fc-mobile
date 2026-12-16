@@ -155,6 +155,13 @@ describe('buildFigures', () => {
       expect(titled).toMatchObject({ name: 'Rem 1/7', local: { queued: true, label: { name: 'Rem 1/7' } } });
     });
 
+    it('is named by its MFC id when the export gave it no title, not "Untitled figure"', () => {
+      const [bare] = buildFigures(inputs(copy(O[0], PH, 'owned')));
+      expect(bare!.name).toBe('MFC item 61092');
+      const [blank] = buildFigures(inputs([...copy(O[0], PH, 'owned'), labelRow(PH, { name: '' })]));
+      expect(blank!.name).toBe('MFC item 61092');
+    });
+
     it('is no longer queued once a card answers for it', () => {
       const [f] = buildFigures(inputs(copy(O[0], PH, 'owned'), [product(card(PH))]));
       expect(f!.local.hasCard).toBe(true);

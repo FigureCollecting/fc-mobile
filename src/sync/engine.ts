@@ -68,8 +68,8 @@ export const UNRESOLVED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
  * SC-CARDS-QUIET: how long an UNLABELLED head the catalogue answered `unresolved` is left alone. Short: such a head may be
  * a real product whose card is not served yet, so its card should land soon, but not by asking on every pass. A
  * placeholder head (IMPORT-FILL U6a: an imported MFC row being looked up) waits this long too, even with a label. Asks
- * again go one batch of PRODUCT_BATCH a pass, oldest first, so a member with 5,000 placeholders costs each device at
- * most 25 GetProducts an hour, spread over its passes.
+ * again go one batch of PRODUCT_BATCH a pass, oldest first, so a member with 5,000 placeholders costs each open tab
+ * at most 25 GetProducts an hour, spread over its passes (each tab's engine keeps its own ask times).
  */
 export const UNKNOWN_RETRY_MS = 60 * 60 * 1000;
 

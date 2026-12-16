@@ -151,10 +151,10 @@ test('A3: a Sign in tapped while the sign-out clears never replaces it: end-sess
   const sent: string[] = [];
   const aborted: string[] = [];
   page.on('request', (r) => {
-    if (r.isNavigationRequest() && r.url().startsWith(IDP)) sent.push(new URL(r.url()).pathname);
+    if (r.isNavigationRequest() && new URL(r.url()).origin === IDP) sent.push(new URL(r.url()).pathname);
   });
   page.on('requestfailed', (r) => {
-    if (r.url().startsWith(IDP)) aborted.push(new URL(r.url()).pathname);
+    if (new URL(r.url()).origin === IDP) aborted.push(new URL(r.url()).pathname);
   });
 
   // Tap Sign in the moment one is offered, until the page leaves for the sign-in server. Tapped from inside the page (a

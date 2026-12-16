@@ -135,7 +135,11 @@ describe('service worker wiring', () => {
     expect(cacheFirst.options.fetchOptions).toEqual({ cache: 'no-store' });
     expect(wb.CacheableResponsePlugin).toHaveBeenCalledWith({ statuses: [200] });
     expect(wb.ExpirationPlugin).toHaveBeenCalledWith({ maxEntries: 200, purgeOnQuotaError: true });
-    expect(cacheFirst.options.plugins).toEqual([wb.CacheableResponsePlugin.mock.instances[0], wb.ExpirationPlugin.mock.instances[0]]);
+    // ACCT-SWITCH: the account generation plugin last, so its undo runs after ExpirationPlugin booked the address
+    expect(cacheFirst.options.plugins.slice(0, 2)).toEqual([wb.CacheableResponsePlugin.mock.instances[0], wb.ExpirationPlugin.mock.instances[0]]);
+    expect(cacheFirst.options.plugins).toHaveLength(3);
+    const generation = cacheFirst.options.plugins[2] as Record<string, unknown>;
+    expect(Object.keys(generation).sort()).toEqual(['cacheDidUpdate', 'cacheWillUpdate', 'handlerWillStart']);
 
     const call = wb.registerRoute.mock.calls.find(([m]) => typeof m === 'function' && m !== undefined && (m as (c: unknown) => boolean)(ctx(`/d/${'ab'.repeat(32)}`, 'GET', 'https://images.figurecollecting.com')));
     expect(call).toBeDefined();

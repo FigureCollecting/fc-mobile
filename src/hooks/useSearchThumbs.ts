@@ -36,7 +36,8 @@ export function useSearchThumbs(heads: readonly string[]): ReadonlyMap<string, S
   const asked = [...new Set(heads)];
   const choiceKey = asked.filter((h) => choices.has(h)).map((h) => `${h}=${choices.get(h)}`).join(',');
   const query = useQuery<ReadonlyMap<string, SearchThumb>>({
-    queryKey: ['local', 'search-thumbs', asked.join(','), reachable, choiceKey],
+    // ACCT-SWITCH: the account it is asked as last (it reads that account's kept lists)
+    queryKey: ['local', 'search-thumbs', asked.join(','), reachable, choiceKey, session?.sub() ?? null],
     queryFn: async ({ signal, client }) => {
       hearKeptSyncs(client);
       const out = new Map<string, SearchThumb>();

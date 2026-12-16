@@ -39,8 +39,8 @@ export function useProductImage(headId: string | undefined) {
   const online = useOnlineStatus().value;
   const reachable = online && session?.engine.state.value.reachability !== 'unreachable';
   return useQuery<DerivativeImage | null>({
-    // the key a figure with no choice has always had; a choice adds itself
-    queryKey: chosen === undefined ? ['local', 'image', headId, reachable] : ['local', 'image', headId, reachable, chosen],
+    // the key a figure with no choice has always had; a choice adds itself. ACCT-SWITCH: the account it is asked as last
+    queryKey: chosen === undefined ? ['local', 'image', headId, reachable, session?.sub() ?? null] : ['local', 'image', headId, reachable, chosen, session?.sub() ?? null],
     queryFn: async ({ signal, client }) => {
       hearKeptSyncs(client);
       if (!reachable) return asDerivative(await keptImage(headId!, undefined, chosen === undefined ? undefined : new Map([[headId!, chosen]])));

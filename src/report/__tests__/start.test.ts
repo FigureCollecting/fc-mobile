@@ -11,6 +11,8 @@ import { openLocalDb, type LocalDb } from '../../storage/localDb';
 const status = signal<AuthStatus>('loading');
 let db: LocalDb;
 const fetchCalls: string[] = [];
+/** The account each fetch was pinned to (ACCT-SWITCH: a Submit only as the account it is sent for). */
+const fetchAccounts: Array<string | undefined> = [];
 /** Like AuthSession: sub() is undefined until start() has read the stored account. */
 let subOf: () => string | undefined = () => (status.peek() === 'signed-in' ? 'user-a' : undefined);
 let startGate: Promise<void> = Promise.resolve();
@@ -22,8 +24,11 @@ const session = {
     return status.peek();
   },
   localDb: () => Promise.resolve(db),
-  fetch: async (input: string) => {
+  // no other page changed the device's account (ACCT-SWITCH)
+  current: () => true,
+  fetch: async (input: string, init?: { account?: string }) => {
     fetchCalls.push(input);
+    fetchAccounts.push(init?.account);
     return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
   },
 };
@@ -37,6 +42,7 @@ beforeEach(async () => {
   subOf = () => (status.peek() === 'signed-in' ? 'user-a' : undefined);
   startGate = Promise.resolve();
   fetchCalls.length = 0;
+  fetchAccounts.length = 0;
   getAuthSession.mockClear();
   vi.stubEnv('VITE_BUILD_ID', 'sha-e774239');
 });
@@ -90,6 +96,7 @@ describe('startErrorReports', () => {
     expect(fetchCalls).toEqual([]);
     status.value = 'signed-in';
     await vi.waitFor(() => expect(fetchCalls).toEqual(['/api/coordinator.v1.ReportService/Submit']));
+    expect(fetchAccounts).toEqual(['user-a']);
     await vi.waitFor(async () => expect(await listDrafts(db)).toEqual([]));
     stop();
     const remove = vi.spyOn(window, 'removeEventListener');

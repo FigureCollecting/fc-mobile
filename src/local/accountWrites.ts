@@ -20,6 +20,39 @@ export function readAccountEpoch(storage: Storage | undefined): string | null {
   }
 }
 
+/** What moved the epoch: src/auth/restore.ts decides by it whether a page's own move spares its restore a reload. */
+export type AccountMove = 'sign-in' | 'sign-out' | 'clear';
+
+/** A move this page made itself: the epoch it moved to, and what moved it. */
+export interface OwnMove {
+  readonly epoch: string;
+  readonly kind: AccountMove;
+}
+
+/** ACCT-SWITCH: the last move this page made of each of its storages (each page has its own localStorage object). */
+const movedHere = new WeakMap<Storage, OwnMove>();
+
+/**
+ * Move the device's epoch on (every account clear first, and every sign-in and sign-out: ACCT-SWITCH); returns the new
+ * one, or null where localStorage cannot be written.
+ */
+export function moveAccountEpoch(storage: Storage | undefined, kind: AccountMove): string | null {
+  try {
+    const next = String((Number.parseInt(readAccountEpoch(storage) ?? '', 10) || 0) + 1);
+    if (storage === undefined) return null;
+    storage.setItem(ACCOUNT_EPOCH_KEY, next);
+    movedHere.set(storage, { epoch: next, kind });
+    return next;
+  } catch {
+    return null;
+  }
+}
+
+/** The last move this page itself made of `storage`, undefined if it never moved it (src/auth/restore.ts). */
+export function epochMovedHere(storage: Storage): OwnMove | undefined {
+  return movedHere.get(storage);
+}
+
 /** Mark the device as holding what `sub` wrote; nothing for a signed-out page (undefined). */
 export function markAccountWrites(sub: string | undefined): void {
   if (sub === undefined) return;

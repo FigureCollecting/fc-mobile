@@ -79,11 +79,23 @@ export function createBrowserSync(opts: BrowserSyncOptions): BrowserSync {
   const { session } = opts;
   const transport = opts.sync === undefined || opts.catalog === undefined ? createCoordinatorTransport(session.fetch) : undefined;
   const peers = opts.peers === undefined ? (browserShownPeers() ?? null) : opts.peers;
+  // ACCT-SWITCH: a pass's calls go only as the account whose store it opened (the DPoP fetch's account pin)
+  const bound = new Map<string, { sync: SyncCalls; catalog: CatalogCalls }>();
+  const as = (sub: string) => {
+    let calls = bound.get(sub);
+    if (calls === undefined) {
+      const pinned = createCoordinatorTransport((input, init) => session.fetch(input, { ...init, account: sub }));
+      calls = { sync: createClient(SyncService, pinned), catalog: createClient(CatalogService, pinned) };
+      bound.set(sub, calls);
+    }
+    return calls;
+  };
   const engine = new SyncEngine({
     store: storeProvider(session),
     localDb: () => session.localDb(),
     sync: opts.sync ?? createClient(SyncService, transport!),
     catalog: opts.catalog ?? createClient(CatalogService, transport!),
+    ...(opts.sync === undefined && opts.catalog === undefined ? { as } : {}),
     blocked: () => HELD_STATUSES.has(session.status.peek()),
     pollMs: IDLE_POLL_MS,
     // a cold launch's first probe may time out while the radio warms (OFFLINE-BANNER-1)

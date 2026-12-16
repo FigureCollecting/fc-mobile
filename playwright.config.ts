@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { SHOT_VIEWPORTS } from './e2e/caseViewports';
-import { HANDS_OFF_LAUNCH_OPTIONS } from './e2e/handsOff';
+import { HANDS_OFF_BFCACHE_LAUNCH_OPTIONS, HANDS_OFF_LAUNCH_OPTIONS } from './e2e/handsOff';
 import { e2eServers } from './e2e/e2eServers';
 
 // Each seat on a shared host serves its own ports (E2E_PORT, E2E_PROD_PORT) and never reuses a server it did not start.
@@ -33,6 +33,13 @@ export default defineConfig({
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'], channel: 'chromium-headless-shell', launchOptions: HANDS_OFF_LAUNCH_OPTIONS },
+    },
+    {
+      // ACCT-SWITCH: the back-forward cache on. Full Chromium (the headless shell never restores a page) with
+      // Playwright's --disable-back-forward-cache default taken off: the one ignoreDefaultArgs e2e/handsOff.ts allows.
+      name: 'chromium-bfcache',
+      testMatch: '**/account-switch.spec.ts',
+      use: { ...devices['Desktop Chrome'], channel: 'chromium', launchOptions: HANDS_OFF_BFCACHE_LAUNCH_OPTIONS },
     },
     {
       name: 'mobile-chromium',

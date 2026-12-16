@@ -87,6 +87,30 @@ export const HANDS_OFF_LAUNCH_ARGS: string[] = Object.freeze(handsOffLaunchArgs(
  */
 export const HANDS_OFF_LAUNCH_OPTIONS: { args: string[] } = Object.freeze({ args: HANDS_OFF_LAUNCH_ARGS });
 
+/** The one default arg a launch may take off Chromium's command line (ACCT-SWITCH): its back-forward cache comes back on. */
+const BFCACHE_OFF_SWITCH = '--disable-back-forward-cache';
+
+/**
+ * The launch options of the chromium-bfcache project (playwright.config.ts): HANDS_OFF_LAUNCH_OPTIONS' args, and
+ * ignoreDefaultArgs naming exactly BFCACHE_OFF_SWITCH, all frozen. The only ignoreDefaultArgs configBypasses and
+ * refuseLaunchBypasses allow.
+ */
+// hands-off-scan: the one allowed ignoreDefaultArgs (onlyBfcacheBack), beside the hands-off args themselves.
+export const HANDS_OFF_BFCACHE_LAUNCH_OPTIONS: { args: string[]; ignoreDefaultArgs: string[] } = Object.freeze({
+  args: HANDS_OFF_LAUNCH_ARGS,
+  ignoreDefaultArgs: Object.freeze([BFCACHE_OFF_SWITCH]) as string[],
+});
+
+/**
+ * Whether an ignoreDefaultArgs is the one allowed: a frozen array, not a Proxy, of one plain element,
+ * BFCACHE_OFF_SWITCH. Nothing that can answer this check one thing and the launch another passes.
+ */
+function onlyBfcacheBack(value: unknown): boolean {
+  if (!Array.isArray(value) || valueTypes.isProxy(value) || !Object.isFrozen(value) || value.length !== 1) return false;
+  const first = Object.getOwnPropertyDescriptor(value, '0');
+  return first !== undefined && 'value' in first && first.value === BFCACHE_OFF_SWITCH;
+}
+
 /** Chromium switches that replace the hands-off resolver rules, or send requests round them (a proxy looks hosts up itself). */
 const ROUND_THE_RULES = ['host-resolver-rules', 'host-rules', 'proxy-server', 'proxy-pac-url', 'proxy-auto-detect'];
 
@@ -171,6 +195,7 @@ export function configBypasses(config: { use?: ConfigUse; projects: { name?: str
     }
     for (const [key, value] of Object.entries(use?.launchOptions ?? {})) {
       if (value === undefined || READ_LAUNCH_OPTIONS.has(key)) continue;
+      if (key === 'ignoreDefaultArgs' && onlyBfcacheBack(value)) continue;
       found.push(`${where}: launchOptions.${key} ${key === 'ignoreDefaultArgs' ? IGNORES_ARGS : 'is a launch option the hands-off check does not read: pass HANDS_OFF_LAUNCH_OPTIONS itself'}`);
     }
   }
@@ -338,7 +363,7 @@ export function refuseLaunchBypasses(sources: readonly unknown[]): void {
     for (const [name, property] of Object.entries(Object.getOwnPropertyDescriptors(Object(options)))) {
       const why = LAUNCH_BYPASSES.get(name) ?? (name.startsWith(TEST_HOOK) ? 'is a Playwright test hook, which can send the launch to a browser elsewhere' : undefined);
       if (!('value' in property)) reasons.push(`${name} in this launch's options ${why ?? UNREADABLE}`);
-      else if (why !== undefined && property.value !== undefined) {
+      else if (why !== undefined && property.value !== undefined && !(name === 'ignoreDefaultArgs' && onlyBfcacheBack(property.value))) {
         reasons.push(`${name} in this launch's options ${why}`);
       } else if (name === 'channel' && typeof property.value === 'string' && BIDI_CHANNEL.test(property.value)) {
         reasons.push(`channel ${property.value} in this launch's options opens the browser over WebDriver BiDi, through a debugging port`);

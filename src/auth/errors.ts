@@ -1,9 +1,18 @@
-/** No usable session: signed out, or the refresh token is gone. Only an interactive sign-in helps. */
-export class AuthRequiredError extends Error {
-  readonly reason: 'signed_out' | 'reauth';
+const AUTH_REQUIRED_MESSAGE = {
+  signed_out: 'sign in to sync',
+  reauth: 'the session needs signing in again',
+  account_changed: 'the account this request was made for is no longer signed in here',
+} as const;
 
-  constructor(reason: 'signed_out' | 'reauth') {
-    super(reason === 'signed_out' ? 'sign in to sync' : 'the session needs signing in again');
+/**
+ * No usable session: signed out, or the refresh token is gone (only an interactive sign-in helps), or (ACCT-SWITCH) a
+ * request made for one account found another signed in at token time.
+ */
+export class AuthRequiredError extends Error {
+  readonly reason: 'signed_out' | 'reauth' | 'account_changed';
+
+  constructor(reason: 'signed_out' | 'reauth' | 'account_changed') {
+    super(AUTH_REQUIRED_MESSAGE[reason]);
     this.name = 'AuthRequiredError';
     this.reason = reason;
   }

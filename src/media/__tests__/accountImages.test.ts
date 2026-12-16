@@ -4,6 +4,8 @@ import { IDBFactory } from 'fake-indexeddb';
 import { fakeCaches } from '../../test/fakeCaches';
 import { ACCOUNT_IMAGE_CACHES, ACCOUNT_LOCAL_KEYS, applyAccountCachePolicy, forgetAccountImages } from '../accountImages';
 import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE } from '../keptImages';
+import { ACCOUNT_GENERATION_CACHE } from '../../sw/accountGeneration';
+import { CASE_PREFS_KEY, readCasePrefs } from '../../components/display/casePrefs';
 
 // IMG-FRESH-PERSIST F1: the record of the last completed sync is the account's, and goes with its image caches.
 describe('the record of the last completed sync', () => {
@@ -16,6 +18,35 @@ describe('the record of the last completed sync', () => {
     await (await storage.open(IMAGE_SYNC_CACHE)).put('http://localhost:3000/__fc/image-sync', new Response('{}'));
     await applyAccountCachePolicy('a', null, { caches: storage });
     expect(await storage.has(IMAGE_SYNC_CACHE)).toBe(false);
+  });
+});
+
+// ACCT-SWITCH A9: the ids of the last account's figures the do-not-fit chip was dismissed for are that account's
+describe('the case look on a shared device', () => {
+  const look = { pattern: 'ikea-detolf', ceilingMm: 2400, tabOrder: ['refine', 'info', 'view'], clearanceMm: 10, showEstimated: true, wall: 'seafoam' };
+  it('an account change keeps the device’s look and forgets the dismissed misfits (figure ids of the last account)', async () => {
+    const local = window.localStorage;
+    local.setItem(CASE_PREFS_KEY, JSON.stringify({ ...look, misfitsDismissed: ['head-of-a-1', 'head-of-a-2'] }));
+    await applyAccountCachePolicy('a', 'b', { localStorage: local });
+    const kept = JSON.parse(local.getItem(CASE_PREFS_KEY)!) as Record<string, unknown>;
+    expect({ ...kept, misfitsDismissed: kept.misfitsDismissed ?? [] }).toEqual({ ...look, misfitsDismissed: [] });
+    expect(readCasePrefs().misfitsDismissed).toEqual([]);
+    local.removeItem(CASE_PREFS_KEY);
+  });
+
+  it('a sign-out forgets them too; the same account again keeps them; unreadable or absent prefs are left as they are', async () => {
+    const local = window.localStorage;
+    local.setItem(CASE_PREFS_KEY, JSON.stringify({ ...look, misfitsDismissed: ['head-of-a-1'] }));
+    await applyAccountCachePolicy('a', 'a', { localStorage: local });
+    expect(readCasePrefs().misfitsDismissed).toEqual(['head-of-a-1']);
+    await applyAccountCachePolicy('a', null, { localStorage: local });
+    expect(readCasePrefs().misfitsDismissed).toEqual([]);
+    local.setItem(CASE_PREFS_KEY, 'not json');
+    await applyAccountCachePolicy('a', 'b', { localStorage: local });
+    expect(local.getItem(CASE_PREFS_KEY)).toBe('not json');
+    local.removeItem(CASE_PREFS_KEY);
+    await applyAccountCachePolicy('a', 'b', { localStorage: local });
+    expect(local.getItem(CASE_PREFS_KEY)).toBeNull();
   });
 });
 
@@ -70,7 +101,8 @@ describe('applyAccountCachePolicy', () => {
       markAccountWrites('a');
       await applyAccountCachePolicy(null, null, { caches: storage, localStorage });
       expect([localStorage.getItem('fc-recent-searches'), localStorage.getItem('fc-account-writes')]).toEqual([null, null]);
-      expect([...storage.stores.keys()]).toEqual([]);
+      // only the device's account generation, moved on (ACCT-SWITCH)
+      expect([...storage.stores.keys()]).toEqual([ACCOUNT_GENERATION_CACHE]);
       // Forgotten with it: the next signed-out start keeps what a signed-out page then leaves.
       const again = await filled();
       await applyAccountCachePolicy(null, null, { caches: again, localStorage });
@@ -106,7 +138,7 @@ describe('forgetAccountImages', () => {
     const storage = fakeCaches();
     for (const name of [...ACCOUNT_IMAGE_CACHES, 'workbox-precache-v2-x', 'other']) await (await storage.open(name)).put(`https://x.test/${name}`, new Response('b'));
     await forgetAccountImages({ caches: storage });
-    expect([...storage.stores.keys()].sort()).toEqual(['other', 'workbox-precache-v2-x']);
+    expect([...storage.stores.keys()].sort()).toEqual([ACCOUNT_GENERATION_CACHE, 'other', 'workbox-precache-v2-x']);
   });
 
   it('removes the recent searches from localStorage and nothing else there', async () => {

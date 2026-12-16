@@ -137,6 +137,22 @@ describe('useStorePrices', () => {
     expect(r.clients.compare).toHaveBeenCalledWith({ seed: { case: 'headId', value: FX_HEAD }, nowIso: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/) }, { signal: expect.any(AbortSignal), timeoutMs: STORES_TIMEOUT_MS });
   });
 
+  it('ACCT-SWITCH A8: an answer asked as one account is never shown to the next in the same document: it is asked again', async () => {
+    const r = await localRig();
+    let sub = 'user-a';
+    localSession.value = { ...r.session, sub: () => sub };
+    r.clients.compare.mockImplementation(async () => create(CompareResponseSchema, { resultJson: STORE_FIXTURES.threeStores.byHead }));
+    const wrapper = queryWrapper();
+    const a = renderHook(() => useStorePrices(FX_HEAD, []), { wrapper });
+    await waitFor(() => expect(a.result.current.data).toBeDefined());
+    a.unmount();
+    sub = 'user-b';
+    const b = renderHook(() => useStorePrices(FX_HEAD, []), { wrapper });
+    const shownAtOnce = b.result.current.data !== undefined;
+    await waitFor(() => expect(b.result.current.data).toBeDefined());
+    expect({ askedAsB: r.clients.compare.mock.calls.length - 1, shownAtOnce }).toEqual({ askedAsB: 1, shownAtOnce: false });
+  });
+
   it('offline: asks nothing and says so', async () => {
     const r = await localRig();
     setOnline(false);
@@ -187,7 +203,7 @@ describe('useStorePrices', () => {
     const wrapper = ({ children }: { children: ComponentChildren }) => <AppQueryProvider>{children}</AppQueryProvider>;
     const { result: h } = renderHook(() => useStorePrices(FX_HEAD, []), { wrapper });
     await waitFor(() => expect(h.current.data).toBeDefined());
-    expect(appQueryClient.getQueryCache().findAll({ queryKey: ['online', 'stores', FX_HEAD] })).toHaveLength(1);
+    expect(appQueryClient.getQueryCache().findAll({ queryKey: ['online', 'stores'] }).filter((q) => q.queryKey.includes(FX_HEAD))).toHaveLength(1);
     await new Promise((ok) => setTimeout(ok, 50));
     expect((await indexedDB.databases()).map((d) => d.name).sort()).toEqual(dbsBefore);
     expect({ ...localStorage }).toEqual(local);

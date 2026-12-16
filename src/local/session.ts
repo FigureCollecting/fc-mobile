@@ -11,7 +11,8 @@ import type { SyncEngine } from '../sync/engine';
 export interface OnlineClients {
   compare: Pick<Client<typeof CompareService>, 'compare'>;
   catalog: Pick<Client<typeof CatalogService>, 'getProducts' | 'getProductImages' | 'searchProducts'>;
-  import: Pick<Client<typeof ImportService>, 'importMfcExport'>;
+  /** ACCT-SWITCH: the import as one account only: it goes with that account's credentials, or is refused. */
+  import: (account: string) => Pick<Client<typeof ImportService>, 'importMfcExport'>;
 }
 
 export interface LocalSession {

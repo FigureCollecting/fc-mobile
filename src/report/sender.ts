@@ -52,7 +52,11 @@ interface Timers {
 
 export interface ReportSenderDeps {
   db: () => Promise<LocalDb>;
-  submit: (request: SubmitRequest, options: { signal?: AbortSignal; timeoutMs?: number }) => Promise<unknown>;
+  /**
+   * ACCT-SWITCH: `account` is the one this Submit is sent for; it goes only with that account's credentials, read at
+   * token time, and is refused (Unauthenticated: kept, as 'paused') once another account is signed in.
+   */
+  submit: (request: SubmitRequest, options: { signal?: AbortSignal; timeoutMs?: number }, account: string) => Promise<unknown>;
   /** The signed-in account that may send now; undefined sends nothing. */
   sub: () => string | undefined;
   now?: () => number;
@@ -197,7 +201,7 @@ export function createReportSender(deps: ReportSenderDeps): ReportSender {
     const auto = draft.consent !== 'tapped';
     if (auto) inFlight.set(controller, sub);
     try {
-      await deps.submit(request, { signal: controller.signal, timeoutMs: SUBMIT_TIMEOUT_MS });
+      await deps.submit(request, { signal: controller.signal, timeoutMs: SUBMIT_TIMEOUT_MS }, sub);
       return 'sent';
     } catch (err) {
       markReported(err);

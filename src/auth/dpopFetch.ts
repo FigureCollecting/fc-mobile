@@ -13,16 +13,23 @@ export const ENROL_PATH = '/api/auth/devices';
 /** A 401 whose Date moved the clock estimate this far was an iat rejection worth one retry. */
 const CLOCK_RETRY_MS = 3_000;
 
+/** Each takes the account a pinned request was made for (`account`), and then refuses unless it is the signed-in one. */
 export interface DpopCredentials {
-  accessToken(): Promise<string>;
+  accessToken(account?: string): Promise<string>;
   /** The signing key, enrolled first unless this call is the enrolment. */
-  deviceKey(enrolment: boolean): Promise<DeviceKeyRecord>;
-  refreshAfterReject(rejected: string): Promise<string>;
-  requireReauth(): Promise<void>;
+  deviceKey(enrolment: boolean, account?: string): Promise<DeviceKeyRecord>;
+  refreshAfterReject(rejected: string, account?: string): Promise<string>;
+  requireReauth(account?: string): Promise<void>;
 }
 
 export interface DpopRequestInit extends RequestInit {
   enrolment?: boolean;
+  /**
+   * ACCT-SWITCH: the account this request was made for (an error report it answered for). It goes only with that
+   * account's token and key, each read at token time, and is refused (AuthRequiredError 'account_changed') once
+   * another account is signed in on the device. Unset: the device's account at each read, as every sync call.
+   */
+  account?: string;
 }
 
 export type DpopFetch = (input: string, init?: DpopRequestInit) => Promise<Response>;
@@ -42,12 +49,12 @@ export function createDpopFetch(deps: DpopFetchDeps): DpopFetch {
   const appOrigin = new URL(deps.origin).origin;
 
   return async (input, init = {}) => {
-    const { enrolment = false, ...rest } = init;
+    const { enrolment = false, account, ...rest } = init;
     const url = new URL(input, deps.origin);
     const method = (rest.method ?? 'GET').toUpperCase();
     const htu = `${url.origin}${url.pathname}`;
-    let accessToken = await deps.credentials.accessToken();
-    const key = await deps.credentials.deviceKey(enrolment);
+    let accessToken = await deps.credentials.accessToken(account);
+    const key = await deps.credentials.deviceKey(enrolment, account);
     let nonceRetried = false;
     let refreshed = false;
     // Built once per call: a nonce or refresh retry is the same request again, on the same trace
@@ -94,10 +101,10 @@ export function createDpopFetch(deps: DpopFetchDeps): DpopFetch {
       }
       if (error === 'invalid_token' && !refreshed) {
         refreshed = true;
-        accessToken = await deps.credentials.refreshAfterReject(accessToken);
+        accessToken = await deps.credentials.refreshAfterReject(accessToken, account);
         continue;
       }
-      if (error === 'invalid_token') await deps.credentials.requireReauth();
+      if (error === 'invalid_token') await deps.credentials.requireReauth(account);
       return res;
     }
   };

@@ -4,6 +4,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  HANDS_OFF_BFCACHE_LAUNCH_OPTIONS,
   HANDS_OFF_DOMAINS,
   HANDS_OFF_LAUNCH_ARGS,
   HANDS_OFF_LAUNCH_OPTIONS,
@@ -1495,5 +1496,49 @@ describe('guardContext (the context every e2e fixture test gets)', () => {
       'hands-off requests the route guard did not abort: http://vndb.org/v11 (redirect from http://fc-redirector.test/go)',
     );
     expect(use).toHaveBeenCalledOnce();
+  });
+});
+
+// ACCT-SWITCH A10: the chromium-bfcache project turns Chromium's back-forward cache on by taking Playwright's
+// --disable-back-forward-cache off its command line. That one ignoreDefaultArgs, exactly, is allowed; nothing else.
+describe('ignoreDefaultArgs: a frozen allow-list of one (--disable-back-forward-cache)', () => {
+  const ONE = '--disable-back-forward-cache';
+  const IGNORES = "can take the hands-off resolver rules off Chromium's command line";
+  // built from entries, as the tests above build theirs: the source scan reads option keys, not these
+  const IGNORE = 'ignoreDefaultArgs';
+  const ignoring = (ignore: unknown) => Object.fromEntries([[IGNORE, ignore]]);
+  const launch = (ignore: unknown) => Object.freeze(Object.fromEntries([['args', HANDS_OFF_LAUNCH_ARGS], [IGNORE, ignore]]));
+  const inProject = (options: unknown) => ({ projects: [{ name: 'p', use: Object.fromEntries([['launchOptions', options]]) as ConfigUse }] });
+  const project = (ignore: unknown) => inProject(launch(ignore));
+  const refused: [string, unknown][] = [
+    ['true', true],
+    ['another arg', Object.freeze(['--disable-gpu'])],
+    ['the rules', Object.freeze([...HANDS_OFF_LAUNCH_ARGS])],
+    ['the one beside another', Object.freeze([ONE, '--host-resolver-rules=MAP * 127.0.0.1'])],
+    ['the one twice', Object.freeze([ONE, ONE])],
+    ['not frozen', [ONE]],
+    ['the one as a Proxy', new Proxy(Object.freeze([ONE]), {})],
+    ['the one under a getter', Object.freeze(Object.defineProperty([] as string[], '0', { get: () => ONE, enumerable: true }))],
+    ['a string', ONE],
+  ];
+
+  it('exports the launch options of the bfcache project: the hands-off args and the one, both frozen', () => {
+    expect(HANDS_OFF_BFCACHE_LAUNCH_OPTIONS).toEqual(Object.fromEntries([['args', HANDS_OFF_LAUNCH_ARGS], [IGNORE, [ONE]]]));
+    expect(Object.isFrozen(HANDS_OFF_BFCACHE_LAUNCH_OPTIONS)).toBe(true);
+    expect(Object.isFrozen(Reflect.get(HANDS_OFF_BFCACHE_LAUNCH_OPTIONS, IGNORE))).toBe(true);
+    expect(HANDS_OFF_BFCACHE_LAUNCH_OPTIONS.args).toBe(HANDS_OFF_LAUNCH_ARGS);
+  });
+
+  it('allows exactly the one, in a config and at a launch', () => {
+    expect(configBypasses(inProject(HANDS_OFF_BFCACHE_LAUNCH_OPTIONS))).toEqual([]);
+    expect(() => refuseLaunchBypasses([HANDS_OFF_BFCACHE_LAUNCH_OPTIONS, {}])).not.toThrow();
+    expect(() => refuseLaunchBypasses([{}, ignoring(Object.freeze([ONE]))])).not.toThrow();
+  });
+
+  it.each(refused)('refuses %s, in a config and at a launch', (_name, ignore) => {
+    expect(configBypasses(project(ignore))).toEqual([`p: launchOptions.ignoreDefaultArgs ${IGNORES}`]);
+    for (const sources of [[ignoring(ignore), {}], [undefined, ignoring(ignore)]]) {
+      expect(() => refuseLaunchBypasses(sources)).toThrow(`hands-off: ignoreDefaultArgs in this launch's options ${IGNORES}`);
+    }
   });
 });

@@ -127,8 +127,8 @@ describe('the privacy text (src/content/privacy.md)', () => {
     expect(logs).toMatch(/kept for 14 days, or less if it reaches its size limit/);
   });
 
-  it('is the version of 15 December 2026', () => {
-    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 15 December 2026.' }]);
+  it('is the version of 16 December 2026', () => {
+    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 16 December 2026.' }]);
   });
 
   // LGMOB-2 U3b (U8t): the error-report paragraph extends the Q1 a wording (12-14) with the fields actually sent; Q2 a:
@@ -166,13 +166,27 @@ describe('the privacy text (src/content/privacy.md)', () => {
   // and must not say; the proof that each is true is FACTS.md, not this test.
   const section = (heading: string) => JSON.stringify(PRIVACY.sections.find((s) => s.heading === heading)!.blocks);
 
-  it('says a signed-in search is sent to the server, and does not list searches among what is never sent', () => {
+  it('says a signed-in search is sent to the server', () => {
     const device = section('What stays on your device');
     expect(device).toMatch(/signed in, what you type in Search is also sent to our server to search the catalogue/);
     expect(device).toMatch(/barcode/);
-    const neverSent = FILE.split('\n').filter((line) => /never sent/.test(line));
-    expect(neverSent).toHaveLength(1);
-    expect(neverSent[0]).not.toMatch(/search/i);
+  });
+
+  it('says the settings and recent searches follow the account (SC-MOBILE-PREFS), and calls none of them never sent', () => {
+    const device = section('What stays on your device');
+    expect(device).toMatch(/When you are signed in, those settings and your recent searches are saved to your account/);
+    expect(FILE).not.toMatch(/never sent/);
+    expect(FILE).not.toMatch(/recent searches stays on the device/);
+    expect(section('Your collection')).toMatch(/your settings and recent searches/);
+  });
+
+  it('says what protects the data on the device and what does not', () => {
+    const device = section('What stays on your device');
+    expect(device).toMatch(/The app does not encrypt what it keeps there/);
+    expect(device).toMatch(/Other websites cannot read it/);
+    expect(FILE).not.toMatch(/cannot be copied off the device/);
+    expect(device).toMatch(/Signing out removes your sign-in tokens, pictures and recent searches/);
+    expect(device).toMatch(/The copy of your collection, any unsent edits and that key stay/);
   });
 
   it('tells the reader how to clear the device, and does not promise that removing the app clears it', () => {

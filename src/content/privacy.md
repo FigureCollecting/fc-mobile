@@ -1,6 +1,6 @@
 # Privacy
 
-Version of 15 December 2026.
+Version of 16 December 2026.
 
 ## Who runs this
 
@@ -30,19 +30,23 @@ The app works offline, so it keeps these in your browser's storage:
 
 - a copy of your collection,
 - edits that are waiting to sync,
-- your sign-in tokens and a device key that cannot be copied off the device,
+- your sign-in tokens and a key that identifies this device,
 - your settings: theme, case layout, the photos you chose to display, and recent searches,
 - pictures of your figures, and of others you have looked at.
 
-The theme, case layout and photo choices are never sent to us.
+When you are signed in, those settings and your recent searches are saved to your account, so your other devices have them too.
 
-The list of recent searches stays on the device. But when you are signed in, what you type in Search is also sent to our server to search the catalogue, once it is two characters long (or one Japanese, Chinese or Korean character). So is a barcode you look up.
+When you are signed in, what you type in Search is also sent to our server to search the catalogue, once it is two characters long (or one Japanese, Chinese or Korean character). So is a barcode you look up.
+
+The app does not encrypt what it keeps there. Other websites cannot read it. Anyone who can use your unlocked device, or read its files, can. A screen lock and device encryption protect it when you are not there.
+
+Signing out removes your sign-in tokens, pictures and recent searches from the device. The copy of your collection, any unsent edits and that key stay, out of sight of other accounts in the app but still in the storage.
 
 To delete all of it from a device, clear this site's data in your browser's site settings. Removing the app or its icon may leave the data behind. Edits that had not synced yet are lost with it.
 
 ## Your collection
 
-When you are signed in, the app syncs your collection to our server so your other devices can show it. That is the figures you own, have ordered or wish for, your lists and tags, and what you record about a figure: score, note, wish rating, your own labels and links, and for one you have parted with, the reason, date, note, who it went to and the price. Each edit carries the time you made it and your time zone.
+When you are signed in, the app syncs your collection to our server so your other devices can show it. That is the figures you own, have ordered or wish for, your lists and tags, and what you record about a figure: score, note, wish rating, your own labels and links, your settings and recent searches, and for one you have parted with, the reason, date, note, who it went to and the price. Each edit carries the time you made it and your time zone.
 
 If you import a MyFigureCollection export, we store its rows too. We also keep the history of your edits, which is how sync works.
 

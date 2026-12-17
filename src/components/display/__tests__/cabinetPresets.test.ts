@@ -10,7 +10,7 @@ import {
   getCabinetPreset,
 } from '../cabinetPresets';
 import {
-  DETOLF_PAIR_GAP_MM,
+  CASE_PAIR_GAP_MM,
   adjacencyGapMm,
   buyLink,
   checkCabinetProfile,
@@ -257,14 +257,15 @@ describe('G18 IKEA Detolf (detolf-facts.json, DETOLF-VERIFY 2026-09-30)', () => 
     expect(Math.abs(framingHeadroomMm(IKEA_DETOLF, 600) - 609.6)).toBeLessThanOrEqual(GOLDEN_EPS);
   });
 
-  it('stands two Detolfs half an inch apart (Ross 2026-11-15), still touching the rack; the glass shelves are its plate', () => {
+  it('stands every straight-sided pair half an inch apart: Detolfs (Ross 2026-11-15), racks and the two mixed (Ross 2026-12-16); the glass shelves are the Detolf plate', () => {
     expect(IKEA_DETOLF.footprint).toBeUndefined();
     // Ross 2026-11-15: "something slight, at least": half an inch, or even a quarter
-    expect(DETOLF_PAIR_GAP_MM).toBeGreaterThanOrEqual(0.25 * IN);
-    expect(DETOLF_PAIR_GAP_MM).toBeLessThanOrEqual(0.5 * IN);
-    expect(adjacencyGapMm(IKEA_DETOLF, IKEA_DETOLF)).toBe(DETOLF_PAIR_GAP_MM);
-    expect(adjacencyGapMm(IKEA_DETOLF, OPEN_STEEL_RACK)).toBe(0);
-    expect(adjacencyGapMm(OPEN_STEEL_RACK, IKEA_DETOLF)).toBe(0);
+    expect(CASE_PAIR_GAP_MM).toBeGreaterThanOrEqual(0.25 * IN);
+    expect(CASE_PAIR_GAP_MM).toBeLessThanOrEqual(0.5 * IN);
+    expect(adjacencyGapMm(IKEA_DETOLF, IKEA_DETOLF)).toBe(CASE_PAIR_GAP_MM);
+    expect(adjacencyGapMm(OPEN_STEEL_RACK, OPEN_STEEL_RACK)).toBe(CASE_PAIR_GAP_MM);
+    expect(adjacencyGapMm(IKEA_DETOLF, OPEN_STEEL_RACK)).toBe(CASE_PAIR_GAP_MM);
+    expect(adjacencyGapMm(OPEN_STEEL_RACK, IKEA_DETOLF)).toBe(CASE_PAIR_GAP_MM);
     expect(adjacencyGapMm(IKEA_DETOLF, IKEA_KLINGSBO)).toBe(47.5);
     expect(IKEA_DETOLF.surfaces.map((s) => s.plate === true)).toEqual([false, true, true, true, false]);
   });
@@ -274,7 +275,7 @@ describe('G18 IKEA Detolf (detolf-facts.json, DETOLF-VERIFY 2026-09-30)', () => 
     // 50 mm of feet each side: 100 apart, not the pair gap
     expect(adjacencyGapMm(footed(530), footed(530))).toBe(100);
     // feet narrower than the pair gap together: the pair gap, not the feet plus the gap
-    expect(adjacencyGapMm(footed(432), footed(432))).toBe(DETOLF_PAIR_GAP_MM);
+    expect(adjacencyGapMm(footed(432), footed(432))).toBe(CASE_PAIR_GAP_MM);
     // feet that differ: each one's own, whichever side the wider stands (50 + 1, and 50 + none)
     expect(adjacencyGapMm(footed(530), footed(432))).toBe(51);
     expect(adjacencyGapMm(footed(432), footed(530))).toBe(51);

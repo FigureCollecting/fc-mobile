@@ -536,23 +536,21 @@ export function sideOverhangMm(profile: CabinetProfile): number {
 }
 
 /**
- * Two DETOLFs side by side stand half an inch apart, body to body (Ross
- * 2026-11-15: "a minimal space separation between detolf units, perhaps half
- * an inch or so ... or even a quarter inch ... but something slight, at
- * least"; this replaces the 2026-10-11 butt-together gap 0). The one place to
- * change it.
+ * Any two cabinets side by side stand at least half an inch apart, body to
+ * body: first the DETOLFs (Ross 2026-11-15: "a minimal space separation ...
+ * perhaps half an inch or so ... but something slight, at least"), then every
+ * other pair too (Ross 2026-12-16: two shelf cases must not touch). The one
+ * place to change it.
  */
-export const DETOLF_PAIR_GAP_MM = inchesToMm(0.5);
+export const CASE_PAIR_GAP_MM = inchesToMm(0.5);
 
 /**
  * The closest two cabinets can stand side by side, body to body: the left
  * one's feet plus the right one's (Ross 2026-10-11: splayed legs keep two
- * KLINGSBOs from touching); two DETOLFs at least DETOLF_PAIR_GAP_MM apart,
- * never closer than their feet would stand them.
+ * KLINGSBOs from touching), and never less than CASE_PAIR_GAP_MM.
  */
 export function adjacencyGapMm(left: CabinetProfile, right: CabinetProfile): number {
-  const feet = sideOverhangMm(left) + sideOverhangMm(right);
-  return left.id === 'ikea-detolf' && right.id === 'ikea-detolf' ? Math.max(DETOLF_PAIR_GAP_MM, feet) : feet;
+  return Math.max(CASE_PAIR_GAP_MM, sideOverhangMm(left) + sideOverhangMm(right));
 }
 
 /** The cabinet's buy link, or null: never one for a discontinued cabinet (Ross 2026-10-11), nor when none is known. */

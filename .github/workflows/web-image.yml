@@ -57,15 +57,19 @@ jobs:
 
       - name: Build image N and N+1
         # N+1 differs only in its build id: enough for a new sw.js, which is
-        # what the update test needs.
+        # what the update test needs. N+1 also serves N's /assets (fc-prev), as
+        # a published image serves the previous one's (e2e/pwa/carry.spec.ts).
         run: |
           set -euo pipefail
           sha="sha-${GITHUB_SHA::7}"
+          prev=()
           for pair in "${FC_WEB_IMAGE}=${sha}" "${FC_WEB_IMAGE_NEXT}=${sha}-next"; do
             DOCKER_BUILDKIT=1 docker build \
               --secret id=node_auth_token,env=NODE_AUTH_TOKEN \
+              "${prev[@]}" \
               --build-arg "VITE_BUILD_ID=${pair#*=}" \
               -t "${pair%%=*}" .
+            prev=(--build-context "fc-prev=docker-image://${FC_WEB_IMAGE}")
           done
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
@@ -137,11 +141,50 @@ jobs:
             test-results/
           retention-days: 7
 
+  previous:
+    name: Find the previous published fc-mobile-web
+    # VERSION-SKEW: the image of the nearest first-parent ancestor, by digest, so the new image keeps serving the
+    # older builds' /assets (Dockerfile carry stage). No token here. Nothing found, or this step failing, leaves the
+    # context empty: the publish then carries no older assets (a warning says so) and still runs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event_name == 'push'
+      && github.repository_owner == 'FigureCollecting'
+      && (github.ref_name == 'develop' || github.ref_name == 'main')
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      context: ${{ steps.prev.outputs.context }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 21
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Find the previous published image
+        id: prev
+        continue-on-error: true
+        run: node deploy/prevImage.ts >> "$GITHUB_OUTPUT"
+
   publish:
     name: Publish fc-mobile-web
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: image
+    needs: [image, previous]
     if: >-
       github.event_name == 'push'
       && github.repository_owner == 'FigureCollecting'
@@ -187,6 +230,7 @@ jobs:
           # The token is read from this step's env (BuildKit env secret), never passed in with:.
           secret-envs: |
             node_auth_token=NODE_AUTH_TOKEN
+          build-contexts: ${{ needs.previous.outputs.context }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
 

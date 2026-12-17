@@ -287,7 +287,10 @@ describe('pinned script and pinned action on allow-listed build steps', () => {
     ['its last line missing', (l) => l.slice(0, -1)],
     ['a middle line missing', (l) => [...l.slice(0, 3), ...l.slice(4)]],
     ['two lines swapped', (l) => [l[1], l[0], ...l.slice(2)]],
-    ['a line split mid-word', (l) => [...l.slice(0, 3), ...l[3].replace('docker build', 'docker bu\nild').split('\n'), ...l.slice(4)]],
+    ['a line split mid-word', (l) => {
+      const i = l.findIndex((x) => x.includes('docker build'));
+      return [...l.slice(0, i), ...l[i]!.replace('docker build', 'docker bu\nild').split('\n'), ...l.slice(i + 1)];
+    }],
   ])('rejects the live image-build script with %s', (_what, edit) => {
     const id = stepId('web-image.yml', 'image', 'Build image N and N+1');
     const shape = TOKEN_STEPS.get(id);
@@ -312,6 +315,7 @@ describe("the build action's inputs", () => {
     '    VITE_BUILD_ID=${{ steps.meta.outputs.version }}',
     '  secret-envs: |',
     '    node_auth_token=NODE_AUTH_TOKEN',
+    '  build-contexts: ${{ needs.previous.outputs.context }}',
   ].join('\n');
 
   it('accepts the inputs the live workflow gives it, and no inputs at all', () => {
@@ -326,6 +330,10 @@ describe("the build action's inputs", () => {
     'context: "${{ github.event.inputs.ctx }}"',
     'file: ./evil.Dockerfile',
     'build-contexts: x=https://github.com/attacker/x.git',
+    // VERSION-SKEW: only the previous-image job's output, never another context or a second one beside it.
+    'build-contexts: fc-prev=docker-image://attacker/x',
+    'build-contexts: |\n    ${{ needs.previous.outputs.context }}\n    build=https://github.com/attacker/x.git',
+    'build-contexts: ${{ github.event.inputs.ctx }}',
     'builder: remote',
     'secret-files: x=/etc/passwd',
     'push: "${{ github.event.inputs.push }}"',

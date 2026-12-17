@@ -36,12 +36,13 @@ describe('the Dockerfile keeps the maps out of the web image', () => {
   });
 
   it('a sourcemaps stage holds only the maps, and the web image stays the last (default) stage', () => {
-    expect(stages).toEqual(['build', 'sourcemaps', 'web']);
+    expect(stages).toEqual(['build', 'sourcemaps', 'fc-prev', 'carry', 'web']);
     expect(docker).toMatch(/^FROM scratch AS sourcemaps$/m);
-    const maps = docker.slice(docker.indexOf('AS sourcemaps'), docker.indexOf('AS web'));
+    const maps = docker.slice(docker.indexOf('AS sourcemaps'), docker.indexOf('AS fc-prev'));
     expect(maps.match(/^COPY .*/gm)).toEqual(['COPY --from=build /app/maps /']);
     const web = docker.slice(docker.indexOf('AS web'));
-    expect(web).toContain('COPY --from=build --chown=root:root /app/dist /usr/share/nginx/html');
+    // dist after the carry stage (carryAssets.ts), which adds only older builds' files
+    expect(web).toContain('COPY --from=carry --chown=root:root /app/dist /usr/share/nginx/html');
     expect(web).not.toMatch(/\/app\/maps|sourcemaps/);
   });
 });

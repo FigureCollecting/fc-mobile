@@ -22,6 +22,17 @@ RUN mkdir /app/maps && find dist -name '*.map' -exec mv {} /app/maps/ \; && test
 FROM scratch AS sourcemaps
 COPY --from=build /app/maps /
 
+# VERSION-SKEW: the previous published image, so a page still on it keeps its lazy chunks after a deploy. Empty unless
+# replaced: --build-context fc-prev=docker-image://ghcr.io/figurecollecting/fc-mobile-web@sha256:<digest>.
+FROM scratch AS fc-prev
+
+# After vite build, so the carried files are only served: they never enter sw.js's precache or index.html. A same-name
+# file with other bytes fails the build. FC_CARRY_BUILDS=0 drops every older file (for example after a security fix).
+FROM build AS carry
+ARG FC_CARRY_BUILDS=20
+RUN --mount=type=bind,from=fc-prev,target=/prev \
+    node deploy/carryAssets.ts /prev dist "${VITE_BUILD_ID}" "${FC_CARRY_BUILDS}" /app/asset-history.tsv
+
 # The official image (nginx.org lists 1.30.7+ as fixed for CVE-2026-121810 and eight more; no
 # nginx-unprivileged 1.30.7 exists yet), run as its nginx user (uid 101) with
 # deploy/nginx/nginx.conf in place of the stock one (no user directive, pid and temp paths in /tmp).
@@ -37,7 +48,9 @@ RUN apk upgrade --no-cache
 # Root-owned and read-only to the nginx user: the server can serve, not modify.
 COPY --chown=root:root --chmod=0644 deploy/nginx/nginx.conf /etc/nginx/nginx.conf
 COPY --chown=root:root --chmod=0644 deploy/nginx/default.conf /etc/nginx/conf.d/default.conf
-COPY --from=build --chown=root:root /app/dist /usr/share/nginx/html
+COPY --from=carry --chown=root:root /app/dist /usr/share/nginx/html
+# Which build each /assets file came from, for the next build's carry stage; outside the web root, never served.
+COPY --from=carry --chown=root:root --chmod=0644 /app/asset-history.tsv /usr/share/nginx/asset-history.tsv
 # R-1(b): HOLDING=1 serves the holding page instead of the app (deploy/nginx/40-fc-holding.sh).
 COPY --chown=root:root --chmod=0644 deploy/nginx/holding.html /usr/share/nginx/html/holding.html
 COPY --chown=root:root --chmod=0755 deploy/nginx/40-fc-holding.sh /docker-entrypoint.d/40-fc-holding.sh

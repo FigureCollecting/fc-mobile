@@ -61,6 +61,34 @@ options.requestAnimationFrame = (flush) => {
   if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(done);
 };
 
+// The image answers' channel (hooks/imageAnswers.ts hearKeptSyncs) is opened per QueryClient, and each test makes its own
+// client. Left open, every earlier test's client heard each later sync and ran its fire-and-forget dropImageAnswers; one
+// still running after the file's jsdom teardown threw "self is not defined" with every test passed. The channels of that
+// name a test opened are closed when it ends (a later test's client opens its own); a sync of that test still running
+// then tells nobody, where a closed channel would throw.
+const KEPT_SYNC_CHANNEL = 'fc-owned-images';
+const keptSyncChannels = new Set<BroadcastChannel>();
+const endedChannels = new WeakSet<BroadcastChannel>();
+if (typeof BroadcastChannel === 'function') {
+  const Native = BroadcastChannel;
+  globalThis.BroadcastChannel = class extends Native {
+    constructor(name: string) {
+      super(name);
+      if (name === KEPT_SYNC_CHANNEL) keptSyncChannels.add(this);
+    }
+    override postMessage(message: unknown): void {
+      if (!endedChannels.has(this)) super.postMessage(message);
+    }
+  };
+}
+afterEach(() => {
+  for (const channel of keptSyncChannels) {
+    endedChannels.add(channel);
+    channel.close();
+  }
+  keptSyncChannels.clear();
+});
+
 // Dynamic import AFTER polyfills are in place.
 const { useAuthStore } = await import('../stores/auth');
 const { useTiltStore } = await import('../stores/tilt');

@@ -15,6 +15,7 @@ import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
 import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, withheldAddresses, withheldAmong } from '../../media/keptImages';
 import { __resetPhotoChoices, setPhotoChoice } from '../../media/photoChoice';
 import { makeTestQueryClient } from '../../test/testUtils';
+import { renderedFromCache } from '../../test/rendered';
 
 vi.mock('../../media/keptImages', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../media/keptImages')>();
@@ -153,7 +154,7 @@ describe('the case (useCollectionImages): a drawing is checked against the withh
   }, 30_000);
 
   it('a drawing whose check answers after the run\'s own answer is not drawn over it', async () => {
-    const { result, idle, frames } = await opened();
+    const { result, idle, frames, client } = await opened();
     act(() => setPhotoChoice(SUB, headOf(0), b0));
     await waitFor(() => expect(result.current.get(headOf(0))?.url).toBe(b0), { timeout: 3000 });
     await idle();
@@ -177,6 +178,8 @@ describe('the case (useCollectionImages): a drawing is checked against the withh
     await waitFor(() => expect(reads.held()).toBeGreaterThan(0), { timeout: 3000 });
     later.let();
     await idle();
+    // the case view rendered what the cache holds (the hook returns it a render after the cache takes it)
+    await renderedFromCache(client, ['local', 'kept-images'], () => result.current);
     expect(result.current.get(headOf(0))?.url).toBe(a0);
     reads.release();
     await wait(500);

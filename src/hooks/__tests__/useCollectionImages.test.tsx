@@ -644,6 +644,9 @@ describe('useCollectionImages', () => {
     const view = renderHook(() => useCollectionImages(), { wrapper: queryWrapper(client) });
     await waitFor(() => expect(storage.added).toHaveLength(n), { timeout: 5000 });
     await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['local', 'kept-images'], fetchStatus: 'idle', predicate: (q) => q.state.data !== undefined })).toHaveLength(1), { timeout: 5000 });
+    // ...and rendered: the cache holds the answer a render before the hook returns it (till then it returns its empty
+    // LOADING map), so a test that keeps view.result.current as "the answer" would keep LOADING
+    await waitFor(() => expect(view.result.current).toBe(client.getQueryCache().findAll({ queryKey: ['local', 'kept-images'] })[0]?.state.data), { timeout: 5000 });
     return { r, client, view };
   };
 

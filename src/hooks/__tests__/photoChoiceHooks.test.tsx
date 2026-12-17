@@ -15,6 +15,7 @@ import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
 import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, OWNED_MEDIA_CACHE, rememberImages } from '../../media/keptImages';
 import { __resetPhotoChoices, setPhotoChoice } from '../../media/photoChoice';
 import { makeTestQueryClient } from '../../test/testUtils';
+import { renderedFromCache } from '../../test/rendered';
 
 const D = 'https://images.figurecollecting.com/d';
 const url = (c: string) => `${D}/${c.repeat(64)}`;
@@ -333,8 +334,13 @@ describe('the case (useCollectionImages): a changed picture drawn while every ot
     );
     await waitFor(() => expect(result.current.size).toBe(N), { timeout: 5000 });
     const idle = () => waitFor(() => expect(client.isFetching()).toBe(0), { timeout: 5000 });
+    /** idle, and the case view rendered what the cache holds (the hook returns it a render after the cache takes it) */
+    const shown = async () => {
+      await idle();
+      await renderedFromCache(client, ['local', 'kept-images'], () => result.current);
+    };
     await idle();
-    return { r, result, idle, frames, client };
+    return { r, result, idle, shown, frames, client };
   };
   const owned = async (u: string) => (await (await storage.open(OWNED_MEDIA_CACHE)).match(u)) !== undefined;
 
@@ -374,26 +380,26 @@ describe('the case (useCollectionImages): a changed picture drawn while every ot
   };
 
   it('a pick the Photos sheet loaded', async () => {
-    const { result, idle } = await opened();
+    const { result, shown } = await opened();
     await (await storage.open(BROWSED_MEDIA_CACHE)).put(b0, new Response('b0', { status: 200 }));
     await drawnWhileHeld(result, b0, () => setPhotoChoice(SUB, headOf(0), b0));
-    await idle();
+    await shown();
     expect(result.current.get(headOf(0))?.url).toBe(b0);
     expect(result.current.size).toBe(N);
   });
 
   it('"Use default": the primary, its bytes on the device', async () => {
-    const { result, idle } = await opened();
+    const { result, idle, shown } = await opened();
     act(() => setPhotoChoice(SUB, headOf(0), b0));
     await waitFor(() => expect(result.current.get(headOf(0))?.url).toBe(b0), { timeout: 3000 });
     await idle();
     await drawnWhileHeld(result, a0, () => setPhotoChoice(SUB, headOf(0), null));
-    await idle();
+    await shown();
     expect(result.current.get(headOf(0))?.url).toBe(a0);
   });
 
   it('a pick again of a photo already on the device', async () => {
-    const { result, idle } = await opened();
+    const { result, idle, shown } = await opened();
     act(() => setPhotoChoice(SUB, headOf(0), b0));
     await waitFor(() => expect(result.current.get(headOf(0))?.url).toBe(b0), { timeout: 3000 });
     await idle();
@@ -403,7 +409,7 @@ describe('the case (useCollectionImages): a changed picture drawn while every ot
     // its bytes still on the device (picked again before a sync let them go): nothing is kept anew, so nothing is told
     await (await storage.open(OWNED_MEDIA_CACHE)).put(b0, new Response('b0'));
     await drawnWhileHeld(result, b0, () => setPhotoChoice(SUB, headOf(0), b0));
-    await idle();
+    await shown();
     expect(result.current.get(headOf(0))?.url).toBe(b0);
   });
 
@@ -470,7 +476,7 @@ describe('the case (useCollectionImages): a changed picture drawn while every ot
   });
 
   it('a lay is read from the device before the run asks the server for any list (no lay lands after the run\'s drawing)', async () => {
-    const { r, result, idle } = await opened();
+    const { r, result, idle, shown } = await opened();
     act(() => setPhotoChoice(SUB, headOf(0), b0));
     await waitFor(() => expect(result.current.get(headOf(0))?.url).toBe(b0), { timeout: 3000 });
     await idle();
@@ -491,7 +497,7 @@ describe('the case (useCollectionImages): a changed picture drawn while every ot
     expect(r.clients.getProductImages.mock.calls.length).toBe(asked);
     letLay();
     await waitFor(() => expect(r.clients.getProductImages.mock.calls.length).toBeGreaterThan(asked), { timeout: 3000 });
-    await idle();
+    await shown();
     expect(result.current.get(headOf(0))?.url).toBe(a0);
   });
 

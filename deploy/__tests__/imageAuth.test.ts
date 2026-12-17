@@ -45,7 +45,7 @@ describe('scripts/assert-bundle-auth.sh', () => {
   const LEGACY = 'post(`/auth/login`);post(`/auth/refresh`);';
 
   it('passes an OIDC bundle whose legacy client is only a lazy chunk', () => {
-    const dir = html({ 'index-a.js': 'import("./client-c.js")', 'pre-b.js': '1', 'auth-d.js': OIDC, 'client-c.js': LEGACY }, ['index-a.js', 'pre-b.js']);
+    const dir = html({ 'index-a.js': 'import("./client-c.js")', 'pre-b.js': '1', 'auth-d.js': OIDC, 'client-c.js': LEGACY }, ['index-a.js', 'pre-b.js', 'auth-d.js']);
     const res = run(dir);
     expect(res.stdout).toMatch(/signs in through OIDC/);
     expect(res.status).toBe(0);
@@ -55,6 +55,16 @@ describe('scripts/assert-bundle-auth.sh', () => {
     const res = run(html({ 'index-a.js': '1' }, ['index-a.js']));
     expect(res.status).toBe(1);
     expect(res.stderr).toMatch(/no OIDC sign-in/);
+  });
+
+  // VERSION-SKEW S5: the image also serves older builds' chunks (deploy/carryAssets.ts); an older build's config chunk
+  // must not stand in for this build's own sign-in, so only the boot graph of this build's index.html counts.
+  it('fails when only a chunk outside the boot graph (an older build\'s, carried) has the OIDC endpoint', () => {
+    const res = run(html({ 'index-a.js': 'import"./config-new.js";', 'config-new.js': '1', 'config-old.js': OIDC }, ['index-a.js']));
+    expect(res.stderr).toMatch(/no OIDC sign-in/);
+    expect(res.status).toBe(1);
+    const own = run(html({ 'index-a.js': 'import"./config-new.js";', 'config-new.js': OIDC, 'config-old.js': '1' }, ['index-a.js']));
+    expect(own.status).toBe(0);
   });
 
   it('fails a bundle that loads the legacy sign-in at boot, in the entry or a preload', () => {
@@ -106,7 +116,7 @@ describe('scripts/assert-bundle-auth.sh', () => {
   // the shell may well load at boot, and its dynamic import is followed like any other.
   it('exempts a lazy chunk by its exact module name and hash, whatever characters the hash has', () => {
     const chunks = { 'index-a.js': 'import(`./Sync-a_b-c9.js`);', 'Sync-a_b-c9.js': 'import{api}from"./client-c.js";', 'client-c.js': LEGACY, 'auth-d.js': OIDC };
-    const res = run(html(chunks, ['index-a.js']));
+    const res = run(html(chunks, ['index-a.js', 'auth-d.js']));
     expect(res.stderr).toBe('');
     expect(res.status).toBe(0);
   });
@@ -123,7 +133,7 @@ describe('scripts/assert-bundle-auth.sh', () => {
 
   it('ends on an import cycle (a lazy page imports the entry back)', () => {
     const chunks = { 'index-a.js': 'import(`./FigureDetail-b.js`);', 'FigureDetail-b.js': 'import{h}from"./index-a.js";', 'auth-d.js': OIDC };
-    const res = spawnSync('sh', [SCRIPT, html(chunks, ['index-a.js'])], { encoding: 'utf8', timeout: 10_000 });
+    const res = spawnSync('sh', [SCRIPT, html(chunks, ['index-a.js', 'auth-d.js'])], { encoding: 'utf8', timeout: 10_000 });
     expect(res.error).toBeUndefined();
     expect(res.status).toBe(0);
   });

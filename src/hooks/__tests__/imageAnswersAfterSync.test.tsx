@@ -20,6 +20,7 @@ import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
 import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, recallImages, rememberImages, syncKeptImages, withheldAmong } from '../../media/keptImages';
 import { tellKeptSync } from '../imageAnswers';
 import { fakeLocks, installFakeLocks, type FakeLocks } from '../../test/fakeLocks';
+import { renderedFromCache } from '../../test/rendered';
 
 const D = 'https://images.figurecollecting.com/d';
 const X = `${D}/${'c'.repeat(64)}`;
@@ -105,6 +106,7 @@ describe('the case view (useCollectionImages), offline, then online a sync withh
     setOnline(true);
     await waitFor(() => expect(r.clients.getProductImages).toHaveBeenCalled());
     await waitFor(() => expect(client.isFetching()).toBe(0));
+    await renderedFromCache(client, ['local', 'kept-images'], () => result.current);
     expect(result.current.get(headOf(0))?.url).toBe(expected);
     expect(held()).not.toContain(X);
     setOnline(false);
@@ -508,6 +510,7 @@ describe('an answer a view shows, while it is asked again after a sync that with
     expect(page.result.current.data?.url).toBe(B);
     answer();
     await waitFor(() => expect(docB.isFetching()).toBe(0));
+    await renderedFromCache(docB, ['local', 'image', headOf(0)], () => page.result.current.data);
     expect(page.result.current.data?.url).toBe(B);
     view.unmount();
     page.unmount();
@@ -587,6 +590,7 @@ describe('an answer a view shows, while it is asked again after a sync that with
     expect(docB.isFetching()).toBe(1);
     kept.release();
     await waitFor(() => expect(docB.isFetching()).toBe(0));
+    await renderedFromCache(docB, ['local', 'kept-images'], () => viewB.result.current);
     expect(viewB.result.current.get(headOf(0))).toBeUndefined();
     expect(viewB.result.current.get(headOf(1))?.url).toBe(Y);
   });
@@ -672,6 +676,7 @@ describe('an answer a view shows, while it is asked again after a sync that with
     expect(docB.getQueryCache().findAll({ queryKey: ['local', 'image', headOf(0), true] })[0]?.state.fetchStatus).toBe('fetching');
     coordinator.answer();
     await waitFor(() => expect(docB.isFetching()).toBe(0));
+    await renderedFromCache(docB, ['local', 'image', headOf(0)], () => page.result.current.data);
     expect(page.result.current.data).toBeNull();
     page.unmount();
     view?.unmount();
@@ -702,6 +707,8 @@ describe('an answer a view shows, while it is asked again after a sync that with
     expect(docB.getQueryCache().findAll({ queryKey: ['local', 'image', headOf(0), true] })[0]?.state.fetchStatus).toBe('fetching');
     coordinator.answer();
     await waitFor(() => expect(docB.isFetching()).toBe(0));
+    await renderedFromCache(docB, ['local', 'image', headOf(0)], () => page.result.current.data);
+    await renderedFromCache(docB, ['local', 'image', headOf(1)], () => plate.result.current.data);
     expect(page.result.current.data).toBeNull();
     expect(plate.result.current.data).toBeNull();
     page.unmount();

@@ -13,7 +13,9 @@ describe('every browser context the e2e suites open is guarded', () => {
     expect(sources.map((s) => s.file)).toEqual(expect.arrayContaining(['fixtures.ts', 'auth/auth.spec.ts', 'pwa/pwa.spec.ts', 'hands-off.spec.ts']));
   });
 
-  it('finds nothing unguarded in any of them', () => {
+  // Parses and walks every e2e source (166 files, 2 MB): 2.2 s here with coverage, 5.3-5.7 s on CI runners, past
+  // vitest's 5 s default. Its own limit, with room for the suite to grow.
+  it('finds nothing unguarded in any of them', { timeout: 30_000 }, () => {
     expect(sources.flatMap(unguardedSites)).toEqual([]);
   });
 });

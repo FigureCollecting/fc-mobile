@@ -68,10 +68,11 @@ function drawnPart(name: string): Element {
 }
 
 describe('Collection page (rebuilt display layer)', () => {
-  it('renders the faithful cabinets by default: the KLINGSBO, figures standing on its surfaces', async () => {
+  it('renders the faithful cabinets by default: the KLINGSBO, figures standing on its surfaces', { timeout: 15_000 }, async () => {
     await respondWith([makeFigure('1'), makeFigure('2')]);
     const { container } = renderWithProviders(<Collection />, { initialPath: '/' });
-    await screen.findByRole('button', { name: 'Figure 1' });
+    // The file's first render pays the cold start (0.6-0.8 s here, 1.3 s on a CI runner): past findBy's 1 s default.
+    await screen.findByRole('button', { name: 'Figure 1' }, { timeout: 5_000 });
     expect(container.querySelector('.cabinet-scene[data-pattern="ikea-klingsbo"]')).not.toBeNull();
     expect(container.querySelector('.cab[data-profile="ikea-klingsbo"]')).not.toBeNull();
     // no image on the local data yet (MG-2): every figure stands as a plate with its name

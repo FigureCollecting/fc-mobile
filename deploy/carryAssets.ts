@@ -4,7 +4,7 @@
 // build's sw.js precache manifest or index.html. The previous image is mounted at prevRoot (empty when there is none);
 // its asset-history.tsv names the build each of its files belongs to, newest build first, and this build writes its
 // own: its files first, then the kept builds' lines. Plain node (type stripping), no dependencies.
-import { copyFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -29,20 +29,26 @@ export interface CarryOptions {
 }
 
 export interface CarryResult {
-  source: 'none' | 'unlisted' | 'history';
+  source: 'off' | 'none' | 'unlisted' | 'history';
   carried: string[];
   bytes: number;
   builds: string[];
   dropped: string[];
 }
 
+/** Regular files only, never followed through a link: a link in the previous image would resolve inside the carry stage. */
 function files(dir: string): string[] {
   return readdirSync(dir)
     .map((name) => {
-      if (!statSync(path.join(dir, name)).isFile()) throw new Error(`${path.join(dir, name)} is not a file`);
+      if (!lstatSync(path.join(dir, name)).isFile()) throw new Error(`${path.join(dir, name)} is not a file`);
       return name;
     })
     .sort();
+}
+
+/** A name nginx should serve from /assets: plain, no dotfile, never a source map. */
+function checkServable(name: string): void {
+  if (!PLAIN_NAME.test(name) || name.endsWith('.map')) throw new Error(`${JSON.stringify(name)} is not a name the web image serves`);
 }
 
 /** The previous image's builds, newest first: [build id, its files]. */
@@ -73,7 +79,10 @@ export function carryAssets(o: CarryOptions): CarryResult {
   const result: CarryResult = { source: 'none', carried: [], bytes: 0, builds: [], dropped: [] };
 
   const prevAssets = path.join(o.prevRoot, PREV_ASSETS);
-  if (existsSync(prevAssets)) {
+  if (o.keepBuilds === 0) {
+    // The switch reads nothing of the previous image, so it also gets a build past a broken one.
+    result.source = 'off';
+  } else if (existsSync(prevAssets)) {
     const builds = previousBuilds(o.prevRoot, prevAssets);
     result.source = builds.has(UNLISTED) ? 'unlisted' : 'history';
     builds.delete(o.buildId);
@@ -85,8 +94,11 @@ export function carryAssets(o: CarryOptions): CarryResult {
       }
       result.builds.push(build);
       for (const name of names) {
+        checkServable(name);
         const from = path.join(prevAssets, name);
-        if (!existsSync(from)) throw new Error(`the previous image's history lists ${name} (${build}), but it has no such file`);
+        const stat = lstatSync(from, { throwIfNoEntry: false });
+        if (stat === undefined) throw new Error(`the previous image's history lists ${name} (${build}), but it has no such file`);
+        if (!stat.isFile()) throw new Error(`${from} is not a file`);
         lines.push([build, name]);
         if (ownSet.has(name)) {
           if (!readFileSync(from).equals(readFileSync(path.join(ownDir, name)))) {
@@ -97,7 +109,7 @@ export function carryAssets(o: CarryOptions): CarryResult {
         if (carried.has(name)) continue;
         carried.add(name);
         copyFileSync(from, path.join(ownDir, name));
-        result.bytes += statSync(from).size;
+        result.bytes += stat.size;
       }
     }
     result.carried = [...carried].sort();
@@ -113,7 +125,9 @@ export function main(argv: string[], log: (line: string) => void): number {
     const [prevRoot, dist, buildId, keep, historyOut] = argv as [string, string, string, string, string];
     const r = carryAssets({ prevRoot, dist, buildId, keepBuilds: /^\d+$/.test(keep) ? Number(keep) : Number.NaN, historyOut });
     log(
-      r.source === 'none'
+      r.source === 'off'
+        ? 'carry-assets: FC_CARRY_BUILDS=0: the previous image is not read; carried nothing'
+        : r.source === 'none'
         ? 'carry-assets: no previous image: carried nothing'
         : `carry-assets: carried ${r.carried.length} file(s), ${r.bytes} bytes, from ${r.builds.length} build(s): ${r.builds.join(' ')}; dropped ${r.dropped.length}`,
     );

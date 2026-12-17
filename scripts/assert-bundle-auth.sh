@@ -1,7 +1,8 @@
 #!/bin/sh
 # Usage: assert-bundle-auth.sh <html-root>
-# Fails unless the built app signs in through OIDC only (WK-15): some chunk carries the Authentik
-# authorize endpoint (src/auth/config.ts), and no chunk of the boot import graph carries the legacy
+# Fails unless the built app signs in through OIDC only (WK-15): a chunk of the boot import graph
+# carries the Authentik authorize endpoint (src/auth/config.ts; only this build's own graph, never an
+# older build's chunk the image also serves, deploy/carryAssets.ts), and no chunk of the boot import graph carries the legacy
 # sign-in (fc-shared's /auth/login or /auth/refresh). The boot graph starts at the entry script and
 # the modulepreloads index.html names, and takes in every chunk a chunk in it imports, statically or
 # dynamically: the shell's lazy chunks that load on every start (OidcSession) included. The one
@@ -15,15 +16,12 @@ if [ -z "$dir" ] || [ ! -f "$dir/index.html" ] || ! ls "$dir"/assets/*.js >/dev/
   echo "usage: $0 <html-root with index.html and assets/*.js>" >&2
   exit 2
 fi
-if ! grep -qlF '/application/o/authorize/' "$dir"/assets/*.js; then
-  echo "the bundle in '$dir' has no OIDC sign-in" >&2
-  exit 1
-fi
 LAZY='^(Sync|Export|Notifications|client)-[A-Za-z0-9_-]+\.js$'
 Q="[\"'\`]"
 NAME="s/.*$Q\.\/([^\"'\`]+)$Q.*/\1/"
 queue=$(grep -oE '(src|href)="/assets/[^"]+\.js"' "$dir/index.html" | sed -E 's/^(src|href)="\/assets\/(.*)"$/\2/')
 seen=' '
+oidc=0
 set -f
 while [ -n "$(echo $queue)" ]; do
   set -- $queue
@@ -41,8 +39,13 @@ while [ -n "$(echo $queue)" ]; do
     echo "the legacy sign-in loads at boot: $file" >&2
     exit 1
   fi
+  if grep -qF '/application/o/authorize/' "$file"; then oidc=1; fi
   static=$(grep -oE "(from|import)[[:space:]]*$Q\./[^\"'\`]+\.js$Q" "$file" | sed -E "$NAME" || true)
   dynamic=$(grep -oE "import\([[:space:]]*$Q\./[^\"'\`]+\.js$Q" "$file" | sed -E "$NAME" | grep -vE "$LAZY" || true)
   queue="$queue $static $dynamic"
 done
+if [ "$oidc" -ne 1 ]; then
+  echo "the bundle in '$dir' has no OIDC sign-in" >&2
+  exit 1
+fi
 echo "the bundle in '$dir' signs in through OIDC only"

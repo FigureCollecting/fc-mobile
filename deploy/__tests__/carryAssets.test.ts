@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -90,9 +90,42 @@ describe('carryAssets', () => {
 
   it('keepBuilds 0 (the switch) carries nothing, so old files can be dropped at once', () => {
     prevImage({ 'a.js': 'a' }, [['sha-1', 'a.js']]);
-    expect(run(0)).toMatchObject({ carried: [], builds: [], dropped: ['sha-1'] });
+    expect(run(0)).toMatchObject({ source: 'off', carried: [], builds: [], dropped: [] });
     expect(assets()).toEqual(['index-new.js', 'shared-x.js']);
     expect(history().map((l) => l[0])).toEqual(['sha-new', 'sha-new']);
+  });
+
+  it('keepBuilds 0 never reads the previous image, so it is also the way past a broken one (S4)', () => {
+    prevImage({ 'a.js': 'a' });
+    writeFileSync(path.join(prev, HISTORY), 'b1\ta.js\r\n');
+    expect(run(0)).toMatchObject({ source: 'off', carried: [] });
+    rmSync(path.join(prev, HISTORY));
+    mkdirSync(path.join(prev, PREV_ASSETS, 'sub'));
+    symlinkSync('/nonexistent', path.join(prev, PREV_ASSETS, 'dangling.js'));
+    expect(run(0)).toMatchObject({ source: 'off', carried: [] });
+  });
+
+  // S3: a previous image is data from the registry; a link would be resolved inside the carry stage (FROM build, which
+  // holds this build's own hidden source maps), and a .map or dotfile is never ours to serve.
+  it('refuses a symlink in the previous image, listed or not, even one that points at a real file', () => {
+    const outside = path.join(root, 'outside.js');
+    writeFileSync(outside, 'BUILD-STAGE-ONLY');
+    prevImage({});
+    symlinkSync(outside, path.join(prev, PREV_ASSETS, 'evil.js'));
+    expect(() => run()).toThrow(/evil\.js is not a file/);
+    writeFileSync(path.join(prev, HISTORY), 'sha-1\tevil.js\n');
+    expect(() => run()).toThrow(/evil\.js is not a file/);
+    expect(assets()).toEqual(['index-new.js', 'shared-x.js']);
+  });
+
+  it.each([
+    ['a .map in the history', { 'index-abc.js.map': '{}' }, [['sha-1', 'index-abc.js.map']]],
+    ['a .map in an unlisted previous image', { 'index-abc.js.map': '{}' }, undefined],
+    ['a dotfile in an unlisted previous image', { '.hidden': 'x' }, undefined],
+  ])('refuses %s', (_what, files, hist) => {
+    prevImage(files, hist);
+    expect(() => run()).toThrow(/not a name the web image serves/);
+    expect(assets()).toEqual(['index-new.js', 'shared-x.js']);
   });
 
   it('a rebuild of the same build id drops the previous entry for it, so it is not counted as an older build', () => {
@@ -181,20 +214,45 @@ describe('web-image.yml passes the previous image', () => {
     expect(run).toMatch(/-t "\$\{pair%%=\*\}" \.\n\s*prev=\(--build-context "fc-prev=docker-image:\/\/\$\{FC_WEB_IMAGE\}"\)\n\s*done/);
   });
 
-  it('a job with no token finds the previous published image; a failure there never stops the publish', () => {
+  const PUBLISHING = "github.event_name == 'push' && github.repository_owner == 'FigureCollecting' && (github.ref_name == 'develop' || github.ref_name == 'main')";
+  const squash = (s: string | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+
+  it('a job with only the read-only GITHUB_TOKEN (never NODE_AUTH_TOKEN) finds the previous published image', () => {
     const job = wf.jobs['previous']!;
-    expect(job.if).toBe(wf.jobs['publish']!.if);
+    expect(squash(job.if)).toBe(PUBLISHING);
     expect(job.permissions).toEqual({ contents: 'read', packages: 'read' });
     expect(JSON.stringify(job)).not.toMatch(/NODE_AUTH_TOKEN/);
-    expect(job.outputs).toEqual({ context: '${{ steps.prev.outputs.context }}' });
+    expect(job.outputs).toEqual({ context: '${{ steps.prev.outputs.context }}', keep: '${{ steps.prev.outputs.keep }}' });
     expect(named('previous', 'Checkout code').with).toEqual({ 'fetch-depth': 21 });
     const find = named('previous', 'Find the previous published image');
-    expect(find).toMatchObject({ id: 'prev', run: 'node deploy/prevImage.ts >> "$GITHUB_OUTPUT"', 'continue-on-error': true });
+    expect(find).toMatchObject({
+      id: 'prev',
+      run: 'node deploy/prevImage.ts >> "$GITHUB_OUTPUT"',
+      'continue-on-error': true,
+      env: { FC_CARRY_BUILDS: '${{ vars.FC_CARRY_BUILDS }}' },
+    });
   });
 
-  it('publish builds with it as fc-prev', () => {
+  // S1: the context is '' when `previous` failed, timed out or was skipped, so the build simply carries nothing.
+  it('publish runs whatever became of `previous`, but never after a failed image job or a cancelled run', () => {
     expect(wf.jobs['publish']!.needs).toEqual(['image', 'previous']);
-    expect(named('publish', 'Build and push').with?.['build-contexts']).toBe('${{ needs.previous.outputs.context }}');
+    expect(squash(wf.jobs['publish']!.if)).toBe(`\${{ !cancelled() && needs.image.result == 'success' && ${PUBLISHING} }}`);
+  });
+
+  it('publish builds with it as fc-prev, and with the switch from the previous job (digits only), 20 by default', () => {
+    const w = named('publish', 'Build and push').with!;
+    expect(w['build-contexts']).toBe('${{ needs.previous.outputs.context }}');
+    expect(String(w['build-args']).trim()).toBe(
+      "VITE_BUILD_ID=${{ steps.meta.outputs.version }}\nFC_CARRY_BUILDS=${{ needs.previous.outputs.keep || '20' }}",
+    );
+  });
+
+  // S2: a run must find its parent's image, so the publishing runs of one branch queue (none is cancelled mid-run);
+  // every other run gets a group of its own, so pull requests are never queued behind each other.
+  it('publishing runs of one branch queue; other runs are not grouped together', () => {
+    const c = (wf as unknown as { concurrency: { group: string; 'cancel-in-progress': boolean } }).concurrency;
+    expect(c['cancel-in-progress']).toBe(false);
+    expect(squash(c.group)).toBe(`\${{ (${PUBLISHING}) && format('web-image-publish-{0}', github.ref_name) || format('web-image-run-{0}', github.run_id) }}`);
   });
 });
 
@@ -207,10 +265,14 @@ describe('main (the Dockerfile entry)', () => {
     expect(out.join('\n')).toMatch(/carried 1 file\(s\), 3 bytes, from 1 build\(s\): sha-1; dropped 0/);
   });
 
-  it('says so when there is no previous image', () => {
+  it('says so when there is no previous image, or when the switch is 0', () => {
     const out: string[] = [];
     expect(main([prev, dist, 'sha-new', '20', historyOut], (l) => out.push(l))).toBe(0);
-    expect(out.join('\n')).toMatch(/no previous image: carried nothing/);
+    expect(main([prev, dist, 'sha-new', '0', historyOut], (l) => out.push(l))).toBe(0);
+    expect(out).toEqual([
+      'carry-assets: no previous image: carried nothing',
+      'carry-assets: FC_CARRY_BUILDS=0: the previous image is not read; carried nothing',
+    ]);
   });
 
   it('runs as a plain node script (type stripping, as the Dockerfile calls it) and exits 1 on a clash', () => {

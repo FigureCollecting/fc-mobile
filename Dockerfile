@@ -27,7 +27,10 @@ COPY --from=build /app/maps /
 FROM scratch AS fc-prev
 
 # After vite build, so the carried files are only served: they never enter sw.js's precache or index.html. A same-name
-# file with other bytes fails the build. FC_CARRY_BUILDS=0 drops every older file (for example after a security fix).
+# file with other bytes fails the build. FC_CARRY_BUILDS=0 drops every older file (for example after a security fix)
+# and does not read the previous image at all, so it also gets past a broken one. CI: set the repository variable
+# FC_CARRY_BUILDS to 0 (web-image.yml passes it on as digits only), let one publish run, then delete the variable;
+# the next image carries only from the one built with 0.
 FROM build AS carry
 ARG FC_CARRY_BUILDS=20
 RUN --mount=type=bind,from=fc-prev,target=/prev \

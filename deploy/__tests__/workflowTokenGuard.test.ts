@@ -313,6 +313,7 @@ describe("the build action's inputs", () => {
     '  labels: ${{ steps.meta.outputs.labels }}',
     '  build-args: |',
     '    VITE_BUILD_ID=${{ steps.meta.outputs.version }}',
+    "    FC_CARRY_BUILDS=${{ needs.previous.outputs.keep || '20' }}",
     '  secret-envs: |',
     '    node_auth_token=NODE_AUTH_TOKEN',
     '  build-contexts: ${{ needs.previous.outputs.context }}',
@@ -343,6 +344,13 @@ describe("the build action's inputs", () => {
     'secret-envs: |\n    node_auth_token=NODE_AUTH_TOKEN\n    home=HOME',
     // wk-09c-i1: an extra line before the allowed one, the line missing or cut short, the pair swapped.
     'build-args: |\n    NPM_CONFIG_REGISTRY=https://evil.example\n    VITE_BUILD_ID=${{ steps.meta.outputs.version }}',
+    // VERSION-SKEW S4: the switch only as the previous job's digits-only output; a raw variable could hold a newline
+    // and so a second build-arg; nothing may follow it, and it may not stand alone or come first.
+    "build-args: |\n    VITE_BUILD_ID=${{ steps.meta.outputs.version }}\n    FC_CARRY_BUILDS=${{ vars.FC_CARRY_BUILDS }}",
+    "build-args: |\n    VITE_BUILD_ID=${{ steps.meta.outputs.version }}\n    FC_CARRY_BUILDS=${{ needs.previous.outputs.keep || '20' }}\n    NPM_CONFIG_REGISTRY=https://evil.example",
+    "build-args: |\n    FC_CARRY_BUILDS=${{ needs.previous.outputs.keep || '20' }}\n    VITE_BUILD_ID=${{ steps.meta.outputs.version }}",
+    "build-args: FC_CARRY_BUILDS=${{ needs.previous.outputs.keep || '20' }}",
+    "build-args: |\n    VITE_BUILD_ID=${{ steps.meta.outputs.version }}\n    FC_CARRY_BUILDS=${{ needs.previous.outputs.context }}",
     'build-args: |\n    HTTPS_PROXY=http://evil.example\n    VITE_BUILD_ID=${{ steps.meta.outputs.version }}',
     "build-args: ''",
     'build-args: VITE_BUILD_ID=',

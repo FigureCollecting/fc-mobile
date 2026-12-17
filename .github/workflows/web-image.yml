@@ -12,6 +12,17 @@ on:
 # on org pushes to develop/main and is the only job with packages: write;
 # `verify-published` then checks the pushed bytes, without the token.
 # Push gate: the same fork shift-left expression as build.yml.
+
+# VERSION-SKEW: the publishing runs of one branch queue (none is cancelled once running), so `previous` finds the
+# parent's image; a queued run that a newer push replaces was never published. Every other run is its own group, so
+# pull requests and fork pushes never wait on each other.
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'push' && github.repository_owner == 'FigureCollecting'
+    && (github.ref_name == 'develop' || github.ref_name == 'main'))
+    && format('web-image-publish-{0}', github.ref_name) || format('web-image-run-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 jobs:
   image:
     name: Web image and PWA acceptance
@@ -144,8 +155,10 @@ jobs:
   previous:
     name: Find the previous published fc-mobile-web
     # VERSION-SKEW: the image of the nearest first-parent ancestor, by digest, so the new image keeps serving the
-    # older builds' /assets (Dockerfile carry stage). No token here. Nothing found, or this step failing, leaves the
-    # context empty: the publish then carries no older assets (a warning says so) and still runs.
+    # older builds' /assets (Dockerfile carry stage). It holds only the read-only GITHUB_TOKEN, never NODE_AUTH_TOKEN.
+    # Also passes on the FC_CARRY_BUILDS repository variable as digits (0 drops every older file; unset = 20).
+    # Nothing found, or this job failing, timing out or skipped, leaves the context empty: the publish then carries
+    # no older assets (a warning says so when this job ran) and still runs (publish's `if`).
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: >-
@@ -157,6 +170,7 @@ jobs:
       packages: read
     outputs:
       context: ${{ steps.prev.outputs.context }}
+      keep: ${{ steps.prev.outputs.keep }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -179,16 +193,20 @@ jobs:
         id: prev
         continue-on-error: true
         run: node deploy/prevImage.ts >> "$GITHUB_OUTPUT"
+        env:
+          FC_CARRY_BUILDS: ${{ vars.FC_CARRY_BUILDS }}
 
   publish:
     name: Publish fc-mobile-web
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [image, previous]
+    # Runs whatever became of `previous` (its outputs are then empty), never after a failed `image` or a cancel.
     if: >-
-      github.event_name == 'push'
+      ${{ !cancelled() && needs.image.result == 'success'
+      && github.event_name == 'push'
       && github.repository_owner == 'FigureCollecting'
-      && (github.ref_name == 'develop' || github.ref_name == 'main')
+      && (github.ref_name == 'develop' || github.ref_name == 'main') }}
     permissions:
       contents: read
       packages: write
@@ -227,6 +245,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VITE_BUILD_ID=${{ steps.meta.outputs.version }}
+            FC_CARRY_BUILDS=${{ needs.previous.outputs.keep || '20' }}
           # The token is read from this step's env (BuildKit env secret), never passed in with:.
           secret-envs: |
             node_auth_token=NODE_AUTH_TOKEN

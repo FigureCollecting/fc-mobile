@@ -185,7 +185,13 @@ const ACTION_WITH: Readonly<Record<string, Readonly<Record<string, (v: string) =
     push: literal,
     tags: () => true,
     labels: () => true,
-    'build-args': (v) => v.trim() === 'VITE_BUILD_ID=${{ steps.meta.outputs.version }}',
+    // VERSION-SKEW S4: FC_CARRY_BUILDS only as the previous job's output, which deploy/prevImage.ts writes as digits,
+    // and only after the build id (the build id alone stays allowed: the Dockerfile's default applies).
+    'build-args': (v) =>
+      [
+        'VITE_BUILD_ID=${{ steps.meta.outputs.version }}',
+        "VITE_BUILD_ID=${{ steps.meta.outputs.version }}\nFC_CARRY_BUILDS=${{ needs.previous.outputs.keep || '20' }}",
+      ].includes(v.trim()),
     'secret-envs': (v) => v.trim() === 'node_auth_token=NODE_AUTH_TOKEN',
     // VERSION-SKEW: fc-prev, the previous published image by digest (deploy/prevImage.ts, a job with no token), or empty.
     'build-contexts': (v) => v.trim() === '${{ needs.previous.outputs.context }}',

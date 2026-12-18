@@ -145,7 +145,9 @@ describe('the realism cone (rulings S8; NAV-1218 Y1: free look 20 % less)', () =
     near(l.hard, 28);
   });
 
-  it('Y1 table: the six screens, frame = the viewport (literals from ~/tmp/nav-y/calc/p6.py)', () => {
+  // The frames are whole viewports, not the drawn (cropped) frames: a real drawn frame is shorter, its hFov wider and its
+  // cut cone narrower (the Fold cover's drawn 443x418 gives a soft limit of 28.50 deg, not the 31.74 here).
+  it('Y1 table: six viewport sizes taken as the frame, not the drawn frames (literals from ~/tmp/nav-y/calc/p6.py)', () => {
     const hFov = (width: number, height: number) => 2 * Math.atan(width / 2 / lensFocalPx({ width, height }));
     const rows: [number, number, number, number][] = [
       [412, 915, 36.0, 48.0],

@@ -16,8 +16,8 @@ export type Quat = readonly [number, number, number, number];
 
 /**
  * Plan section 3 (starting values, to tune on the Fold): 1 deg of the device is 0.6 deg of the camera past a 1 deg dead
- * zone, capped at 12 deg of yaw and 8 of pitch; smoothed exponentially (tau, ms); the sensor's rate; the first sample's
- * wait. The camera's own cone still bounds the sum.
+ * zone, capped (12 deg of yaw and 8 of pitch at the opening view, up to 16 and 11 up close: see below); smoothed
+ * exponentially (tau, ms); the sensor's rate; the first sample's wait. The camera's own cone still bounds the sum.
  * - yawCapDeg, pitchCapDeg: the caps at the opening view and further back (NAV-1218 Y2). closeYawCapDeg,
  *   closePitchCapDeg: the caps at closeMm (mm from the cabinet fronts) or nearer; tiltCaps eases between them.
  * - leakTauMs (NAV-1127 N5): the heading drift leak's time constant. Inside the dead zone the neutral's heading eases to

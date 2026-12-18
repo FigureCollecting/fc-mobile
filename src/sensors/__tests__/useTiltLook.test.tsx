@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/preact';
 import { useTiltLook } from '../useTiltLook';
-import { TILT, quatOfEuler, relativeLook, shapeTilt, toScreen } from '../relativeOrientation';
+import { TILT, quatOfEuler, relativeLook, shapeTilt, tiltCaps, toScreen } from '../relativeOrientation';
 import type { TiltDrive } from '../../stores/jog';
-import { handFrames } from '../../components/display/__tests__/freeDrivesScene';
+import { COVER, KLINGSBO_WALL, OPEN, freeSceneOf, handFrames } from '../../components/display/__tests__/freeDrivesScene';
 
 // NAV-LOGPOSE (nav rework U8): the orb's sampling, on only while it is ON and the page is shown. The handler caches the
 // latest sample; a frame reads it, through the neutral taken at the first sample, shaped and smoothed, into the camera's
@@ -154,6 +154,38 @@ describe('NAV-1218 Y2: the caps are the drive\'s (the eye\'s distance), read eve
       prev = y;
     }
     expect(prev).toBeCloseTo(12, 6);
+  });
+
+  it('a fold under a held turn: z stays but the opening view moves, so the cap moves about 1.26 deg; the view eases under 0.5 deg a 33 ms frame', () => {
+    // the eye held at the cover's opening distance (12 deg there); unfolded, the open panel's opening is further away
+    const coverOpen = freeSceneOf({ frame: COVER, wall: KLINGSBO_WALL }).base.z;
+    const panelOpen = freeSceneOf({ frame: OPEN, wall: KLINGSBO_WALL }).base.z;
+    expect(panelOpen - coverOpen).toBeGreaterThan(700);
+    let openMm = coverOpen;
+    const m = mount(true, 'event', () => tiltCaps(coverOpen, openMm));
+    window.dispatchEvent(turned(0));
+    m.frames.tick(16);
+    expect(settleAt(m, -40, 90)[0] / DEG).toBeCloseTo(12, 6);
+    const across = (to: number) => {
+      openMm = to;
+      let prev = m.set.mock.calls.at(-1)![0] / DEG;
+      let maxStep = 0;
+      for (let i = 0; i < 30; i++) {
+        window.dispatchEvent(orientation(-40, 90, 0));
+        m.frames.tick(33);
+        const y = m.set.mock.calls.at(-1)![0] / DEG;
+        maxStep = Math.max(maxStep, Math.abs(y - prev));
+        prev = y;
+      }
+      return { maxStep, end: prev };
+    };
+    const unfold = across(panelOpen);
+    expect(unfold.end).toBeGreaterThan(13.2);
+    expect(unfold.end).toBeCloseTo(tiltCaps(coverOpen, panelOpen).yaw, 6);
+    expect(unfold.maxStep).toBeLessThan(0.5);
+    const fold = across(coverOpen);
+    expect(fold.end).toBeCloseTo(12, 6);
+    expect(fold.maxStep).toBeLessThan(0.5);
   });
 });
 

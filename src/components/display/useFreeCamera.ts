@@ -739,8 +739,9 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
   const tiltFold = useCallback((): Pose | null => foldTilt(), []);
   /**
    * NAV-1218 Y2: the tilt's caps where the eye stands at rest (the offset is only set then), against the framing's distance
-   * (the opening view). A drive or a Go-to that changes the distance folds or drops the offset first, so a new cap never
-   * steps a shown offset.
+   * (the opening view). A drive or a Go-to that changes the distance folds or drops the offset first. A fold or unfold
+   * keeps the held pose and its offset but changes the opening view's distance, so the cap moves under a shown offset,
+   * by up to about 1.26 deg (Fold cover to open panel); useTiltLook's smoothing eases that to under 0.5 deg a frame.
    */
   const tiltCaps = useCallback((): TiltCaps => {
     const base = scene.current.base;

@@ -10,7 +10,7 @@ import { localSession } from '../../../local/session';
 import { FIXTURE_SUB, setFixtureMode } from '../../../dev-fixtures/fixtures';
 import { networkHint, reachHints, watchReachability } from '../../../net/reachHints';
 import type { Reachability } from '../../../sync/engine';
-import { AUTO_RETRIES, CHECK_MAX_MS, CHECK_TRIES } from '../../../hooks/useRetryOnReturn';
+import { AUTO_RETRIES, CHECK_FIRST_MS, CHECK_MAX_MS, CHECK_TIMEOUT_MS, CHECK_TRIES } from '../../../hooks/useRetryOnReturn';
 
 const photosOf = vi.hoisted(() => ({ data: undefined as unknown, isLoading: false }));
 vi.mock('../../../hooks/useProductPhotos', () => ({ useProductPhotos: () => ({ data: photosOf.data, isLoading: photosOf.isLoading }) }));
@@ -308,7 +308,7 @@ describe('PhotosSheet', () => {
         const drawn = tiles()[2]!.querySelector('img');
         expect(tiles().map(stateOf)).toEqual(['failed', 'failed', 'loaded']);
         await online();
-        expect(asked).toEqual([[url('a'), { method: 'HEAD', mode: 'no-cors', cache: 'no-store', credentials: 'omit' }]]);
+        expect(asked).toEqual([[url('a'), { method: 'HEAD', mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: expect.any(AbortSignal) }]]);
         expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'loaded']);
         expect(tiles()[2]!.querySelector('img')).toBe(drawn);
         fireEvent.load(tiles()[0]!.querySelector('img')!);
@@ -483,21 +483,46 @@ describe('PhotosSheet', () => {
         expect(stateOf(tiles()[0]!)).toBe('failed');
       });
 
-      it('a check that hangs is the only one out: signals meanwhile start no second check', async () => {
+      // fix round 2 (R1): a check that hangs (a stalled connection) is given up after CHECK_TIMEOUT_MS as "no answer", so
+      // the next check can start; until then it is the only one out
+      it(`a check that hangs is the only one out until it is given up after ${CHECK_TIMEOUT_MS} ms; the next one answers and the tiles load`, async () => {
+        expect(CHECK_TIMEOUT_MS).toBe(5_000);
         photosOf.data = { photos: COLOURED, refreshFailed: false };
-        const host = vi.fn(() => new Promise<Response>(() => undefined));
+        const signals: AbortSignal[] = [];
+        const host = vi.fn((_: string, init?: RequestInit) => {
+          signals.push(init!.signal!);
+          if (signals.length > 1) return Promise.resolve(new Response(null));
+          return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(new DOMException('timed out', 'AbortError'))));
+        });
         vi.stubGlobal('fetch', host);
         open();
         fail(0);
+        fail(1);
         await online();
         expect(host).toHaveBeenCalledTimes(1);
-        for (let s = 0; s < 5; s++) {
+        for (let s = 0; s < 4; s++) {
           await later(1_000);
           networkHint();
           await online();
         }
-        await later(CHECK_MAX_MS);
         expect(host).toHaveBeenCalledTimes(1);
+        expect(tiles().map(stateOf)).toEqual(['failed', 'failed', 'loading']);
+        await later(CHECK_TIMEOUT_MS - 4_000);
+        expect(signals[0]!.aborted).toBe(true);
+        await later(CHECK_FIRST_MS);
+        expect(host).toHaveBeenCalledTimes(2);
+        expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'loading']);
+      });
+
+      it('a check that answers in time leaves no timer behind', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(0);
+        await online();
+        expect(asked).toHaveLength(1);
+        expect(asked[0]![1]!.signal!.aborted).toBe(false);
+        await later(CHECK_TIMEOUT_MS);
+        expect(asked[0]![1]!.signal!.aborted).toBe(false);
       });
 
       it('nothing failed, nothing asked', async () => {

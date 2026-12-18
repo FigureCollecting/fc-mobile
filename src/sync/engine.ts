@@ -88,11 +88,14 @@ export const WRITE_DELAY_MS = 1_000;
 /** OFFLINE-BANNER-1: how long a cold launch waits to retry its first failed probe (the backoff is for the next failures). */
 export const COLD_RETRY_MS = 1_500;
 export const BACKOFF_MIN_MS = 2_000;
+/** The backoff's cap by default (the error-report sender's, src/report/sender.ts, whose timer runs hidden too). */
+export const BACKOFF_MAX_MS = 5 * 60 * 1000;
 /**
- * OFFLINE-O7: 1 min, was 5 min. With no online event, no request and no network change (a phone whose browser never
- * said offline, left alone), the retry is the only way back; a hidden page schedules none, so this caps it while visible.
+ * OFFLINE-O7: the sync engine's own cap, 1 min (it was BACKOFF_MAX_MS). With no online event, no request and no network
+ * change (a phone whose browser never said offline, left alone), the retry is the only way back; a hidden page
+ * schedules none, so this caps it while visible.
  */
-export const BACKOFF_MAX_MS = 60 * 1000;
+export const SYNC_RETRY_MAX_MS = 60 * 1000;
 /** OFFLINE-O7: while unreachable, a request that succeeded elsewhere probes at once, at most once in this long. */
 export const HINT_MIN_MS = 5_000;
 /** Push rounds in one pass, a guard against a store that never empties. */
@@ -205,9 +208,9 @@ class ProtocolError extends Error {
   }
 }
 
-/** Full jitter: uniform in [0, min(1 min, 2 s * 2^attempt)). */
-export function backoffDelay(attempt: number, random: () => number): number {
-  const cap = Math.min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** Math.min(attempt, 30));
+/** Full jitter: uniform in [0, min(maxMs, 2 s * 2^attempt)); maxMs is 5 min unless given (the engine gives 1 min). */
+export function backoffDelay(attempt: number, random: () => number, maxMs: number = BACKOFF_MAX_MS): number {
+  const cap = Math.min(maxMs, BACKOFF_MIN_MS * 2 ** Math.min(attempt, 30));
   return Math.floor(random() * cap);
 }
 
@@ -549,7 +552,7 @@ export class SyncEngine {
     const cold = this.coldRetryNext;
     this.coldRetryNext = false;
     if (this.stopped || !this.visible()) return;
-    const delay = cold ? COLD_RETRY_MS : backoffDelay(this.attempt, this.random);
+    const delay = cold ? COLD_RETRY_MS : backoffDelay(this.attempt, this.random, SYNC_RETRY_MAX_MS);
     if (!cold) this.attempt += 1;
     this.retryTimer = this.timers.setTimeout(() => {
       this.retryTimer = undefined;

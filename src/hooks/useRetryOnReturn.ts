@@ -4,7 +4,7 @@
 // never from a cache) that gets an answer, whatever its status. A "maybe back" (the online event, a hint, the engine
 // reaching the server: src/net/reachHints.ts) only starts that check. The online event can come before the network
 // really works (the radio or a VPN still warming), so a check that gets no answer is repeated CHECK_FIRST_MS later,
-// doubling up to CHECK_MAX_MS, CHECK_TRIES checks per signal. At most one check is out at a time, and none starts
+// doubling up to CHECK_MAX_MS, CHECK_TRIES checks per signal. At most one check is out at a time (given up after CHECK_TIMEOUT_MS), and none starts
 // within CHECK_FIRST_MS of the last. Nothing is asked while the browser says offline.
 // The photo list is asked again when reachability flips, so at the moment of the signal the failed tiles may not be
 // listed yet: a signal that finds none is kept for CHECK_MAX_MS and checked as soon as failed tiles are listed.
@@ -17,13 +17,21 @@ export const AUTO_RETRIES = 2;
 export const CHECK_FIRST_MS = 1_000;
 export const CHECK_MAX_MS = 30_000;
 export const CHECK_TRIES = 6;
+export const CHECK_TIMEOUT_MS = 5_000;
 
-/** Whether our image host answers at all: any HTTP answer is a yes, a network error a no. */
+/**
+ * Whether our image host answers at all: any HTTP answer is a yes, a network error a no, and so is no answer within
+ * CHECK_TIMEOUT_MS (a stalled connection would otherwise hold every later check).
+ */
 export function imageHostAnswers(url: string): Promise<boolean> {
-  return fetch(url, { method: 'HEAD', mode: 'no-cors', cache: 'no-store', credentials: 'omit' }).then(
-    () => true,
-    () => false,
-  );
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), CHECK_TIMEOUT_MS);
+  return fetch(url, { method: 'HEAD', mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: abort.signal })
+    .then(
+      () => true,
+      () => false,
+    )
+    .finally(() => clearTimeout(timer));
 }
 
 export interface RetryOnReturn {

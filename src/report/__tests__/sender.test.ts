@@ -357,6 +357,25 @@ describe('M10 the answers', () => {
     s.stop();
   });
 
+  // OFFLINE-O7 fix round 2 (R2): the sync engine's 1-min retry cap is its own; a report retry still waits up to 5 min,
+  // as on develop (its timer runs in hidden tabs too)
+  it('after many 5xx answers the longest wait before a report is retried is 5 min, as before OFFLINE-O7', async () => {
+    await put({ consent: 'tapped' });
+    for (let i = 0; i < 12; i++) world.coord.reportAnswers.push({ status: 500, body: { code: 'internal', message: 'x' } });
+    const s = sender({ random: () => 0.999999 });
+    await s.drain();
+    const waits: number[] = [];
+    for (let i = 0; i < 11; i++) {
+      await vi.waitFor(() => expect(timers.delays()).toHaveLength(1));
+      waits.push(...timers.delays());
+      const before = world.coord.reports.length;
+      timers.fireAll();
+      await vi.waitFor(() => expect(world.coord.reports.length).toBe(before + 1));
+    }
+    expect(Math.max(...waits)).toBe(299_999);
+    s.stop();
+  });
+
   it('S2: a fired pause timer ends the pause, and a 5xx backoff holds onDraft/online triggers until its timer', async () => {
     await put({ consent: 'tapped' });
     world.coord.reportAnswers.push({ status: 500, body: { code: 'internal', message: 'x' } });

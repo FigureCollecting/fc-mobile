@@ -3,7 +3,7 @@
 // A hint: our server answered (a coordinator call, whatever its status), an image from our image host came over the
 // network (not from a cache), or the phone's network changed. The sync engine probes on it while it cannot reach the
 // server (src/sync/engine.ts HINT_MIN_MS bounds how often): a phone whose browser never said offline sends no 'online'
-// event, and then only the backoff (at most BACKOFF_MAX_MS while visible) or a hint brings the strip down.
+// event, and then only the backoff (at most SYNC_RETRY_MAX_MS while visible) or a hint brings the strip down.
 //
 // A "maybe back": the browser's 'online' event, a hint, or the engine reaching the server after it could not. Nothing is
 // retried on it directly: what failed while offline (a photo tile) first checks our image host (useRetryOnReturn), so a

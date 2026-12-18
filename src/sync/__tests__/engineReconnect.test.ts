@@ -5,7 +5,7 @@
 // at once, at most once per HINT_MIN_MS, and the 'online' event starts the backoff again from its shortest step.
 import { describe, expect, it, vi } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { BACKOFF_MAX_MS, HINT_MIN_MS, type SyncEngineDeps } from '../engine';
+import { BACKOFF_MAX_MS, HINT_MIN_MS, SYNC_RETRY_MAX_MS, type SyncEngineDeps } from '../engine';
 import { rig } from './engineSupport';
 
 const down = () => ({ kind: 'throw' as const, error: new ConnectError('down', Code.Unavailable) });
@@ -51,7 +51,9 @@ describe('OFFLINE-O7: the way back after a long time offline', () => {
   // OFFLINE-O7 fix round 1 (S1): with no online event, no request and no network change, the retry timer is the only way
   // back. It is capped at 60 s while the page is visible (it was 5 min); a hidden page schedules none (unchanged).
   it('after 9 failures in a row the next retry is at most a minute away (the cap while visible), never 5 min', async () => {
-    expect(BACKOFF_MAX_MS).toBe(60_000);
+    expect(SYNC_RETRY_MAX_MS).toBe(60_000);
+    // the default cap, the report sender's, stays 5 min (R2)
+    expect(BACKOFF_MAX_MS).toBe(300_000);
     const { r } = await longOffline(9);
     expect(r.timers.delays()).toEqual([Math.floor(0.9 * 60_000)]);
     r.engine.stop();

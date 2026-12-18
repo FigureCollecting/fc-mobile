@@ -102,6 +102,36 @@ describe('NAV-1218-W: the furthest back in the scene', () => {
     expect(cue.querySelector('button, a, input')).toBeNull();
   });
 
+  it('the far cue never sticks on: a window blur mid-hold (the halt path) clears it', () => {
+    scene();
+    hold(-1);
+    for (let i = 0; i < 400; i++) tick();
+    expect(host().dataset.farLimit).toBe('1');
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    tick();
+    expect(host().dataset.farLimit).toBeUndefined();
+  });
+
+  it('the far cue never sticks on: letting go of the depth clears it while the hat still drives', () => {
+    scene();
+    hold(-1);
+    for (let i = 0; i < 400; i++) tick();
+    expect(host().dataset.farLimit).toBe('1');
+    const hat = useJogStore.getState().target!;
+    act(() => {
+      expect(hat.start()).toBe(true);
+      hat.aim(30, 0);
+    });
+    for (let i = 0; i < 10; i++) tick();
+    lift();
+    for (let i = 0; i < 10; i++) tick();
+    expect(host().dataset.farLimit).toBeUndefined();
+    act(() => hat.stop());
+    tick();
+  });
+
   it('W4: a nearer setting binds; one nearer than the opening leaves the opening (no back-off, cue at once); the opening never moves', () => {
     const s = scene({ furthestMm: 2250 });
     expect(farMm()).toBe(2250);

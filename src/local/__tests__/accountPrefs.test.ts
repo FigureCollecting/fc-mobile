@@ -23,6 +23,7 @@ import { useCasePrefs } from '../../components/display/useCasePrefs';
 import { useSearch } from '../../hooks/useSearch';
 import { queryWrapper } from './localHarness';
 import { accountPrefs, clearRecents, recentSearches, saveRecent, setThemePref, startAccountPrefs, writeLook } from '../accountPrefs';
+import { SYNCED_LOOK_KEYS } from '../prefsMap';
 
 let stop: (() => void) | undefined;
 let current = true;
@@ -144,12 +145,19 @@ describe('A3 case look on the account', () => {
 
   it('NAV-1218-W: furthestMm never leaves the device: changing only it sends nothing, and a synced write carries no trace of it', async () => {
     const r = await device(new FakeCoordinator(Date.now()), new FakeClock());
+    expect(SYNCED_LOOK_KEYS as readonly string[]).not.toContain('furthestMm');
+    const shown = accountPrefs.value;
     writeLook({ ...DEFAULT_CASE_PREFS, furthestMm: 1750 }, ['furthestMm']);
-    expect(await r.store.listOutbox()).toEqual([]);
+    // The account record is not rewritten (writeThrough swaps it synchronously), and the outbox is flushed before it is
+    // read: a later write to another facet lands after any earlier one, so a case event would show beside the theme's.
+    expect(accountPrefs.value).toBe(shown);
+    setThemePref('light');
+    await vi.waitFor(async () => expect((await r.store.listOutbox()).map((e) => e.facet_key)).toContain('pref/theme'));
+    expect((await r.store.listOutbox()).map((e) => e.facet_key)).toEqual(['pref/theme']);
     expect(readCasePrefs().furthestMm).toBe(1750);
     writeLook({ ...DEFAULT_CASE_PREFS, furthestMm: 2000, ceilingMm: 2743.2 }, ['furthestMm', 'ceilingMm']);
-    await vi.waitFor(async () => expect(await r.store.listOutbox()).toHaveLength(1));
-    const payload = (await r.store.listOutbox())[0].payload;
+    await vi.waitFor(async () => expect((await r.store.listOutbox()).map((e) => e.facet_key)).toContain('pref/case'));
+    const payload = (await r.store.listOutbox()).find((e) => e.facet_key === 'pref/case')!.payload;
     expect(payload).not.toMatch(/furthest/i);
     expect(payload).not.toContain('2000');
     r.engine.stop();

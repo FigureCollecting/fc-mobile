@@ -91,6 +91,8 @@ const eyePct = (units: number) => pct((100 * units) / (2 * EYE.r));
 const latchPct = (units: number) => pct((100 * units) / (2 * LATCH.r));
 /** The Reset chip's 48 px target reaches this far (px) round its 40 px button (CabinetScene's ::before, inset -4px). */
 const CHIP_PAD_PX = 4;
+/** How far the eye's bubble reaches above the hat's box, as a share of the hat's size (0 when it does not). */
+const EYE_ABOVE = Math.max(0, EYE.r - EYE.y) / 100;
 
 const styles = `
   :root {
@@ -308,4 +310,8 @@ const styles = `
      by LATCH_CLEAR_PX past its own 4 px target pad (CabinetScene's ::before) */
   .cabinet-scene .cabinet-scene__reset { right: calc(var(--safe-area-right, 0px) + var(--hat-right) + var(--hat-size) * ${(1 + LATCH_OVERHANG / 100).toFixed(4)} + ${LATCH_CLEAR_PX + CHIP_PAD_PX}px); }
   .cabinet-scene .cabinet-scene__misfit { left: calc(var(--safe-area-left, 0px) + ${NAV_EDGE_PX}px + ${rail.width + RAIL_PAD_X}px * var(--nav-k) + ${NAV_CHIP_GAP_PX}px); }
+  /* NAV-1218-W: the far cue stands NAV_CHIP_GAP_PX above the hat and its eye bubble (EYE_ABOVE of the hat's size over its
+     box), still centred: in the low strip it lay over the depth latch and the hat on a narrow phone (360 and 412 px wide).
+     A short scene (the cover held sideways) keeps it in its lower half; it is wide there, so the cue is clear of the hat. */
+  .cabinet-scene .cabinet-scene__far-cue { bottom: min(calc(${NAV_LIFT_PX}px + var(--hat-size) * ${(1 + EYE_ABOVE).toFixed(4)} + ${NAV_CHIP_GAP_PX}px), calc(50% - 24px)); }
 `;

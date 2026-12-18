@@ -2179,7 +2179,8 @@ const styles = `
   }
   /* a 48 px target (--touch-min) round the 40 px button */
   .cabinet-scene__reset::before { content: ''; position: absolute; inset: -4px; }
-  /* NAV-1218-W: the far cue, bottom centre (never at the top), a label only: no target, no animation */
+  /* NAV-1218-W: the far cue, low centre (never at the top; FloatingNav lifts it clear of the hat), a label only: no
+     target, no animation */
   .cabinet-scene__far-cue {
     position: absolute;
     left: 50%;

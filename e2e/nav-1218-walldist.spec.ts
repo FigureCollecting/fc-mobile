@@ -99,6 +99,44 @@ for (const size of SIZES) {
   });
 }
 
+type Box = { x: number; y: number; width: number; height: number };
+const overlapPx2 = (a: Box, b: Box) =>
+  Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+
+// The far cue is drawn clear of every floating control (the Z rail, the hat, its eye and its depth latch): 0 px2 of
+// overlap while it shows, on the narrowest phone, the repo's phone and Fold sizes, the Fold's open browser and the cover
+// held sideways (the shortest scene).
+for (const size of [
+  { width: 360, height: 640 },
+  { width: 412, height: 915 },
+  { width: 443, height: 558 },
+  { width: 870, height: 475 },
+  { width: 616, height: 357 },
+]) {
+  test(`NAV-1218-W ${size.width}x${size.height}: the far cue overlaps no floating control`, async ({ page }) => {
+    await open(page, size);
+    const release = await holdBack(page);
+    await expect(cue(page)).toBeVisible({ timeout: 6000 });
+    const cueBox = (await cue(page).boundingBox())!;
+    const parts = page.locator('[data-nav]');
+    const hits: string[] = [];
+    for (let i = 0; i < (await parts.count()); i++) {
+      const part = parts.nth(i);
+      if (!(await part.isVisible())) continue;
+      const o = overlapPx2(cueBox, (await part.boundingBox())!);
+      if (o > 0) hits.push(`${await part.getAttribute('data-nav')} ${o.toFixed(0)} px2`);
+    }
+    const scene = (await page.locator('.cabinet-scene').boundingBox())!;
+    await release();
+    expect(hits, `cue ${JSON.stringify(cueBox)}`).toEqual([]);
+    // still wholly in the scene, in its lower half (never at the top)
+    expect(cueBox.x).toBeGreaterThanOrEqual(scene.x);
+    expect(cueBox.x + cueBox.width).toBeLessThanOrEqual(scene.x + scene.width);
+    expect(cueBox.y).toBeGreaterThan(scene.y + scene.height / 2);
+    expect(cueBox.y + cueBox.height).toBeLessThanOrEqual(scene.y + scene.height);
+  });
+}
+
 test('NAV-1218-W: a fold works d_max out again and never moves the eye; the View card says the limit here', async ({ page }) => {
   await open(page, { width: 443, height: 558 });
   const release = await holdBack(page);

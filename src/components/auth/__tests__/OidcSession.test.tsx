@@ -93,10 +93,10 @@ describe('OidcSession', () => {
 
   it("starts the page's sync with the session and shows what it reports, never a toast", async () => {
     h.session = sessionOn(new IDBFactory());
-    const sync = fakeSync({ reachability: 'unreachable', pending: 4, rejected: [{ id: 1, facet_key: 'uf/x/note', reason: 'payload_invalid' }] });
+    const sync = fakeSync({ reachability: 'reachable', pending: 4, rejected: [{ id: 1, facet_key: 'uf/x/note', reason: 'payload_invalid' }] });
     h.startBrowserSync.mockImplementation(() => sync);
     renderWithProviders(<OidcSession />);
-    expect(await screen.findByText(/Can't reach server\. 4 changes waiting to sync\./)).toBeInTheDocument();
+    expect(await screen.findByText(/^4 changes waiting to sync\.$/)).toBeInTheDocument();
     expect(h.startBrowserSync.mock.calls[0]![0]).toBe(h.session);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(sync.engine.dismissRejected).toHaveBeenCalledTimes(1);
@@ -105,10 +105,10 @@ describe('OidcSession', () => {
 
   it('shows no sync line on /callback', async () => {
     h.session = sessionOn(new IDBFactory());
-    h.startBrowserSync.mockImplementation(() => fakeSync({ reachability: 'unreachable' }));
+    h.startBrowserSync.mockImplementation(() => fakeSync({ reachability: 'reachable', pending: 2 }));
     renderWithProviders(<OidcSession />, { initialPath: '/callback' });
     await waitFor(() => expect(h.startBrowserSync).toHaveBeenCalled());
-    expect(screen.queryByText(/Can't reach server/)).toBeNull();
+    expect(screen.queryByText(/waiting to sync/)).toBeNull();
   });
 
   it("leaves sync off in an e2e build when the suite asks (the auth suite counts the edge's requests exactly)", async () => {

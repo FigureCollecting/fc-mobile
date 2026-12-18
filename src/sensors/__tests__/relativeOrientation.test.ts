@@ -8,6 +8,7 @@ import {
   relativeLook,
   shapeTilt,
   smoothToward,
+  tiltCaps,
   toScreen,
   type Quat,
 } from '../relativeOrientation';
@@ -113,6 +114,62 @@ describe('shapeTilt: the dead zone, the gain and the caps (plan section 3)', () 
 
   it('a sample that is no number (a device\'s null, NaN) moves nothing', () => {
     expect(shapeTilt({ yaw: Number.NaN, pitch: 4 })).toEqual({ yaw: 0, pitch: (4 - TILT.deadDeg) * TILT.gain });
+  });
+
+  it('NAV-1218 Y2: given caps, it caps there (16 / 11 up close); the dead zone and the gain unchanged', () => {
+    expect(shapeTilt({ yaw: 90, pitch: -90 }, { yaw: 16, pitch: 11 })).toEqual({ yaw: 16, pitch: -11 });
+    // 16 deg takes a 27.67 deg body turn at gain 0.6 past the 1 deg dead zone; 21 deg is still below the close cap
+    expect(shapeTilt({ yaw: 21, pitch: 0 }, { yaw: 16, pitch: 11 }).yaw).toBeCloseTo(12, 9);
+    expect(shapeTilt({ yaw: 27.666666666666668, pitch: 0 }, { yaw: 16, pitch: 11 }).yaw).toBeCloseTo(16, 9);
+    expect(shapeTilt({ yaw: TILT.deadDeg, pitch: 0 }, { yaw: 16, pitch: 11 })).toEqual({ yaw: 0, pitch: 0 });
+  });
+});
+
+describe('NAV-1218 Y2: tiltCaps, the sensor caps by the eye\'s distance from the fronts (moderately adaptive)', () => {
+  // expected values from ~/tmp/nav-y/calc/y2.py (an independent port), never from tiltCaps
+  const near = (c: { yaw: number; pitch: number }, yaw: number, pitch: number) => {
+    expect(c.yaw).toBeCloseTo(yaw, 5);
+    expect(c.pitch).toBeCloseTo(pitch, 5);
+  };
+
+  it('16 / 11 deg at 500 mm or closer, today\'s 12 / 8 at the opening view and beyond, linear between (412x915, d_open 1607)', () => {
+    for (const z of [0, 300, 500]) near(tiltCaps(z, 1607), 16, 11);
+    near(tiltCaps(800, 1607), 14.915989, 10.186992);
+    near(tiltCaps(1100, 1607), 13.831978, 9.373984);
+    near(tiltCaps(1400, 1607), 12.747967, 8.560976);
+    for (const z of [1607, 1700, 3039, 5550]) near(tiltCaps(z, 1607), 12, 8);
+  });
+
+  it('the curve follows the opening view (desktop d_open 3039)', () => {
+    near(tiltCaps(800, 3039), 15.527373, 10.64553);
+    near(tiltCaps(1700, 3039), 14.109492, 9.582119);
+    near(tiltCaps(3039, 3039), 12, 8);
+  });
+
+  it('far and default caps are TILT\'s own: the far end is 12 / 8, the close end 16 / 11 at 500 mm', () => {
+    expect([TILT.yawCapDeg, TILT.pitchCapDeg, TILT.closeYawCapDeg, TILT.closePitchCapDeg, TILT.closeMm]).toEqual([12, 8, 16, 11, 500]);
+  });
+
+  it('never a step: across z the cap moves at most 4 / (d_open - 500) deg a mm (0.0036 at d_open 1607)', () => {
+    let prev = tiltCaps(0, 1607);
+    for (let z = 1; z <= 2000; z++) {
+      const c = tiltCaps(z, 1607);
+      expect(Math.abs(c.yaw - prev.yaw)).toBeLessThanOrEqual(0.0036134);
+      expect(Math.abs(c.pitch - prev.pitch)).toBeLessThanOrEqual(0.0027101);
+      expect(c.yaw).toBeLessThanOrEqual(prev.yaw);
+      prev = c;
+    }
+  });
+
+  it('a degenerate or missing distance falls back to today\'s caps, never NaN or a wider cap', () => {
+    near(tiltCaps(Number.NaN, 1607), 12, 8);
+    near(tiltCaps(800, Number.NaN), 12, 8);
+    near(tiltCaps(Number.POSITIVE_INFINITY, 1607), 12, 8);
+    // an opening view at or inside 500 mm leaves no ramp: 16 / 11 at or inside 500 mm, 12 / 8 past it
+    near(tiltCaps(400, 400), 16, 11);
+    near(tiltCaps(450, 400), 16, 11);
+    near(tiltCaps(600, 400), 12, 8);
+    near(tiltCaps(600, 500), 12, 8);
   });
 });
 

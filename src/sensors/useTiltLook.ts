@@ -87,7 +87,8 @@ export function useTiltLook(drive: TiltDrive, active: boolean, kind: TiltKind | 
       const look = relativeLook(neutral, q, up);
       // N5: inside the dead zone the neutral's heading eases to the phone's (drift); it never moves the view
       if (Math.abs(look.yaw) < TILT.deadDeg) neutral = leakHeading(neutral, up, look.heading, now - last);
-      const target = shapeTilt(look);
+      // NAV-1218 Y2: the caps where the eye stands (more up close)
+      const target = shapeTilt(look, drive.caps?.());
       shown = smoothToward(shown, target, now - last);
       last = now;
       // the pose's pitch is + down; the device's look up is +

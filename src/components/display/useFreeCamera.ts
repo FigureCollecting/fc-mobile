@@ -47,6 +47,7 @@ import { SCENE_CEILING_VIEWPORTS, fitsCeiling, projector, type BudgetScene, type
 import type { WallLayout } from './packCabinets';
 import type { Point } from './caseZoom';
 import { hapticLight } from '../../utils/haptics';
+import { tiltCaps as tiltCapsAt, type TiltCaps } from '../../sensors/relativeOrientation';
 
 /** What the scene stands now, for the gestures: refreshed every render. */
 export interface FreeScene {
@@ -737,6 +738,15 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
   /** NAV-LOGPOSE: Off, Recenter, a hidden page: the offset folded into the held pose (foldTilt). */
   const tiltFold = useCallback((): Pose | null => foldTilt(), []);
   /**
+   * NAV-1218 Y2: the tilt's caps where the eye stands at rest (the offset is only set then), against the framing's distance
+   * (the opening view). A drive or a Go-to that changes the distance folds or drops the offset first, so a new cap never
+   * steps a shown offset.
+   */
+  const tiltCaps = useCallback((): TiltCaps => {
+    const base = scene.current.base;
+    return tiltCapsAt((held.current ?? poseOf(base)).z, base.z);
+  }, []);
+  /**
    * NAV-LOOKDRIVE: the hat's Look stops: a turn shown past its soft limit eases back to it (spec 1.5) as a scene look
    * let go does, at once under reduced motion.
    */
@@ -1193,6 +1203,7 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     depthStop,
     tiltSet,
     tiltFold,
+    tiltCaps,
     resetView,
     /** LOD-STEP: the render asked for is a held approach's step-up: the figures at the eye's px per mm, the room's kept. */
     stepping: (): boolean => step.current.only,

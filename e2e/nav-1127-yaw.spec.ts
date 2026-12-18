@@ -1,8 +1,9 @@
 import type { CDPSession, Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { CASE_VIEWPORTS, FOLD8_DPR } from './caseViewports';
-import { touchTap } from './touch';
-import { centreOf, hat, orb } from './navControls';
+import { touchDown, touchTap } from './touch';
+import { centreOf, depth, hat, orb } from './navControls';
+import { DEPTH_FULL_PX } from '../src/components/display/caseDepth';
 import { TILT, quatOfEuler, type Quat } from '../src/sensors/relativeOrientation';
 
 /**
@@ -25,7 +26,24 @@ const DEG = Math.PI / 180;
 const viewTurn = (deg: number) => Math.min(TILT.yawCapDeg, (deg - TILT.deadDeg) * TILT.gain);
 
 const settle = (page: Page, ms = 300) => page.evaluate((m) => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, m)))), ms);
-const cameraOf = async (page: Page) => JSON.parse((await page.locator('.cabinet-scene').getAttribute('data-camera'))!) as { yaw: number; pitch: number };
+const cameraOf = async (page: Page) => JSON.parse((await page.locator('.cabinet-scene').getAttribute('data-camera'))!) as { z: number; yaw: number; pitch: number };
+/** Every frame's data-camera for `ms` from now (started before an input, awaited after it). */
+const recordFrames = (page: Page, ms: number) =>
+  page.evaluate(
+    (ms) =>
+      new Promise<{ t: number; cam: { z: number; yaw: number; pitch: number } }[]>((resolve) => {
+        const out: { t: number; cam: { z: number; yaw: number; pitch: number } }[] = [];
+        const t0 = performance.now();
+        const host = document.querySelector<HTMLElement>('.cabinet-scene')!;
+        const frame = (now: number) => {
+          out.push({ t: now - t0, cam: JSON.parse(host.dataset.camera!) });
+          if (now - t0 < ms) requestAnimationFrame(frame);
+          else resolve(out);
+        };
+        requestAnimationFrame(frame);
+      }),
+    ms,
+  );
 
 const mul = (a: Quat, b: Quat): Quat => [
   a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
@@ -238,6 +256,68 @@ for (const beta of [90, 45, 15]) {
     await bothRunning(page);
   });
 }
+
+/** Hold the Z rail full up (closer) until the eye stands at `mm` or nearer to the fronts, then lift; the camera after. */
+async function driveCloser(page: Page, cdp: CDPSession, mm: number, beta: number, right: number) {
+  const z = await centreOf(depth(page));
+  const finger = await touchDown(page, z.x, z.y);
+  await finger.to(z.x, z.y - DEPTH_FULL_PX, 6, 16);
+  const t0 = Date.now();
+  // the phone stays turned while the eye moves: a real sensor keeps reading (each refused by the drive)
+  for (let i = 0; (await cameraOf(page)).z > mm && Date.now() - t0 < 20_000; i++) {
+    await pose(cdp, beta, right + (i % 2 ? 1e-4 : 0));
+    await page.waitForTimeout(50);
+  }
+  await finger.end();
+}
+
+test('NAV-1218 Y2 + Y3: on the real sensor path a 40 deg body turn peeks 12 deg from the opening view; driven to 500 mm, no jump at the lift, then 16 deg sideways and 11 deg up', async ({ page }) => {
+  test.setTimeout(120_000);
+  const cdp = await openWithSensors(page, 90);
+  await switchOn(page);
+  const c0 = await cameraOf(page);
+  // the opening view: today's 12 deg cap
+  await pose(cdp, 90, 40);
+  await settle(page, 800);
+  expect(Math.abs(((await cameraOf(page)).yaw - c0.yaw) / DEG - 12)).toBeLessThan(0.5);
+  await driveCloser(page, cdp, 480, 90, 40);
+  // Y3: the lift with the phone still turned 40 deg: the eye now stands where the cap is 16, and the view never steps
+  // to it (the drive folded the offset and the source took a new neutral): every frame within 0.5 deg of the last
+  const lifting = recordFrames(page, 1000);
+  for (let i = 0; i < 10; i++) {
+    await pose(cdp, 90, 40 + (i % 2 ? 1e-4 : 0));
+    await page.waitForTimeout(60);
+  }
+  const lift = await lifting;
+  const near = await cameraOf(page);
+  expect(near.z, 'the drive really reached 500 mm').toBeLessThanOrEqual(500);
+  for (let i = 1; i < lift.length; i++) expect(Math.abs(lift[i].cam.yaw - lift[i - 1].cam.yaw) / DEG, `frame ${i}`).toBeLessThanOrEqual(0.5);
+  // the body turned back 40 deg from the new neutral: 16 deg the other way (12 would be today's)
+  await pose(cdp, 90, 0);
+  await settle(page, 800);
+  const back = await cameraOf(page);
+  expect(Math.abs((back.yaw - near.yaw) / DEG + 16)).toBeLessThan(0.5);
+  // and tipped back 30 deg there: 11 deg up (the pose's pitch is + down)
+  await pose(cdp, 120, 0);
+  await settle(page, 800);
+  const up = await cameraOf(page);
+  expect(Math.abs((up.pitch - back.pitch) / DEG + 11)).toBeLessThan(0.5);
+  await bothRunning(page);
+});
+
+test('NAV-1218 Y1: the free cone the case publishes is 0.8 of rulings S8 at the drawn frame (fold8 cover)', async ({ page }) => {
+  test.setTimeout(90_000);
+  await openWithSensors(page, 90);
+  const cone = JSON.parse((await page.locator('.cabinet-scene').getAttribute('data-cone'))!) as { soft: number; hard: number };
+  const cam = JSON.parse((await page.locator('.cabinet-scene').getAttribute('data-camera'))!) as { width: number; focalPx: number };
+  // the test's own port of S8 on the drawn frame (not casePose's): soft clamp(70 - h/2, 20, 45), hard min(+15, 60), both x 0.8
+  const half = Math.atan(cam.width / 2 / cam.focalPx) / DEG;
+  const s8 = Math.min(45, Math.max(20, 70 - half));
+  expect(cone.soft).toBeCloseTo(0.8 * s8, 2);
+  expect(cone.hard).toBeLessThanOrEqual(0.8 * Math.min(s8 + 15, 60) + 1e-6);
+  // P6: wider than the largest sensor cap
+  expect(cone.soft).toBeGreaterThan(16);
+});
 
 test('N5 item 7: OFF, no sensor runs (orientation or gravity); ON, both; OFF again, both stopped and the view kept', async ({ page }) => {
   test.setTimeout(90_000);

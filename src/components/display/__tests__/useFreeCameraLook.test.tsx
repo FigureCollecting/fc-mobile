@@ -486,7 +486,8 @@ describe('(d) Look and depth together', () => {
 
   it('the cone is rebased where the depth takes the eye: on a wall under the Classic cap, the turn rests at the limit of the place it has reached, not of where it began', () => {
     const scene = freeSceneOf({ wall: LONG_WALL, focus: 20 });
-    const far = { ...poseOf(scene.base), z: poseOf(scene.base).z + 1500 };
+    // 2500 mm back: the Classic cap (17.6 deg) binds well inside the free cone (24.4 deg since NAV-1218 Y1's cut)
+    const far = { ...poseOf(scene.base), z: poseOf(scene.base).z + 2500 };
     const begun = coneAt(scene, far);
     const m = mount(scene);
     m.fc().hold(far);

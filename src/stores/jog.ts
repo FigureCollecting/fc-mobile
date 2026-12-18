@@ -44,6 +44,8 @@ export interface JogTarget {
 export interface TiltDrive {
   set(yaw: number, pitch: number): boolean;
   fold(): void;
+  /** NAV-1218 Y2: the tilt's caps (deg) where the eye stands now (absent: TILT's). */
+  caps?(): { yaw: number; pitch: number };
 }
 
 /** NAV-LOOKDRIVE: what the hat drives in Look mode (JogTarget's look): start, aim and stop as the jog's own. */

@@ -72,6 +72,16 @@ describe('(a) no sensor: no orb, and the rest of the controls as ever', () => {
   });
 });
 
+describe('NAV-1218 Y5: the orb\'s tooltip states the caps as they are', () => {
+  it('"peeks up to about 16 deg close up, 12 deg from further back", with the tap and the recenter', async () => {
+    probeTilt.mockResolvedValue('event');
+    render(<FloatingNav />);
+    offer(jogOf(tiltDrive()));
+    await flush();
+    expect(orb()!.getAttribute('title')).toBe('Tap: tilt to look on or off (peeks up to about 16° close up, 12° from further back). Hold (or R): recenter.');
+  });
+});
+
 describe('the orb where a sensor is: OFF by default, a tap toggles, the state said in words', () => {
   it('a switch, "Tilt to look: off", unchecked; a tap: on, sampling; again: off, folded, no sampling', async () => {
     probeTilt.mockResolvedValue('event');

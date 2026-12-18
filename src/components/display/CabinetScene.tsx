@@ -1535,6 +1535,7 @@ export function CabinetScene({
       tilt: {
         set: fc.tiltSet,
         fold: () => settle(fc.tiltFold()),
+        caps: fc.tiltCaps,
       },
       reset: resetView,
     });

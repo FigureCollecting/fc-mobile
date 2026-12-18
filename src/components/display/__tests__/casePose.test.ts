@@ -8,6 +8,7 @@ import {
   EYE_MARGIN_MM,
   EYE_MIN_MM,
   LOOK_HOLD_MS,
+  FREE_LOOK_RANGE,
   PITCH,
   SPRING_MS,
   anchorDepth,
@@ -125,29 +126,54 @@ describe('LOOK (spec 2.2): the picture follows the finger', () => {
   });
 });
 
-describe('the realism cone (rulings S8)', () => {
-  it('soft = clamp(70 deg - h/2, 20, 45); hard = min(soft + 15, 60)', () => {
+describe('the realism cone (rulings S8; NAV-1218 Y1: free look 20 % less)', () => {
+  it('soft = clamp(70 deg - h/2, 20, 45) x 0.8; hard = min(soft + 15, 60) x 0.8', () => {
     const near = (a: number, b: number) => expect(a).toBeCloseTo(b * DEG, 9);
+    expect(FREE_LOOK_RANGE).toBe(0.8);
     let l = yawLimits(60.6 * DEG);
-    near(l.soft, 39.7);
-    near(l.hard, 54.7);
+    near(l.soft, 31.76);
+    near(l.hard, 43.76);
     l = yawLimits(79.1 * DEG);
-    near(l.soft, 30.45);
-    near(l.hard, 45.45);
-    // a long lens's narrow view: at most 45 soft, 60 hard; a very wide one at least 20 soft
+    near(l.soft, 24.36);
+    near(l.hard, 36.36);
+    // a long lens's narrow view: at most 36 soft, 48 hard; a very wide one at least 16 soft
     l = yawLimits(10 * DEG);
-    near(l.soft, 45);
-    near(l.hard, 60);
+    near(l.soft, 36);
+    near(l.hard, 48);
     l = yawLimits(120 * DEG);
-    near(l.soft, 20);
-    near(l.hard, 35);
+    near(l.soft, 16);
+    near(l.hard, 28);
   });
 
-  it('Classic: the hard limit is at most the drawn-cabinet cap, and the soft one at most the hard', () => {
-    expect(yawLimits(60.6 * DEG, 50 * DEG).hard).toBeCloseTo(50 * DEG, 12);
-    expect(yawLimits(60.6 * DEG, 50 * DEG).soft).toBeCloseTo(39.7 * DEG, 9);
+  it('Y1 table: the six screens, frame = the viewport (literals from ~/tmp/nav-y/calc/p6.py)', () => {
+    const hFov = (width: number, height: number) => 2 * Math.atan(width / 2 / lensFocalPx({ width, height }));
+    const rows: [number, number, number, number][] = [
+      [412, 915, 36.0, 48.0],
+      [443, 558, 31.743, 43.743],
+      [870, 475, 24.367, 36.367],
+      [657, 687, 29.578, 41.578],
+      [1920, 1080, 24.524, 36.524],
+      [1536, 730, 23.721, 35.721],
+    ];
+    for (const [w, h, soft, hard] of rows) {
+      const l = yawLimits(hFov(w, h));
+      expect(l.soft / DEG).toBeCloseTo(soft, 2);
+      expect(l.hard / DEG).toBeCloseTo(hard, 2);
+      // P6: every free cone stays wider than the largest sensor cap (16 deg)
+      expect(l.soft / DEG).toBeGreaterThan(16);
+    }
+  });
+
+  it('Y1: pitch is not cut (PITCH as before: up 30 / 45, down 45 / 70)', () => {
+    expect([PITCH.upSoft, PITCH.upHard, PITCH.downSoft, PITCH.downHard].map((r) => Math.round(r / DEG))).toEqual([30, 45, 45, 70]);
+  });
+
+  it('Classic: the hard limit is at most the drawn-cabinet cap, and the soft one at most the hard; the cap itself is never cut', () => {
+    expect(yawLimits(60.6 * DEG, 40 * DEG).hard).toBeCloseTo(40 * DEG, 12);
+    expect(yawLimits(60.6 * DEG, 40 * DEG).soft).toBeCloseTo(31.76 * DEG, 9);
+    // a cap inside the cut cone binds at its own value, not 0.8 of it (the factor applies once, before the cap)
     expect(yawLimits(60.6 * DEG, 30 * DEG)).toEqual({ soft: 30 * DEG, hard: 30 * DEG });
-    expect(yawLimits(60.6 * DEG, 90 * DEG).hard).toBeCloseTo(54.7 * DEG, 9);
+    expect(yawLimits(60.6 * DEG, 90 * DEG).hard).toBeCloseTo(43.76 * DEG, 9);
   });
 
   it('shown past the soft limit approaches the hard one and never reaches it', () => {
@@ -447,7 +473,8 @@ describe('the yaw budget (NAV-1A b, Ross 10-28): a turn stops at the last yaw th
   });
 
   it('budgetCone: the side past the ceiling ends at the last yaw that fits (within BUDGET_YAW_STEP); the other side keeps the cone', () => {
-    const limit = 37.3 * DEG;
+    // inside the realism cone's band (soft 24.36, hard 36.36 since NAV-1218 Y1's cut), so the budget engages
+    const limit = 30.3 * DEG;
     const cone = budgetCone(realism, 0, (yaw) => yaw <= limit);
     expect(cone.left).toBeUndefined();
     expect(cone.right!.hard).toBeLessThanOrEqual(limit);

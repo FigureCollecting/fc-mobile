@@ -536,7 +536,8 @@ describe('triggers', () => {
     expect(trigger.mock.calls.map((c) => c[0])).toEqual(['write']);
   });
 
-  it('backs off with full jitter from 2 s to 5 min while visible, and retries at once on becoming visible', async () => {
+  // OFFLINE-O7: capped at 1 min while visible (was 5 min)
+  it('backs off with full jitter from 2 s to 1 min while visible, and retries at once on becoming visible', async () => {
     const { win, doc } = env();
     const r = await rig({ deps: { window: win, document: doc, random: () => 0.999 } });
     r.server.fault('status', ...Array.from({ length: 12 }, () => ({ kind: 'throw' as const, error: new ConnectError('down', Code.Unavailable) })));
@@ -548,7 +549,7 @@ describe('triggers', () => {
       r.timers.fireAll();
       await vi.waitFor(() => expect(r.timers.pending.size).toBe(1));
     }
-    expect(delays).toEqual([1998, 3996, 7992, 15984, 31968, 63936, 127872, 255744, 299700]);
+    expect(delays).toEqual([1998, 3996, 7992, 15984, 31968, 59940, 59940, 59940, 59940]);
     doc.visibilityState = 'hidden';
     doc.dispatchEvent(new Event('visibilitychange'));
     expect(r.timers.pending.size).toBe(0);

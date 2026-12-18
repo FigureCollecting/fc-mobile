@@ -1,24 +1,27 @@
-// OFFLINE-O7/O8: how the app learns the network is back, and who is told.
+// OFFLINE-O7/O8: how the app learns the network may be back, and who is told.
 //
-// A hint: a request outside the sync engine got an answer (a coordinator call, a photo drawn), or the phone's network
-// changed. The engine probes on it while it cannot reach the server (src/sync/engine.ts HINT_MIN_MS bounds how often);
-// a phone whose browser never said offline sends no 'online' event, and the backoff alone can be minutes away.
+// A hint: our server answered (a coordinator call, whatever its status), an image from our image host came over the
+// network (not from a cache), or the phone's network changed. The sync engine probes on it while it cannot reach the
+// server (src/sync/engine.ts HINT_MIN_MS bounds how often): a phone whose browser never said offline sends no 'online'
+// event, and then only the backoff (at most BACKOFF_MAX_MS while visible) or a hint brings the strip down.
 //
-// A reconnect: the browser's 'online' event, or the engine reaching the server after it could not. What failed while
-// offline (a photo tile) is tried again on it. One return is one reconnect: a second within RECONNECT_QUIET_MS is the
-// same one, so a flapping network or the event and the probe for the same return never retry twice.
+// A "maybe back": the browser's 'online' event, a hint, or the engine reaching the server after it could not. Nothing is
+// retried on it directly: what failed while offline (a photo tile) first checks our image host (useRetryOnReturn), so a
+// retry is spent only on a confirmed return. No time window drops a signal here; each listener sets its own limits.
 import { effect, type ReadonlySignal } from '@preact/signals';
 import type { Reachability } from '../sync/engine';
 
-export const RECONNECT_QUIET_MS = 5_000;
-
 const hintListeners = new Set<() => void>();
-const reconnectListeners = new Set<() => void>();
-let lastReconnect = Number.NEGATIVE_INFINITY;
+const backListeners = new Set<() => void>();
 
-/** Something reached the network. */
+function maybeBack(): void {
+  for (const fn of [...backListeners]) fn();
+}
+
+/** Our server (or our image host, over the network) answered. */
 export function networkHint(): void {
   for (const fn of [...hintListeners]) fn();
+  maybeBack();
 }
 
 /** The sync engine's hints dependency. */
@@ -36,33 +39,41 @@ export function watchConnection(connection: EventTarget | undefined = (globalThi
   return () => connection.removeEventListener('change', networkHint);
 }
 
-function reconnected(): void {
-  const now = Date.now();
-  if (now - lastReconnect < RECONNECT_QUIET_MS) return;
-  lastReconnect = now;
-  for (const fn of [...reconnectListeners]) fn();
+/**
+ * S5: an image (or any request) from our image host whose bytes came over the network is a hint. A load event is not
+ * proof: Chromium fires it for a picture it holds in a cache, offline too. A resource timing entry with transferSize
+ * above 0 is; a cache answer reads 0, and so does any cross-origin answer without Timing-Allow-Origin (the image host
+ * must send it for this to hear anything; see the OFFLINE-O7 report).
+ */
+export function watchImageHost(base: string, Observer: typeof PerformanceObserver | undefined = globalThis.PerformanceObserver): () => void {
+  if (Observer === undefined) return () => undefined;
+  const prefix = `${base}/`;
+  const observer = new Observer((list) => {
+    if (list.getEntries().some((e) => e.name.startsWith(prefix) && (e as PerformanceResourceTiming).transferSize > 0)) networkHint();
+  });
+  try {
+    observer.observe({ type: 'resource' });
+  } catch {
+    return () => undefined;
+  }
+  return () => observer.disconnect();
 }
 
-/** Hear every reconnect; the window's online event is listened for while anyone listens. */
-export function onReconnect(fn: () => void): () => void {
-  if (reconnectListeners.size === 0) window.addEventListener('online', reconnected);
-  reconnectListeners.add(fn);
+/** Hear every maybe back; the window's online event is listened for while anyone listens. */
+export function onMaybeBack(fn: () => void): () => void {
+  if (backListeners.size === 0) window.addEventListener('online', maybeBack);
+  backListeners.add(fn);
   return () => {
-    if (reconnectListeners.delete(fn) && reconnectListeners.size === 0) window.removeEventListener('online', reconnected);
+    if (backListeners.delete(fn) && backListeners.size === 0) window.removeEventListener('online', maybeBack);
   };
 }
 
-/** The engine reaching the server after it could not, or while a cold launch was still connecting, is a reconnect. */
+/** The engine reaching the server after it could not, or while a cold launch was still connecting, is a maybe back. */
 export function watchReachability(state: ReadonlySignal<{ reachability: Reachability }>): () => void {
   let before: Reachability | undefined;
   return effect(() => {
     const now = state.value.reachability;
-    if (now === 'reachable' && (before === 'unreachable' || before === 'connecting')) reconnected();
+    if (now === 'reachable' && (before === 'unreachable' || before === 'connecting')) maybeBack();
     before = now;
   });
-}
-
-/** Tests: forget the last reconnect. */
-export function resetReconnects(): void {
-  lastReconnect = Number.NEGATIVE_INFINITY;
 }

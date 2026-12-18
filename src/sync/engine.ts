@@ -16,7 +16,7 @@
 //      A pull-to-refresh (refreshCards) makes every card due in that pass, at most once per FORCE_REFRESH_MIN_MS.
 // Passes run one at a time on: start, online, offline (so the status reads unreachable at once),
 // visibilitychange to visible, pageshow, 1 s after a local write, a full-jitter backoff (cap 2 s
-// doubling to 5 min) while the page is visible, and, when pollMs is set, every pollMs while the page
+// doubling to 1 min) while the page is visible, and, when pollMs is set, every pollMs while the page
 // is visible and in sync (an idle session hears other devices' edits).
 // A local write commits to the store (facets and outbox, one IndexedDB transaction) before any
 // network and never waits for it; the outbox is the store's, so a restart replays it.
@@ -88,7 +88,11 @@ export const WRITE_DELAY_MS = 1_000;
 /** OFFLINE-BANNER-1: how long a cold launch waits to retry its first failed probe (the backoff is for the next failures). */
 export const COLD_RETRY_MS = 1_500;
 export const BACKOFF_MIN_MS = 2_000;
-export const BACKOFF_MAX_MS = 5 * 60 * 1000;
+/**
+ * OFFLINE-O7: 1 min, was 5 min. With no online event, no request and no network change (a phone whose browser never
+ * said offline, left alone), the retry is the only way back; a hidden page schedules none, so this caps it while visible.
+ */
+export const BACKOFF_MAX_MS = 60 * 1000;
 /** OFFLINE-O7: while unreachable, a request that succeeded elsewhere probes at once, at most once in this long. */
 export const HINT_MIN_MS = 5_000;
 /** Push rounds in one pass, a guard against a store that never empties. */
@@ -201,7 +205,7 @@ class ProtocolError extends Error {
   }
 }
 
-/** Full jitter: uniform in [0, min(5 min, 2 s * 2^attempt)). */
+/** Full jitter: uniform in [0, min(1 min, 2 s * 2^attempt)). */
 export function backoffDelay(attempt: number, random: () => number): number {
   const cap = Math.min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** Math.min(attempt, 30));
   return Math.floor(random() * cap);
@@ -363,7 +367,8 @@ export class SyncEngine {
   private readonly onHint = (): void => {
     const { reachability, phase } = this.#state.peek();
     if (this.stopped || phase === 'syncing' || (reachability !== 'unreachable' && reachability !== 'connecting')) return;
-    const now = this.clock.wallMs();
+    // the monotonic clock: a wall clock set back on reconnect must not stall the hints (S6)
+    const now = this.clock.monoMs();
     if (now - this.hintAt < HINT_MIN_MS) return;
     this.hintAt = now;
     this.attempt = 0;

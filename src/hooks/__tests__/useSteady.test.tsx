@@ -56,6 +56,20 @@ describe('useSteady', () => {
     expect(shown()).toBe('0');
   });
 
+  // S6 (fix round 1): the steady time is kept by the monotonic clock. A phone that sets its wall clock back on reconnect
+  // (NTP/NITZ) must not hold the strip for as long as the clock went back.
+  it('a wall clock set back an hour right after a change does not stall the next one', () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    const { rerender } = render(<Probe value="offline" />);
+    rerender(<Probe value="unreachable" />);
+    expect(shown()).toBe('unreachable');
+    vi.setSystemTime(Date.now() - 3_600_000);
+    rerender(<Probe value="none" />);
+    act(() => void vi.advanceTimersByTime(STEADY_MS));
+    expect(shown()).toBe('none');
+  });
+
   it('flapping every second for a minute changes what is shown at most once per STEADY_MS', () => {
     const { rerender } = render(<Probe value="off" />);
     const seen: string[] = [shown()!];

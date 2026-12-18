@@ -219,6 +219,9 @@ test('(2) offline, by setOffline and by killing the servers, a reload still rend
     await expect.poll(() => seededShown(page), { timeout: 30_000 }).toBe(SEED);
     expect((await counts(page)).products).toBeGreaterThanOrEqual(SEED);
     await page.evaluate(() => window.__fcSync!.syncNow());
+    // the engine itself marked the server unreachable (what the grey line's "Can't reach server" proved before
+    // OFFLINE-O7), and the one strip says it
+    await expect.poll(async () => (await syncState(page)).reachability, { timeout: 15_000 }).toBe('unreachable');
     await expect(offlineStrip(page)).toContainText(/You're offline|Can't reach the server/, { timeout: 15_000 });
     await page.goto(deepLink);
     await hooksReady(page);

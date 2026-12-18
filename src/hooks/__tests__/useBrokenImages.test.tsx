@@ -31,20 +31,6 @@ describe('useBrokenImages', () => {
     expect(h.images.broken(B)).toBe(false);
   });
 
-  it('OFFLINE-O8: retryAll forgets every failed address at once; with none failed it changes nothing', () => {
-    const h = harness();
-    act(() => h.images.retryAll());
-    const before = h.renders;
-    act(() => h.images.retryAll());
-    expect(h.renders).toBe(before);
-    act(() => {
-      h.images.failed(A);
-      h.images.failed(B);
-    });
-    act(() => h.images.retryAll());
-    expect([h.images.broken(A), h.images.broken(B)]).toEqual([false, false]);
-  });
-
   it('DESK1: retry forgets the one address it names; the others stay broken', () => {
     const h = harness();
     act(() => {

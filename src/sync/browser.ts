@@ -11,7 +11,8 @@ import type { LocalDb } from '../storage/localDb';
 import { UserStore } from '../storage/userStore';
 import { SyncEngine, type CatalogCalls, type SyncCalls } from './engine';
 import { runLegacyPush } from '../local/legacyPush';
-import { reachHints, watchConnection, watchReachability } from '../net/reachHints';
+import { reachHints, watchConnection, watchImageHost, watchReachability } from '../net/reachHints';
+import { MEDIA_PUBLIC_BASE_URL } from '../media/address';
 import { browserShownPeers, type ShownPeers } from './shownPeers';
 
 /** What the engine needs of the auth session. */
@@ -71,6 +72,8 @@ export interface BrowserSyncOptions {
   peers?: ShownPeers | null;
   /** OFFLINE-O7: Network Information's connection, whose change is a hint; the browser's when absent (none in some browsers). */
   connection?: EventTarget;
+  /** OFFLINE-O7 S5: the PerformanceObserver that hears our image host's answers (a hint); the browser's when absent. */
+  performanceObserver?: typeof PerformanceObserver;
 }
 
 export interface BrowserSync {
@@ -109,11 +112,13 @@ export function createBrowserSync(opts: BrowserSyncOptions): BrowserSync {
     ...(peers === null ? { everyPassShown: true } : { peers }),
     ...(opts.window === undefined ? {} : { window: opts.window }),
     ...(opts.document === undefined ? {} : { document: opts.document }),
-    // OFFLINE-O7: a call answered elsewhere, a photo drawn or the phone's network changing probes while unreachable
+    // OFFLINE-O7: a call answered elsewhere, an image from our host over the network or the phone's network changing
+    // probes while unreachable
     hints: reachHints,
   });
   const unwatchConnection = watchConnection(opts.connection ?? (navigator as { connection?: EventTarget }).connection);
-  // OFFLINE-O8: reaching the server again is a reconnect (what failed offline is tried again on it)
+  const unwatchImages = watchImageHost(MEDIA_PUBLIC_BASE_URL, opts.performanceObserver ?? globalThis.PerformanceObserver);
+  // OFFLINE-O8: reaching the server again is a maybe back (a failed photo tile checks our image host on it)
   const unwatchReach = watchReachability(engine.state);
   // A status that lets sync go again (signed in after 'sign in to sync', back online) resumes it.
   let first = true;
@@ -131,6 +136,7 @@ export function createBrowserSync(opts: BrowserSyncOptions): BrowserSync {
     dispose: () => {
       stop();
       unwatchConnection();
+      unwatchImages();
       unwatchReach();
       engine.stop();
     },

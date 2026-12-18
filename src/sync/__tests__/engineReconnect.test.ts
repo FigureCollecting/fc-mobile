@@ -48,9 +48,57 @@ async function longOffline(fails: number, deps: Partial<SyncEngineDeps> = {}) {
 }
 
 describe('OFFLINE-O7: the way back after a long time offline', () => {
-  it('after 9 failures in a row the next retry is minutes away: the cause of O7 when no online event comes', async () => {
+  // OFFLINE-O7 fix round 1 (S1): with no online event, no request and no network change, the retry timer is the only way
+  // back. It is capped at 60 s while the page is visible (it was 5 min); a hidden page schedules none (unchanged).
+  it('after 9 failures in a row the next retry is at most a minute away (the cap while visible), never 5 min', async () => {
+    expect(BACKOFF_MAX_MS).toBe(60_000);
     const { r } = await longOffline(9);
-    expect(r.timers.delays()).toEqual([Math.floor(0.9 * BACKOFF_MAX_MS)]);
+    expect(r.timers.delays()).toEqual([Math.floor(0.9 * 60_000)]);
+    r.engine.stop();
+  });
+
+  it('a hint starts the backoff over: a hint whose probe fails retries within 2 s, not a minute', async () => {
+    const hints = hintSource();
+    const { r } = await longOffline(9, { hints });
+    r.server.fault('status', down());
+    r.clock.advance(HINT_MIN_MS);
+    hints.fire();
+    await vi.waitFor(() => expect(r.timers.delays()).toEqual([1_800]));
+    r.engine.stop();
+  });
+
+  it('a second hint exactly HINT_MIN_MS after the first probes again; one a moment earlier does not', async () => {
+    expect(HINT_MIN_MS).toBe(5_000);
+    const hints = hintSource();
+    const { r } = await longOffline(3, { hints });
+    r.server.fault('status', down(), down(), down());
+    const before = r.server.count('status');
+    hints.fire();
+    await vi.waitFor(() => expect(r.server.count('status')).toBe(before + 1));
+    await vi.waitFor(() => expect(r.engine.state.value.phase).toBe('idle'));
+    r.clock.advance(HINT_MIN_MS - 1);
+    hints.fire();
+    expect(r.engine.state.value.phase).toBe('idle');
+    r.clock.advance(1);
+    hints.fire();
+    await vi.waitFor(() => expect(r.server.count('status')).toBe(before + 2));
+    r.engine.stop();
+  });
+
+  // S6: the hint limit times by the monotonic clock: a phone that sets its wall clock back on reconnect (NTP/NITZ) must
+  // not stall the hints for as long as it went back
+  it('a wall clock set back an hour after a hint does not stall the next hint', async () => {
+    const hints = hintSource();
+    const { r } = await longOffline(3, { hints });
+    r.server.fault('status', down(), down());
+    const before = r.server.count('status');
+    hints.fire();
+    await vi.waitFor(() => expect(r.server.count('status')).toBe(before + 1));
+    await vi.waitFor(() => expect(r.engine.state.value.phase).toBe('idle'));
+    r.clock.wall -= 3_600_000;
+    r.clock.mono += HINT_MIN_MS;
+    hints.fire();
+    await vi.waitFor(() => expect(r.server.count('status')).toBe(before + 2));
     r.engine.stop();
   });
 

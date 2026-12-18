@@ -287,8 +287,7 @@ for (const size of FOLD8) {
       if (kept === undefined) await expectReframedAboveTabs(page, view, 'offline');
       else await expectPoseKeptAboveTabs(page, view, 'offline', online, kept);
       await context.setOffline(false);
-      // OFFLINE-O7: the strip goes no sooner than 5 s after it came (a flapping network does not flicker it)
-      await expect(page.locator('.offline-banner')).toHaveCount(0, { timeout: 10_000 });
+      await expect(page.locator('.offline-banner')).toHaveCount(0);
       await expectReframedAboveTabs(page, view, 'back online');
       if (kept !== undefined) expect((await eyeOf(page)).pose, 'back online: the pose kept').toEqual(online.pose);
     });

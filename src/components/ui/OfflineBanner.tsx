@@ -1,4 +1,4 @@
-import { useOnlineStatus } from '../../hooks/useOnlineStatus';
+import { useReachShown } from '../../hooks/useReachShown';
 import { localSession } from '../../local/session';
 import { Style } from '../../styles/Style';
 
@@ -7,16 +7,15 @@ import { Style } from '../../styles/Style';
 // offline event and 1 s after an edit, so the banner follows a dead network within a few seconds.
 // OFFLINE-BANNER-1: a cold launch's first failed probe is only "Connecting…" (the engine retries once before it
 // says unreachable), so a launch with the radio still warming never says "can't reach the server" for a server that is fine.
+// OFFLINE-O7: the one strip for this (the sync line no longer repeats it); it says which of the two it is, and what
+// waits. A flapping network changes it at most once per STEADY_MS (useReachShown).
 export function OfflineBanner() {
-  const online = useOnlineStatus();
-  const state = localSession.value?.engine.state.value;
   // The sync engine's waiting edits: the one outbox.
-  const pendingCount = state?.pending ?? 0;
-  const unreachable = state?.reachability === 'unreachable';
-  // the browser saying offline outranks the engine's own state
-  const connecting = state?.reachability === 'connecting' && online.value;
+  const pendingCount = localSession.value?.engine.state.value.pending ?? 0;
+  const shown = useReachShown();
 
-  if (online.value && !unreachable && !connecting) return null;
+  if (shown === 'none') return null;
+  const connecting = shown === 'connecting';
 
   return (
     <div class={`offline-banner ${connecting ? 'offline-banner--connecting' : ''}`} role="status" aria-live="polite">
@@ -34,8 +33,8 @@ export function OfflineBanner() {
         </svg>
       )}
       <span>
-        {connecting ? 'Connecting…' : online.value ? "Can't reach the server — showing what's on this device" : "You're offline — showing what's on this device"}
-        {pendingCount > 0 && ` (${pendingCount} pending ${pendingCount === 1 ? 'change' : 'changes'})`}
+        {connecting ? 'Connecting…' : shown === 'unreachable' ? "Can't reach the server — showing what's on this device" : "You're offline — showing what's on this device"}
+        {pendingCount > 0 && ` (${pendingCount} ${pendingCount === 1 ? 'change' : 'changes'} waiting to sync)`}
       </span>
 
       <Style css={`

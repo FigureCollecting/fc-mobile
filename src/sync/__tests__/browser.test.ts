@@ -12,6 +12,9 @@ import { FakeCoordinator } from './fakeCoordinator';
 import { DEVICE, OTHER_DEVICE, T0, freshDb, openStore } from './harness';
 import { headOf, seedCopies } from './engineSupport';
 import { inDiagIdsBuild } from '../../test/diagIdsBuild';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { networkHint, onMaybeBack, reachHints } from '../../net/reachHints';
+import { MEDIA_PUBLIC_BASE_URL } from '../../media/address';
 
 function session(db: LocalDb, status: AuthStatus = 'signed-in') {
   const state = signal<AuthStatus>(status);
@@ -129,6 +132,85 @@ describe('createBrowserSync', () => {
     win.dispatchEvent(new Event('online'));
     await settle();
     expect(server.count('status')).toBe(2);
+  });
+
+  // OFFLINE-O7/O8: the app's engine hears the hints, and its return to the server is a "maybe back" the photo tiles check on
+  it('probes on a network hint while unreachable, says the return as a maybe back, and hears neither once disposed', async () => {
+    const { db } = await freshDb();
+    const s = session(db, 'signed-in');
+    const server = new FakeCoordinator(T0);
+    const win = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+    const connection = new EventTarget();
+    const back = vi.fn();
+    const stopBack = onMaybeBack(back);
+    server.fault('status', { kind: 'throw', error: new ConnectError('down', Code.Unavailable) });
+    const { engine, dispose } = createBrowserSync({ session: s, sync: server.sync, catalog: server.catalog, window: win, document: doc, connection });
+    await vi.waitFor(() => expect(engine.state.value.reachability).toBe('connecting'));
+    expect(back).not.toHaveBeenCalled();
+    connection.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(engine.state.value).toMatchObject({ reachability: 'reachable', phase: 'idle' }));
+    // the change itself was a hint (one maybe back), and the engine reaching the server another
+    expect(back).toHaveBeenCalledTimes(2);
+    dispose();
+    const calls = server.count('status');
+    networkHint();
+    await settle();
+    expect(server.count('status')).toBe(calls);
+    stopBack();
+  });
+
+  // S4 (M35, M36): once disposed, neither the phone's network changing nor a later return of the (stopped) engine's state
+  // reaches anyone
+  it('once disposed, a network change is no hint and the engine state is no longer watched', async () => {
+    const { db } = await freshDb();
+    const s = session(db, 'signed-in');
+    const server = new FakeCoordinator(T0);
+    const win = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+    const connection = new EventTarget();
+    const removed = vi.spyOn(connection, 'removeEventListener');
+    server.fault('status', { kind: 'throw', error: new ConnectError('down', Code.Unavailable) });
+    const { engine, dispose } = createBrowserSync({ session: s, sync: server.sync, catalog: server.catalog, window: win, document: doc, connection });
+    await vi.waitFor(() => expect(engine.state.value).toMatchObject({ reachability: 'connecting', phase: 'idle' }));
+    const hints = vi.fn();
+    const stopHints = reachHints.listen(hints);
+    dispose();
+    expect(removed.mock.calls.map((c) => c[0])).toContain('change');
+    connection.dispatchEvent(new Event('change'));
+    expect(hints).not.toHaveBeenCalled();
+    stopHints();
+    const back = vi.fn();
+    const stopBack = onMaybeBack(back);
+    // the engine's state signal moving after dispose (as a late pass could) is no longer heard
+    (engine.state as unknown as { value: { reachability: string } }).value = { ...engine.state.value, reachability: 'reachable' };
+    expect(back).not.toHaveBeenCalled();
+    stopBack();
+  });
+
+  it('watches the image host for answers that came over the network (a hint), and stops with dispose', async () => {
+    const { db } = await freshDb();
+    const s = session(db, 'signed-in');
+    const server = new FakeCoordinator(T0);
+    const feeds: Array<(list: { getEntries(): unknown[] }) => void> = [];
+    const disconnected = vi.fn();
+    class Observer {
+      constructor(cb: (list: { getEntries(): unknown[] }) => void) {
+        feeds.push(cb);
+      }
+      observe() {}
+      disconnect() {
+        disconnected();
+      }
+    }
+    const { dispose } = createBrowserSync({ session: s, sync: server.sync, catalog: server.catalog, connection: new EventTarget(), performanceObserver: Observer as never });
+    const hints = vi.fn();
+    const stopHints = reachHints.listen(hints);
+    feeds[0]!({ getEntries: () => [{ name: `${MEDIA_PUBLIC_BASE_URL}/${'a'.repeat(64)}`, transferSize: 4_000 }] });
+    expect(hints).toHaveBeenCalledTimes(1);
+    dispose();
+    expect(disconnected).toHaveBeenCalledTimes(1);
+    stopHints();
   });
 
   it('runs no pass when the session moves into a status that holds sync', async () => {

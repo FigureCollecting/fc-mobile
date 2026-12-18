@@ -5,6 +5,7 @@ import type { Figure } from '@figurecollecting/fc-shared';
 import { Style } from '../../styles/Style';
 import { useBackToClose } from '../../hooks/useBackToClose';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
+import { useRetryOnReturn } from '../../hooks/useRetryOnReturn';
 import { useProductPhotos } from '../../hooks/useProductPhotos';
 import type { LocalFigure } from '../../local/figures';
 import { setPhotoChoice, signedInSub, usePhotoChoices } from '../../media/photoChoice';
@@ -68,7 +69,6 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
   const images = useBrokenImages();
   // DESK1: the photos drawn so far; one neither drawn nor failed is still loading
   const [loaded, setLoaded] = useState<ReadonlySet<string>>(() => new Set());
-  const drawn = (url: string) => setLoaded((s) => (s.has(url) ? s : new Set([...s, url])));
   useBackToClose(onClose);
   const [picked, pick] = useState<string | undefined>(undefined);
   const sheetRef = useRef<HTMLElement>(null);
@@ -91,6 +91,15 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
   const inUse = list.find((p) => p.url === chosen) ?? byDefault;
   const aimed = list.find((p) => p.url === picked) ?? inUse;
   const copies = local?.copies?.length ?? 1;
+  // OFFLINE-O8: a tile that failed (offline) is tried again when the network is confirmed back, the sheet still open
+  const returns = useRetryOnReturn(
+    list.filter((p) => images.broken(p.url)).map((p) => p.url),
+    images.retry,
+  );
+  const drawn = (url: string) => {
+    returns.drawn(url);
+    setLoaded((s) => (s.has(url) ? s : new Set([...s, url])));
+  };
 
   // the host's picture is the photo picked until the sheet closes; the picked photo's tile is scrolled into view
   const aimRef = useRef(onAim);

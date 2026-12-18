@@ -155,6 +155,8 @@ const seededShown = async (page: Page): Promise<number> =>
   (await page.evaluate(() => window.__fcSync!.copies())).filter((c) => c.occ_id.startsWith('5eed0000-') && c.shown_in !== null).length;
 
 const statusLine = (page: Page) => page.locator('.sync-status-line');
+/** OFFLINE-O7: the one strip that says the server can't be reached, and counts what waits. */
+const offlineStrip = (page: Page) => page.locator('.offline-banner');
 
 /** Wait until the page's service worker controls it, reloading once if the first load was not controlled. */
 async function controlled(page: Page): Promise<boolean> {
@@ -217,7 +219,10 @@ test('(2) offline, by setOffline and by killing the servers, a reload still rend
     await expect.poll(() => seededShown(page), { timeout: 30_000 }).toBe(SEED);
     expect((await counts(page)).products).toBeGreaterThanOrEqual(SEED);
     await page.evaluate(() => window.__fcSync!.syncNow());
-    await expect(statusLine(page)).toContainText("Can't reach server", { timeout: 15_000 });
+    // the engine itself marked the server unreachable (what the grey line's "Can't reach server" proved before
+    // OFFLINE-O7), and the one strip says it
+    await expect.poll(async () => (await syncState(page)).reachability, { timeout: 15_000 }).toBe('unreachable');
+    await expect(offlineStrip(page)).toContainText(/You're offline|Can't reach the server/, { timeout: 15_000 });
     await page.goto(deepLink);
     await hooksReady(page);
     expect(new URL(page.url()).pathname).toBe(deepLink);
@@ -285,8 +290,8 @@ async function offlineEdits(context: BrowserContext, browser: Browser, testInfo:
 
   await reloadOffline(context, page, testInfo);
   await expect.poll(async () => (await syncState(page)).pending, { timeout: 15_000 }).toBe(4);
-  await expect(statusLine(page)).toContainText('4 changes waiting to sync', { timeout: 15_000 });
-  const lineAfterReload = (await statusLine(page).innerText()).trim();
+  await expect(offlineStrip(page)).toContainText('4 changes waiting to sync', { timeout: 15_000 });
+  const lineAfterReload = (await offlineStrip(page).innerText()).trim();
 
   const back = Date.now();
   await context.setOffline(false);
@@ -374,7 +379,7 @@ test("(4) captive Wi-Fi: /api hangs while onLine stays true; edits queue, no err
   const from = await stack.edge.cursor();
   await page.evaluate(([occ]) => window.__fcSync!.setStatus(occ!, 'owned'), [copy!.occ]);
   await page.evaluate(([h]) => window.__fcSync!.writeNote(h!, 'captive'), [copy!.head]);
-  await expect(statusLine(page)).toContainText("Can't reach server", { timeout: 20_000 });
+  await expect(offlineStrip(page)).toContainText("Can't reach the server", { timeout: 20_000 });
   expect(await page.evaluate(() => navigator.onLine)).toBe(true);
   expect((await syncState(page)).pending).toBe(2);
   await expect(page.locator('.toast-item')).toHaveCount(0);

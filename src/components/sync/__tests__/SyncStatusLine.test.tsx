@@ -18,15 +18,26 @@ describe('SyncStatusLine', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it("reads 'can't reach server' with the edits waiting, and keeps them on the device", () => {
+  // OFFLINE-O7 O1: the offline strip (OfflineBanner) says "can't reach the server" and counts what waits; this line no
+  // longer says it a second time
+  it("says nothing of its own while the server can't be reached, with or without edits waiting", () => {
     show({ reachability: 'unreachable', pending: 4 });
-    expect(screen.getByRole('status')).toHaveTextContent("Can't reach server. 4 changes waiting to sync. Your changes are kept on this device.");
-    expect(screen.getByRole('status')).toHaveAttribute('data-pending', '4');
+    expect(screen.queryByRole('status')).toBeNull();
+    show({ reachability: 'unreachable' });
+    expect(screen.queryByRole('status')).toBeNull();
+    // nor while a launch is still connecting: the strip reads "Connecting… (N changes waiting to sync)"
+    show({ reachability: 'connecting', pending: 3 });
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it("reads 'can't reach server' alone when nothing waits", () => {
-    show({ reachability: 'unreachable' });
-    expect(screen.getByRole('status')).toHaveTextContent("Can't reach server. Your changes are kept on this device.");
+  it('counts what waits before the first probe has answered (no strip shows then)', () => {
+    show({ reachability: 'unknown', pending: 2 });
+    expect(screen.getByRole('status')).toHaveTextContent('2 changes waiting to sync.');
+  });
+
+  it("still says what was overwritten or refused while the server can't be reached", () => {
+    show({ reachability: 'unreachable', pending: 2, overwritten: 1 });
+    expect(screen.getByRole('status')).toHaveTextContent(/^1 edit overwritten by another device\.$/);
   });
 
   it('counts the edits waiting while the server is reachable', () => {
@@ -59,7 +70,7 @@ describe('SyncStatusLine', () => {
 
   it('follows the state as it changes', async () => {
     const { state } = show({});
-    state.value = { ...base, reachability: 'unreachable' };
-    expect(await screen.findByRole('status')).toHaveTextContent("Can't reach server.");
+    state.value = { ...base, pending: 2 };
+    expect(await screen.findByRole('status')).toHaveTextContent('2 changes waiting to sync.');
   });
 });

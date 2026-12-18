@@ -15,9 +15,9 @@ const code = (reason: string): string => reason.split(':')[0]!.trim() || 'refuse
 export function SyncStatusLine({ state, onDismissRejected }: SyncStatusLineProps) {
   const { reachability, pending, rejected, overwritten } = state.value;
   const lines: string[] = [];
-  if (reachability === 'unreachable') {
-    lines.push(`Can't reach server.${pending > 0 ? ` ${changes(pending)} waiting to sync.` : ''} Your changes are kept on this device.`);
-  } else if (pending > 0) {
+  // OFFLINE-O7 O1: while the server can't be reached (or a launch is still connecting) the offline strip (OfflineBanner)
+  // says so and counts what waits
+  if (reachability !== 'unreachable' && reachability !== 'connecting' && pending > 0) {
     lines.push(`${changes(pending)} waiting to sync.`);
   }
   if (overwritten > 0) lines.push(`${overwritten === 1 ? '1 edit' : `${overwritten} edits`} overwritten by another device.`);

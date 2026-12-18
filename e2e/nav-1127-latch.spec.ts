@@ -123,7 +123,10 @@ test('N2 acceptance 1: a drag down backs the eye away; N4: a depth start from a 
   await f.end();
   await settle(page);
   const end = await cameraOf(page);
-  expect(end.z, 'down = back').toBeGreaterThan(turned.z + 50);
+  // NAV-1218-W: from the opening the cover backs off only to the wall's height plus its margin (about 285 mm further),
+  // and the drive eases into that limit, so a short pull backs less than it did toward the room's own end
+  expect(end.z, 'down = back').toBeGreaterThan(turned.z + 20);
+  expect(end.z, 'never past the furthest back').toBeLessThanOrEqual(Number(await page.locator('.cabinet-scene').getAttribute('data-far-mm')) + 1);
   expect(Math.abs(end.x - turned.x), 'x to the mm').toBeLessThan(1);
   expect([end.yaw, end.pitch], 'faced front (N4)').toEqual([0, 0]);
 });

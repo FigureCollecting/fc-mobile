@@ -138,6 +138,8 @@ export function Collection() {
   // MISFIT-CHIP-1: the case's do-not-fit list (open or not) and how many figures are in it, for the View card's entry
   const [misfitsOpen, setMisfitsOpen] = useState(false);
   const [misfitCount, setMisfitCount] = useState(0);
+  // NAV-1218-W: the furthest back the case allows on this screen now, for the View card's "here"
+  const [furthestHere, setFurthestHere] = useState<number | undefined>(undefined);
   // the list belongs to the case: leaving it for the tiles closes it
   useEffect(() => {
     if (layout !== 'case') setMisfitsOpen(false);
@@ -361,6 +363,7 @@ export function Collection() {
                   misfitsOpen={misfitsOpen}
                   onMisfitsOpen={setMisfitsOpen}
                   onMisfitCount={setMisfitCount}
+                  onFurthest={setFurthestHere}
                   onPrefs={setCasePrefs}
                   goTo={goTo}
                   onWentTo={(_id, found) => {
@@ -426,6 +429,7 @@ export function Collection() {
         }}
         notShelved={notShelvedLine(onShelves.goods, onShelves.media)}
         estimatedCount={estimatedCount}
+        furthestHereMm={shownLayout === 'case' ? furthestHere : undefined}
       />
       {/* Back and Esc close the card on top, never the Info pane under it */}
       {caseCard === 'view' && <BackToClose onClose={() => setCaseCard(null)} />}

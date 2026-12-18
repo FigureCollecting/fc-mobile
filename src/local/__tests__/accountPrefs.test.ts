@@ -142,6 +142,19 @@ describe('A3 case look on the account', () => {
     r.engine.stop();
   });
 
+  it('NAV-1218-W: furthestMm never leaves the device: changing only it sends nothing, and a synced write carries no trace of it', async () => {
+    const r = await device(new FakeCoordinator(Date.now()), new FakeClock());
+    writeLook({ ...DEFAULT_CASE_PREFS, furthestMm: 1750 }, ['furthestMm']);
+    expect(await r.store.listOutbox()).toEqual([]);
+    expect(readCasePrefs().furthestMm).toBe(1750);
+    writeLook({ ...DEFAULT_CASE_PREFS, furthestMm: 2000, ceilingMm: 2743.2 }, ['furthestMm', 'ceilingMm']);
+    await vi.waitFor(async () => expect(await r.store.listOutbox()).toHaveLength(1));
+    const payload = (await r.store.listOutbox())[0].payload;
+    expect(payload).not.toMatch(/furthest/i);
+    expect(payload).not.toContain('2000');
+    r.engine.stop();
+  });
+
   it('a colour-picker drag (40 input steps) sends one event', async () => {
     const r = await device(new FakeCoordinator(Date.now()), new FakeClock());
     for (let i = 0; i < 40; i++) writeLook({ ...DEFAULT_CASE_PREFS, wall: 'custom', wallCustom: `#0000${i.toString(16).padStart(2, '0')}` }, ['wall', 'wallCustom']);

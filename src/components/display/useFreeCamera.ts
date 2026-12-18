@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef } from 'preact/hooks';
 import { cssSceneTransform, type Camera, type Vec3 } from './caseCamera';
 import { DEPTH_STOP_MM, aheadMm, depthSpeed, dollyStep } from './caseDepth';
+import { heldAtFar } from './caseWallDist';
 import { capSpanMm, frameSpanMm, yawCapRad, type Box, type RoomSpan } from './caseFraming';
 import { DRAWN_CABINETS_LIMIT, figureTexelScale, stickyWhole, type CullView } from './caseCull';
 import { keepsWall, pitchCap, pitchKept, turnKept, wallKept, wallShown } from './caseWallView';
@@ -509,6 +510,14 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     rest.current = null;
   };
 
+  /** NAV-1218-W: the far cue on the host (data-far-limit), shown or not. */
+  const farCue = (on: boolean) => {
+    const host = dom.host.current;
+    if (!host) return;
+    if (on) host.dataset.farLimit = '1';
+    else delete host.dataset.farLimit;
+  };
+
   /**
    * NAV-DEPTH-2: the depth drive's frame from `pose` (where the hat left it this frame): dollyStep through the jog's
    * rules (the room, the furniture, jogOk) and the scene's budget, projected at the camera the scene renders with (the
@@ -547,6 +556,8 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     // NAV-DOLLY: what this frame met, for diagnosis: the budget (the safety net cut its step), the room (held still by
     // the furniture, the room or the jog's rules) or neither
     if (dom.host.current) dom.host.current.dataset.dollyHeld = step.cut === 'budget' ? 'budget' : d.stuck !== null ? 'room' : 'ok';
+    // NAV-1218-W: a back drive held against the furthest back (or past it) says so (the far cue), until it lets go or turns
+    farCue(heldAtFar(d.r, step.pose.z, s.space.z1));
     return step.pose;
   };
 
@@ -753,6 +764,7 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
   const endDrives = (d: Drives): Pose => {
     drives.current = null;
     restOff();
+    farCue(false);
     // a running drive always has its next frame asked for (beginDrives, the loop)
     cancelAnimationFrame(raf.current!);
     raf.current = undefined;
@@ -1154,6 +1166,7 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
   /** NAV-DEPTH-2: the rocker springs back to its centre: as jogStop, for the depth (null while the hat still moves the eye). */
   const depthStop = useCallback((): Pose | null => {
     const d = drives.current;
+    farCue(false);
     if (!d?.depth) return haltedStop('depth');
     d.depth = null;
     if (d.look) setGesture('jog-look');

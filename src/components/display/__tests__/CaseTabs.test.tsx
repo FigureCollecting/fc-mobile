@@ -62,6 +62,38 @@ describe('CaseViewCard (the View tab: back wall, cabinets, ceiling, tab sides)',
     return onChange;
   }
 
+  // NAV-1218-W (Ross 12-18, WALLDIST): "Furthest back", 1 to 5 m in 0.25 m steps, kept on this device
+  it('Furthest back: 5 m by default; a new value in metres is kept to the 0.25 m step and the 1 to 5 m range; junk is ignored', () => {
+    const onChange = card();
+    const input = screen.getByLabelText('Furthest back (m)') as HTMLInputElement;
+    expect([input.type, input.min, input.max, input.step, input.value]).toEqual(['number', '1', '5', '0.25', '5']);
+    fireEvent.change(input, { target: { value: '1.75' } });
+    expect(onChange).toHaveBeenLastCalledWith({ furthestMm: 1750 });
+    fireEvent.change(input, { target: { value: '2.6' } });
+    expect(onChange).toHaveBeenLastCalledWith({ furthestMm: 2500 });
+    fireEvent.change(input, { target: { value: '0.2' } });
+    expect(onChange).toHaveBeenLastCalledWith({ furthestMm: 1000 });
+    fireEvent.change(input, { target: { value: '1e9' } });
+    expect(onChange).toHaveBeenLastCalledWith({ furthestMm: 5000 });
+    const calls = onChange.mock.calls.length;
+    for (const junk of ['', ' ', 'abc']) fireEvent.change(input, { target: { value: junk } });
+    expect(onChange).toHaveBeenCalledTimes(calls);
+  });
+
+  it('Furthest back: says the limit in force here when the screen and ceiling set another one than the setting', () => {
+    const { rerender } = render(<CaseViewCard open prefs={DEFAULT_CASE_PREFS} onChange={() => {}} onClose={() => {}} furthestHereMm={1834.99} />);
+    expect(screen.getByText('here: 1.8 m')).toBeInTheDocument();
+    // the setting governs here: nothing more to say
+    rerender(<CaseViewCard open prefs={{ ...DEFAULT_CASE_PREFS, furthestMm: 1750 }} onChange={() => {}} onClose={() => {}} furthestHereMm={1750} />);
+    expect(screen.queryByText(/^here:/)).toBeNull();
+    // a setting nearer than the opening view: the opening governs
+    rerender(<CaseViewCard open prefs={{ ...DEFAULT_CASE_PREFS, furthestMm: 1000 }} onChange={() => {}} onClose={() => {}} furthestHereMm={1654.7} />);
+    expect(screen.getByText('here: 1.7 m')).toBeInTheDocument();
+    // not known (no case drawn yet): nothing said
+    rerender(<CaseViewCard open prefs={DEFAULT_CASE_PREFS} onChange={() => {}} onClose={() => {}} />);
+    expect(screen.queryByText(/^here:/)).toBeNull();
+  });
+
   // VIEWCARD-1 (Ross 10-20): the header's Case menu chooses the view; the card no longer repeats it
   it('has no View radios: the header chooses whole cabinets, one cabinet or one shelf', () => {
     card();

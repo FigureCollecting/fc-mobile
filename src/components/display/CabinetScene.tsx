@@ -46,6 +46,7 @@ import {
 } from './packCabinets';
 import { boxCorners, cssSceneTransform, type Vec3 } from './caseCamera';
 import { cabinetBox, centreCabinet, frameCap, frameCase, frontsOf, roomBox } from './caseFraming';
+import { capSpace, furthestMm } from './caseWallDist';
 import {
   FIGURE_BUDGET_VIEWPORTS,
   FLAT_GRID,
@@ -815,6 +816,8 @@ export interface CabinetSceneProps {
   onMisfitsOpen?: (open: boolean) => void;
   /** MISFIT-CHIP-1: how many figures do not fit (for the View card's entry); 0 when the scene goes. */
   onMisfitCount?: (count: number) => void;
+  /** NAV-1218-W: the furthest back the eye may stand on this screen now (mm from the fronts), for the View card. */
+  onFurthest?: (mm: number) => void;
   /** MISFIT-CHIP-1: where the ids of the dismissed misfits are kept (the case prefs); the scene also keeps them for its own life. */
   onPrefs?: (patch: Partial<CasePrefs>) => void;
   /**
@@ -967,6 +970,7 @@ export function CabinetScene({
   misfitsOpen,
   onMisfitsOpen,
   onMisfitCount,
+  onFurthest,
   onPrefs,
   goTo = null,
   onWentTo,
@@ -1737,6 +1741,14 @@ export function CabinetScene({
   const roomCorners = useMemo(() => boxCorners(room.x0, room.x1, 0, room.y1, room.zBack, room.zFront), [room.x0, room.x1, room.y1, room.zBack, room.zFront]);
   // the camera's frame is centred in the scene: on a wide panel, these px of the scene on each side are outside it
   const side = (frame.width - camera.frame.width) / 2;
+  // NAV-1218-W (Ross 12-18, WALLDIST): the furthest back the eye may stand, from the opening camera (its frame as drawn)
+  const roomSpace = eyeSpace(room, ceilingMm);
+  const farZ = furthestMm(base.camera, ceilingMm, prefs.furthestMm, roomSpace.z1);
+  const furthestOut = useRef(onFurthest);
+  furthestOut.current = onFurthest;
+  useEffect(() => {
+    furthestOut.current?.(farZ);
+  }, [farZ]);
   // NAV-1A: what the Free camera's gestures move through, for this render
   const boxes = useMemo(() => wall.cabinets.map((slot, i) => cabinetBox(slot, headroomMm[i])), [wall, headroomMm]);
   freeScene.current = {
@@ -1749,7 +1761,7 @@ export function CabinetScene({
     fronts,
     drawn: drawnCabs,
     boxes,
-    space: eyeSpace(room, ceilingMm),
+    space: capSpace(roomSpace, farZ),
     zBack: room.zBack,
     reach: roomCorners,
     lookHoldMs: lookHoldMs(),
@@ -1781,6 +1793,7 @@ export function CabinetScene({
       data-free-camera="1"
       data-cone={JSON.stringify({ soft: num((cone.soft * 180) / Math.PI), hard: num((cone.hard * 180) / Math.PI) })}
       data-room={JSON.stringify({ ceilingMm: num(room.y1), zBack: num(room.zBack) })}
+      data-far-mm={fmt(farZ)}
       data-px-per-mm={String(s)}
       data-figure-px-per-mm={String(fit.figureS)}
       data-mesh-px-per-mm={String(meshS)}
@@ -1865,6 +1878,12 @@ export function CabinetScene({
 
       {/* NAV-1127 N3, R4 a: the chip shows only while zoomed; its tap is the reset (1x and front-facing, the eye where it stands) */}
       <ResetChip shown={showChip} onReset={resetView} />
+
+      {/* NAV-1218-W (Ross's 12-07 recording: "stops dead at limits with no cue"): shown while a back drive is held against
+          the furthest back (data-far-limit, set by the drive itself: no render) */}
+      <div class="cabinet-scene__far-cue" aria-hidden="true">
+        Furthest back
+      </div>
 
       {flagged > 0 && chipShown && (
         <MisfitChip
@@ -2160,4 +2179,20 @@ const styles = `
   }
   /* a 48 px target (--touch-min) round the 40 px button */
   .cabinet-scene__reset::before { content: ''; position: absolute; inset: -4px; }
+  /* NAV-1218-W: the far cue, bottom centre (never at the top), a label only: no target, no animation */
+  .cabinet-scene__far-cue {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    padding: 4px 10px;
+    border-radius: 9999px;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 600 var(--font-2xs)/1.2 var(--font-sans, system-ui);
+    white-space: nowrap;
+    pointer-events: none;
+    visibility: hidden;
+  }
+  .cabinet-scene[data-far-limit] .cabinet-scene__far-cue { visibility: visible; }
 `;

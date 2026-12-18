@@ -177,8 +177,8 @@ test('three Notes edits made offline commit at once, survive killing the app off
   // F12: the app is swiped away with the edits pending and reopened offline.
   page = await restartOffline(context, page);
 
-  // F10: the status line counts the waiting edits.
-  await expect(page.locator('.sync-status-line')).toContainText(`${EDITS} changes waiting to sync`, { timeout: 15_000 });
+  // F10: the offline strip counts the waiting edits (OFFLINE-O7: the one strip that says so).
+  await expect(page.locator('.offline-banner')).toContainText(`${EDITS} changes waiting to sync`, { timeout: 15_000 });
   // F13: the shelf shows each edited figure Pending.
   await navigate(page, '/?layout=rows&tab=owned');
   for (const head of heads) await expect(tile(page, head)).toHaveAttribute('data-sync', 'pending', { timeout: 15_000 });

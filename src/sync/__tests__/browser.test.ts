@@ -12,6 +12,8 @@ import { FakeCoordinator } from './fakeCoordinator';
 import { DEVICE, OTHER_DEVICE, T0, freshDb, openStore } from './harness';
 import { headOf, seedCopies } from './engineSupport';
 import { inDiagIdsBuild } from '../../test/diagIdsBuild';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { networkHint, onReconnect, resetReconnects } from '../../net/reachHints';
 
 function session(db: LocalDb, status: AuthStatus = 'signed-in') {
   const state = signal<AuthStatus>(status);
@@ -129,6 +131,32 @@ describe('createBrowserSync', () => {
     win.dispatchEvent(new Event('online'));
     await settle();
     expect(server.count('status')).toBe(2);
+  });
+
+  // OFFLINE-O7/O8: the app's engine hears the hints, and its return to the server is a reconnect the photo tiles retry on
+  it('probes on a network hint while unreachable, says the return as a reconnect, and hears neither once disposed', async () => {
+    resetReconnects();
+    const { db } = await freshDb();
+    const s = session(db, 'signed-in');
+    const server = new FakeCoordinator(T0);
+    const win = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+    const connection = new EventTarget();
+    const reconnects = vi.fn();
+    const stopReconnects = onReconnect(reconnects);
+    server.fault('status', { kind: 'throw', error: new ConnectError('down', Code.Unavailable) });
+    const { engine, dispose } = createBrowserSync({ session: s, sync: server.sync, catalog: server.catalog, window: win, document: doc, connection });
+    await vi.waitFor(() => expect(engine.state.value.reachability).toBe('connecting'));
+    expect(reconnects).not.toHaveBeenCalled();
+    connection.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(engine.state.value).toMatchObject({ reachability: 'reachable', phase: 'idle' }));
+    expect(reconnects).toHaveBeenCalledTimes(1);
+    dispose();
+    const calls = server.count('status');
+    networkHint();
+    await settle();
+    expect(server.count('status')).toBe(calls);
+    stopReconnects();
   });
 
   it('runs no pass when the session moves into a status that holds sync', async () => {

@@ -8,6 +8,7 @@ import type { CachedImage } from '../../../media/keptImages';
 import { __resetPhotoChoices, readPhotoChoices, setPhotoChoice } from '../../../media/photoChoice';
 import { localSession } from '../../../local/session';
 import { FIXTURE_SUB, setFixtureMode } from '../../../dev-fixtures/fixtures';
+import { reachHints, resetReconnects } from '../../../net/reachHints';
 
 const photosOf = vi.hoisted(() => ({ data: undefined as unknown, isLoading: false }));
 vi.mock('../../../hooks/useProductPhotos', () => ({ useProductPhotos: () => ({ data: photosOf.data, isLoading: photosOf.isLoading }) }));
@@ -254,6 +255,67 @@ describe('PhotosSheet', () => {
       // and a failed tile stays failed when its neighbour is tapped: only picking it tries it again
       fireEvent.click(tiles()[0]!);
       expect(stateOf(tiles()[1]!)).toBe('failed');
+    });
+
+    // OFFLINE-O8 (the 12-07 recording): tiles that failed offline never came back by themselves; the sheet had to be reopened
+    describe('OFFLINE-O8: back on the network', () => {
+      let now = 1_000_000;
+      beforeEach(() => {
+        resetReconnects();
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+      });
+
+      it('every failed tile is tried again once when the network comes back, the sheet still open; a loaded one is left alone', () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fireEvent.error(tiles()[0]!.querySelector('img')!);
+        fireEvent.error(tiles()[1]!.querySelector('img')!);
+        fireEvent.load(tiles()[2]!.querySelector('img')!);
+        const drawn = tiles()[2]!.querySelector('img');
+        expect(tiles().map(stateOf)).toEqual(['failed', 'failed', 'loaded']);
+        act(() => void window.dispatchEvent(new Event('online')));
+        expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'loaded']);
+        expect(tiles()[2]!.querySelector('img')).toBe(drawn);
+        fireEvent.load(tiles()[0]!.querySelector('img')!);
+        fireEvent.load(tiles()[1]!.querySelector('img')!);
+        expect(tiles().map(stateOf)).toEqual(['loaded', 'loaded', 'loaded']);
+        expect(screen.queryByText("Couldn't load")).toBeNull();
+      });
+
+      it('no retry storm: one that fails again stays failed through the same return; the next return tries it once more', () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fireEvent.error(tiles()[1]!.querySelector('img')!);
+        act(() => void window.dispatchEvent(new Event('online')));
+        fireEvent.error(tiles()[1]!.querySelector('img')!);
+        now += 4_999;
+        act(() => void window.dispatchEvent(new Event('online')));
+        expect(stateOf(tiles()[1]!)).toBe('failed');
+        now += 1;
+        act(() => void window.dispatchEvent(new Event('online')));
+        expect(stateOf(tiles()[1]!)).toBe('loading');
+      });
+
+      it('a photo drawn is a hint that the network is there; a failed one is not', () => {
+        const heard = vi.fn();
+        const stop = reachHints.listen(heard);
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fireEvent.error(tiles()[0]!.querySelector('img')!);
+        expect(heard).not.toHaveBeenCalled();
+        fireEvent.load(tiles()[1]!.querySelector('img')!);
+        expect(heard).toHaveBeenCalledTimes(1);
+        stop();
+      });
+
+      it('once the sheet is closed it listens for no return', () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        const view = open();
+        fireEvent.error(tiles()[1]!.querySelector('img')!);
+        const removed = vi.spyOn(window, 'removeEventListener');
+        view.unmount();
+        expect(removed.mock.calls.map((c) => c[0])).toContain('online');
+      });
     });
 
     it('a picture the browser holds complete but undecoded (naturalWidth 0) is not drawn loaded', () => {

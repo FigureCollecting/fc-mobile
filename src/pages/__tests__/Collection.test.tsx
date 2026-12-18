@@ -145,6 +145,32 @@ describe('Collection page', () => {
     expect(screen.getByText(/^Last synced/)).toBeInTheDocument();
   });
 
+  // OFFLINE-O7: the chip comes and goes with the offline strip: back in reach it goes, without any user action, but a
+  // flap inside 5 s of it showing leaves it up (no flicker)
+  it('takes "Last synced" away once the server answers again, not inside 5 s of it showing', async () => {
+    const r = await localRig();
+    await seedFigures(r, [{ title: 'One' }]);
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      renderWithProviders(<Collection />, { initialPath: '/?layout=rows' });
+      r.server.fault('status', { kind: 'throw', error: new ConnectError('down', Code.Unavailable) });
+      await act(() => r.engine.trigger('manual'));
+      expect(await screen.findByText(/^Last synced/)).toBeInTheDocument();
+      now += 1_000;
+      await act(() => r.engine.trigger('manual'));
+      expect(r.engine.state.value.reachability).toBe('reachable');
+      expect(screen.getByText(/^Last synced/)).toBeInTheDocument();
+      r.server.fault('status', { kind: 'throw', error: new ConnectError('down', Code.Unavailable) });
+      await act(() => r.engine.trigger('manual'));
+      now += 5_000;
+      await act(() => r.engine.trigger('manual'));
+      await waitFor(() => expect(screen.queryByText(/^Last synced/)).toBeNull());
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('shows what each tab holds when it is empty', async () => {
     const r = await localRig();
     await seedFigures(r, [{ title: 'Only owned' }]);

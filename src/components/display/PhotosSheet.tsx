@@ -5,6 +5,7 @@ import type { Figure } from '@figurecollecting/fc-shared';
 import { Style } from '../../styles/Style';
 import { useBackToClose } from '../../hooks/useBackToClose';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
+import { networkHint, onReconnect } from '../../net/reachHints';
 import { useProductPhotos } from '../../hooks/useProductPhotos';
 import type { LocalFigure } from '../../local/figures';
 import { setPhotoChoice, signedInSub, usePhotoChoices } from '../../media/photoChoice';
@@ -66,9 +67,17 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
   const photos = useProductPhotos(headId);
   const chosen = usePhotoChoices(sub).get(headId ?? '');
   const images = useBrokenImages();
+  // OFFLINE-O8: a tile that failed (offline) is tried again once when the network comes back, the sheet still open
+  const { retryAll } = images;
+  useEffect(() => onReconnect(retryAll), [retryAll]);
   // DESK1: the photos drawn so far; one neither drawn nor failed is still loading
   const [loaded, setLoaded] = useState<ReadonlySet<string>>(() => new Set());
   const drawn = (url: string) => setLoaded((s) => (s.has(url) ? s : new Set([...s, url])));
+  // OFFLINE-O7: a photo drawn by its load event tells the sync engine the network may be back
+  const arrived = (url: string) => {
+    networkHint();
+    drawn(url);
+  };
   useBackToClose(onClose);
   const [picked, pick] = useState<string | undefined>(undefined);
   const sheetRef = useRef<HTMLElement>(null);
@@ -241,7 +250,7 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
                         alt=""
                         loading="lazy"
                         crossOrigin="anonymous"
-                        onLoad={() => drawn(photo.url)}
+                        onLoad={() => arrived(photo.url)}
                         onError={() => images.failed(photo.url)}
                       />
                     )}

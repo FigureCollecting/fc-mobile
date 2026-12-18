@@ -89,6 +89,8 @@ export const WRITE_DELAY_MS = 1_000;
 export const COLD_RETRY_MS = 1_500;
 export const BACKOFF_MIN_MS = 2_000;
 export const BACKOFF_MAX_MS = 5 * 60 * 1000;
+/** OFFLINE-O7: while unreachable, a request that succeeded elsewhere probes at once, at most once in this long. */
+export const HINT_MIN_MS = 5_000;
 /** Push rounds in one pass, a guard against a store that never empties. */
 const MAX_ROUNDS = 10_000;
 /** Delta pages in one walk (5 M events), a guard against a feed that never ends; the next pass resumes from the commit. */
@@ -99,7 +101,7 @@ const MAX_PRODUCT_PAGES = 1_000;
 export type SyncCalls = Pick<Client<typeof SyncService>, 'status' | 'delta' | 'push'>;
 export type CatalogCalls = Pick<Client<typeof CatalogService>, 'getProducts'>;
 /** hide: the page is hiding with a held preference queued; that pass flushes it (PREF_HOLD_MS). */
-export type SyncTrigger = 'start' | 'online' | 'offline' | 'visible' | 'pageshow' | 'write' | 'retry' | 'poll' | 'auth' | 'manual' | 'hide';
+export type SyncTrigger = 'start' | 'online' | 'offline' | 'visible' | 'pageshow' | 'write' | 'retry' | 'poll' | 'auth' | 'manual' | 'hide' | 'hint';
 /** connecting: the first probe of a launch failed and its one short retry is pending (OFFLINE-BANNER-1); not yet unreachable. */
 export type Reachability = 'unknown' | 'connecting' | 'reachable' | 'unreachable';
 export { classify, type FailureKind };
@@ -184,6 +186,12 @@ export interface SyncEngineDeps {
   peers?: ShownPeers;
   /** No peers can be told or heard (the browser has no BroadcastChannel): every pass is a shown change, as before SC-PASS-QUIET. */
   everyPassShown?: boolean;
+  /**
+   * OFFLINE-O7: told when a request outside the engine got an answer (src/net/reachHints.ts). While unreachable or
+   * connecting, that probes at once (at most once per HINT_MIN_MS): a phone whose browser never said offline sends no
+   * 'online' event when the network comes back, and the backoff alone can be minutes away.
+   */
+  hints?: { listen(fn: () => void): () => void };
 }
 
 class ProtocolError extends Error {
@@ -291,6 +299,9 @@ export class SyncEngine {
   /** The account of the store this engine last opened; undefined while it will not open. Peers' posts are heard for it alone. */
   private shownSub: string | undefined;
   private unlistenPeers: (() => void) | undefined;
+  private unlistenHints: (() => void) | undefined;
+  /** OFFLINE-O7: when a hint last started a pass. */
+  private hintAt = Number.NEGATIVE_INFINITY;
   /** SC-CARDS-QUIET: when this engine last had a head answered `unresolved`: an unlabelled one waits UNKNOWN_RETRY_MS from it. */
   private readonly unknownAskedAt = new Map<string, number>();
 
@@ -301,6 +312,7 @@ export class SyncEngine {
     this.random = deps.random ?? Math.random;
     this.timeoutSignal = deps.timeoutSignal ?? ((ms) => AbortSignal.timeout(ms));
     this.unlistenPeers = deps.peers?.listen(this.onPeer);
+    this.unlistenHints = deps.hints?.listen(this.onHint);
   }
 
   // ------------------------------------------------------------ triggers
@@ -333,6 +345,8 @@ export class SyncEngine {
     this.timers.clearTimeout(this.holdTimer);
     this.unlistenPeers?.();
     this.unlistenPeers = undefined;
+    this.unlistenHints?.();
+    this.unlistenHints = undefined;
   }
 
   // Another open document changed what the screens read in this engine's account's store: re-read it here, never told on.
@@ -340,7 +354,21 @@ export class SyncEngine {
     if (!this.stopped && sub === this.shownSub) this.changed(true, false);
   };
 
-  private readonly onOnline = (): void => void this.trigger('online');
+  // OFFLINE-O7: the network is back, so the backoff starts again from its shortest step (a first probe may still fail)
+  private readonly onOnline = (): void => {
+    this.attempt = 0;
+    void this.trigger('online');
+  };
+  // OFFLINE-O7: something else reached the network; only a session that cannot reach the server probes for it
+  private readonly onHint = (): void => {
+    const { reachability, phase } = this.#state.peek();
+    if (this.stopped || phase === 'syncing' || (reachability !== 'unreachable' && reachability !== 'connecting')) return;
+    const now = this.clock.wallMs();
+    if (now - this.hintAt < HINT_MIN_MS) return;
+    this.hintAt = now;
+    this.attempt = 0;
+    void this.trigger('hint');
+  };
   private readonly onOffline = (): void => void this.trigger('offline');
   private readonly onPageShow = (): void => void this.trigger('pageshow');
   private readonly onPageHide = (): void => void this.flushHeld();

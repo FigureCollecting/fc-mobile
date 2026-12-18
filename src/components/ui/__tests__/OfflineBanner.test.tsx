@@ -10,6 +10,7 @@ import { localSession } from '../../../local/session';
 import { headOf } from '../../../sync/__tests__/engineSupport';
 import { OfflineBanner } from '../OfflineBanner';
 import { COLD_RETRY_MS } from '../../../sync/engine';
+import { networkHint, reachHints } from '../../../net/reachHints';
 
 const setOnLine = (value: boolean) => {
   Object.defineProperty(navigator, 'onLine', { value, configurable: true });
@@ -48,7 +49,7 @@ describe('OfflineBanner', () => {
     await r.engine.trigger('manual');
     expect(r.engine.state.value.reachability).toBe('unreachable');
     render(<OfflineBanner />);
-    expect(screen.getByRole('status')).toHaveTextContent("Can't reach the server — showing what's on this device (2 pending changes)");
+    expect(screen.getByRole('status')).toHaveTextContent("Can't reach the server — showing what's on this device (2 changes waiting to sync)");
   });
 
   it('says offline when the browser does, with one pending change', async () => {
@@ -56,7 +57,7 @@ describe('OfflineBanner', () => {
     await r.engine.write((s) => s.writeFacet(ufFacetKey(headOf(0), 'note'), { note: 'a' }));
     render(<OfflineBanner />);
     act(() => setOnLine(false));
-    expect(screen.getByRole('status')).toHaveTextContent("You're offline — showing what's on this device (1 pending change)");
+    expect(screen.getByRole('status')).toHaveTextContent("You're offline — showing what's on this device (1 change waiting to sync)");
   });
 
   // OFFLINE-BANNER-1 (Ross 10-18, Fold8): a cold launch's first probe may time out on a server that is fine
@@ -111,7 +112,46 @@ describe('OfflineBanner', () => {
       r.server.fault('status', down());
       render(<OfflineBanner />);
       await r.engine.trigger('manual');
-      expect(text()).toBe('Connecting\u2026 (1 pending change)');
+      expect(text()).toBe('Connecting\u2026 (1 change waiting to sync)');
+    });
+  });
+
+  // OFFLINE-O7 (the 12-07 recording): back on the network, the strip stayed up. The browser never said offline, so the
+  // way back is a request answered elsewhere (a hint), or the online event.
+  describe('the way back', () => {
+    const down = () => ({ kind: 'throw' as const, error: new ConnectError('down', Code.Unavailable) });
+
+    it('a request answered elsewhere takes the strip away without any user action, the edits kept and then sent', async () => {
+      const r = await localRig({ deps: { hints: reachHints } });
+      r.server.fault('status', down(), down(), down());
+      await r.engine.write((s) => s.writeFacet(ufFacetKey(headOf(0), 'note'), { note: 'kept' }));
+      for (let i = 0; i < 3; i++) await r.engine.trigger('retry');
+      const { container } = render(<OfflineBanner />);
+      expect(screen.getByRole('status')).toHaveTextContent("Can't reach the server — showing what's on this device (1 change waiting to sync)");
+      act(() => networkHint());
+      await vi.waitFor(() => expect(container.querySelector('.offline-banner')).toBeNull());
+      expect(r.engine.state.value).toMatchObject({ reachability: 'reachable', pending: 0 });
+      r.engine.stop();
+    });
+
+    it('a flapping browser network changes the strip at most once per 5 s: shown at once, hidden 5 s after it showed', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const { container } = render(<OfflineBanner />);
+        const strip = () => container.querySelector('.offline-banner') !== null;
+        act(() => setOnLine(false));
+        expect(strip()).toBe(true);
+        act(() => setOnLine(true));
+        act(() => void vi.advanceTimersByTime(1_000));
+        act(() => setOnLine(false));
+        act(() => setOnLine(true));
+        act(() => void vi.advanceTimersByTime(3_000));
+        expect(strip()).toBe(true);
+        act(() => void vi.advanceTimersByTime(1_000));
+        expect(strip()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

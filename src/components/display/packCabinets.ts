@@ -1280,7 +1280,7 @@ export interface WallLayout {
 /**
  * Cabinets side by side, left to right, each adjacencyGapMm from its
  * neighbour: two KLINGSBOs as close as their splayed feet allow, two Detolfs
- * CASE_PAIR_GAP_MM apart. Positions are in the real world, never fitted to a screen.
+ * CASE_PAIR_GAP_MM apart, two racks RACK_PAIR_GAP_MM. Positions are in the real world, never fitted to a screen.
  */
 export function wallLayout(profiles: readonly CabinetProfile[]): WallLayout {
   const cabinets: WallSlot[] = [];

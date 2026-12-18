@@ -545,12 +545,21 @@ export function sideOverhangMm(profile: CabinetProfile): number {
 export const CASE_PAIR_GAP_MM = inchesToMm(0.5);
 
 /**
+ * Two open racks side by side stand three quarters of an inch apart, body to
+ * body (Ross 2026-12-18). A rack beside any other cabinet keeps
+ * CASE_PAIR_GAP_MM. The one place to change it.
+ */
+export const RACK_PAIR_GAP_MM = inchesToMm(0.75);
+
+/**
  * The closest two cabinets can stand side by side, body to body: the left
  * one's feet plus the right one's (Ross 2026-10-11: splayed legs keep two
- * KLINGSBOs from touching), and never less than CASE_PAIR_GAP_MM.
+ * KLINGSBOs from touching), and never less than the pair gap
+ * (RACK_PAIR_GAP_MM for two open racks, CASE_PAIR_GAP_MM for any other pair).
  */
 export function adjacencyGapMm(left: CabinetProfile, right: CabinetProfile): number {
-  return Math.max(CASE_PAIR_GAP_MM, sideOverhangMm(left) + sideOverhangMm(right));
+  const pairGapMm = left.frame === 'open-rack' && right.frame === 'open-rack' ? RACK_PAIR_GAP_MM : CASE_PAIR_GAP_MM;
+  return Math.max(pairGapMm, sideOverhangMm(left) + sideOverhangMm(right));
 }
 
 /** The cabinet's buy link, or null: never one for a discontinued cabinet (Ross 2026-10-11), nor when none is known. */

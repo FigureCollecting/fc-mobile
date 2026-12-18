@@ -16,7 +16,7 @@ import {
 import { UNMATTED_META } from '../displayMeta';
 import { propertySeed } from '../../../test/propertySeed';
 import { TALL_ON_OPENED_TOPS, TALL_SHELF_REMOVAL_DEFAULT } from '../caseInterim';
-import { DEFAULT_CLEARANCE_MM, CASE_PAIR_GAP_MM, FIT_EPSILON_MM, clearHeightsMm, inchesToMm, liftOutShelves, stableLayout, withClearance, withShelfLayout } from '../cabinetProfile';
+import { DEFAULT_CLEARANCE_MM, CASE_PAIR_GAP_MM, RACK_PAIR_GAP_MM, FIT_EPSILON_MM, clearHeightsMm, inchesToMm, liftOutShelves, stableLayout, withClearance, withShelfLayout } from '../cabinetProfile';
 
 /** The rules before CASE-FB2a and FB2b: tall figures on the first top from the shelf cursor on, no shelf taken out. */
 const AS_BEFORE = { tallOnOpenedTops: false, shelfRemoval: false } as const;
@@ -314,7 +314,12 @@ describe('wallLayout (side by side, the adjacency gap between neighbours)', () =
     const gap = CASE_PAIR_GAP_MM;
     const wall = wallLayout([IKEA_DETOLF, IKEA_KLINGSBO, IKEA_DETOLF, OPEN_STEEL_RACK, IKEA_DETOLF, IKEA_DETOLF]);
     expect(wall.cabinets.map((c) => c.gapBeforeMm)).toEqual([0, 47.5, 47.5, gap, gap, gap]);
-    expect(wallLayout([OPEN_STEEL_RACK, OPEN_STEEL_RACK]).cabinets[1].gapBeforeMm).toBe(gap);
+  });
+
+  it('stands two racks RACK_PAIR_GAP_MM apart (Ross 2026-12-18) and a Detolf beside a rack the pair gap', () => {
+    const wall = wallLayout([OPEN_STEEL_RACK, OPEN_STEEL_RACK, IKEA_DETOLF, OPEN_STEEL_RACK]);
+    expect(wall.cabinets.map((c) => c.gapBeforeMm)).toEqual([0, RACK_PAIR_GAP_MM, CASE_PAIR_GAP_MM, CASE_PAIR_GAP_MM]);
+    expect(wall.cabinets[1].leftMm).toBeCloseTo(914.4 + 0.75 * 25.4, 9);
   });
 
   it("reaches out to the first and last cabinet's feet", () => {

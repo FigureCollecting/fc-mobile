@@ -23,6 +23,7 @@ import {
   checkCabinetRegistry,
   unverifiedFields,
   CASE_PAIR_GAP_MM,
+  RACK_PAIR_GAP_MM,
   adjacencyGapMm,
   buyLink,
   sideOverhangMm,
@@ -558,6 +559,16 @@ describe('footprint, adjacency gap and buy link (Ross 2026-10-11)', () => {
     expect(adjacencyGapMm(splayed(700), splayed(640))).toBe(70);
     expect(adjacencyGapMm(splayed(700), box())).toBe(50);
     expect(adjacencyGapMm(box(), splayed(640))).toBe(20);
+  });
+
+  it('two open racks stand RACK_PAIR_GAP_MM apart (Ross 2026-12-18); a rack beside a panel cabinet keeps the pair gap; feet still win when wider', () => {
+    const rack = (patch: Partial<CabinetProfile> = {}) => box({ frame: 'open-rack', ...patch });
+    expect(RACK_PAIR_GAP_MM).toBe(inchesToMm(0.75));
+    expect(adjacencyGapMm(rack(), rack())).toBe(RACK_PAIR_GAP_MM);
+    expect(adjacencyGapMm(rack(), box())).toBe(CASE_PAIR_GAP_MM);
+    expect(adjacencyGapMm(box(), rack())).toBe(CASE_PAIR_GAP_MM);
+    const footedRack = rack({ footprint: { widthMm: 700, depthMm: 400, frontOverhangMm: 0 } });
+    expect(adjacencyGapMm(footedRack, footedRack)).toBe(100);
   });
 
   it("'footprint': the legs' footprint must enclose the body (width, depth, and the front overhang inside the extra depth)", () => {

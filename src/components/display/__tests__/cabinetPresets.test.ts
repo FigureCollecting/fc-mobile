@@ -11,6 +11,7 @@ import {
 } from '../cabinetPresets';
 import {
   CASE_PAIR_GAP_MM,
+  RACK_PAIR_GAP_MM,
   adjacencyGapMm,
   buyLink,
   checkCabinetProfile,
@@ -257,17 +258,22 @@ describe('G18 IKEA Detolf (detolf-facts.json, DETOLF-VERIFY 2026-09-30)', () => 
     expect(Math.abs(framingHeadroomMm(IKEA_DETOLF, 600) - 609.6)).toBeLessThanOrEqual(GOLDEN_EPS);
   });
 
-  it('stands every straight-sided pair half an inch apart: Detolfs (Ross 2026-11-15), racks and the two mixed (Ross 2026-12-16); the glass shelves are the Detolf plate', () => {
+  it('stands Detolfs, and a Detolf beside a rack, half an inch apart (Ross 2026-11-15, 2026-12-16); the glass shelves are the Detolf plate', () => {
     expect(IKEA_DETOLF.footprint).toBeUndefined();
-    // Ross 2026-11-15: "something slight, at least": half an inch, or even a quarter
-    expect(CASE_PAIR_GAP_MM).toBeGreaterThanOrEqual(0.25 * IN);
-    expect(CASE_PAIR_GAP_MM).toBeLessThanOrEqual(0.5 * IN);
+    // Ross 2026-11-15: "something slight, at least": half an inch
+    expect(CASE_PAIR_GAP_MM).toBeCloseTo(0.5 * IN, 9);
     expect(adjacencyGapMm(IKEA_DETOLF, IKEA_DETOLF)).toBe(CASE_PAIR_GAP_MM);
-    expect(adjacencyGapMm(OPEN_STEEL_RACK, OPEN_STEEL_RACK)).toBe(CASE_PAIR_GAP_MM);
     expect(adjacencyGapMm(IKEA_DETOLF, OPEN_STEEL_RACK)).toBe(CASE_PAIR_GAP_MM);
     expect(adjacencyGapMm(OPEN_STEEL_RACK, IKEA_DETOLF)).toBe(CASE_PAIR_GAP_MM);
     expect(adjacencyGapMm(IKEA_DETOLF, IKEA_KLINGSBO)).toBe(47.5);
     expect(IKEA_DETOLF.surfaces.map((s) => s.plate === true)).toEqual([false, true, true, true, false]);
+  });
+
+  it('stands two racks three quarters of an inch apart (Ross 2026-12-18), wider than the other pair gap', () => {
+    expect(OPEN_STEEL_RACK.footprint).toBeUndefined();
+    expect(RACK_PAIR_GAP_MM).toBeCloseTo(0.75 * IN, 9);
+    expect(RACK_PAIR_GAP_MM).toBeGreaterThan(CASE_PAIR_GAP_MM);
+    expect(adjacencyGapMm(OPEN_STEEL_RACK, OPEN_STEEL_RACK)).toBe(RACK_PAIR_GAP_MM);
   });
 
   it('never stands two Detolfs closer than their feet would: a footed copy keeps the old rule when its feet need more', () => {

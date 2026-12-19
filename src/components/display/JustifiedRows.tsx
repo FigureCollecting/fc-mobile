@@ -48,8 +48,7 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
   const images = useBrokenImages();
   const shownUrl = (f: Figure): string | undefined => (images.broken(f.imageUrl) ? undefined : f.imageUrl);
   // HL-APP A8: the prices that did not fit their tile as laid out; measured again on any change of what sizes the tiles
-  const rootFont = getComputedStyle(document.documentElement).fontSize;
-  const unfitPrices = useUnfitPrices(hostRef, `${width}|${density}|${labels === true}|${rootFont}`);
+  const unfitPrices = useUnfitPrices(hostRef, `${width}|${density}|${labels === true}`);
 
   // Virtualize by ROW against the app's own page scroll container — not a
   // nested scrollbox — so collections of 1000+ figures stay smooth. Falls
@@ -83,6 +82,10 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
 
   return (
     <div class="jrows" ref={hostRef} style={{ height: `${totalHeightPx}px` }}>
+      {/* HL-APP: the tile price's font, never seen; its size tells priceFit the text size changed */}
+      <span class="jrows__font-probe" aria-hidden="true">
+        $0
+      </span>
       {virtualRows.map((vRow) => {
         const row = rows[vRow.index];
         if (!row) return null;
@@ -97,7 +100,7 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
               // HL-APP: the lowest price, over the name: both stand on the tile's bottom edge, so a price that comes or goes moves neither
               const price = priceOf(item.figure);
               // drawn only where the whole of it fits the tile (priceFit.ts); spoken either way
-              const priceKey = price === undefined ? undefined : `${item.figure._id}|${headlineText(price)}`;
+              const priceKey = price === undefined ? undefined : `${item.figure._id}|${Math.round(item.w)}|${headlineText(price)}`;
               const unfit = priceKey !== undefined && unfitPrices.has(priceKey);
               const priceLine = price !== undefined && !unfit && (
                 <span class="jrows__price">
@@ -246,8 +249,25 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
           color: var(--text-primary);
         }
 
+        /* over any picture, a white one too, the price keeps its own dark backing: about 9:1 at the worst (S4) */
         .jrows__caption .jrows__price {
+          align-self: flex-start;
+          padding: 0 3px;
+          border-radius: 3px;
+          background: rgba(0, 0, 0, 0.72);
           color: #fff;
+        }
+
+        /* the tile price's font (.jrows__price), never seen */
+        .jrows__font-probe {
+          position: absolute;
+          top: 0;
+          left: 0;
+          visibility: hidden;
+          pointer-events: none;
+          font-size: var(--font-2xs);
+          font-weight: 600;
+          line-height: 1.25;
         }
 
         .jrows__plate-name {

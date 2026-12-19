@@ -112,6 +112,22 @@ describe('the price in words (A1, A5, A6)', () => {
     expect(headlineText({ ...range, usdFrom: '9.99', usdTo: '10.49' })).toBe('≈ $9.99 to $10');
   });
 
+  it('N1: under $10, cents at most: a half cent up, never a sub-cent digit, never $0.00', () => {
+    const one = (usdFrom: string) => headlineText({ ...from, usdFrom });
+    expect(['9.994', '9.995', '9.9999', '0.5', '0.001', '0.004', '0.005', `1.${'9'.repeat(120)}`].map(one)).toEqual([
+      'from ≈ $9.99',
+      'from ≈ $10',
+      'from ≈ $10',
+      'from ≈ $0.50',
+      'from ≈ $0.01',
+      'from ≈ $0.01',
+      'from ≈ $0.01',
+      'from ≈ $2.00',
+    ]);
+    expect(headlineText({ ...range, usdFrom: '9.995', usdTo: '10.20' })).toBe('from ≈ $10');
+    expect(headlineLabel({ ...from, usdFrom: '0.001' })).toBe('from about 0.01 US dollars');
+  });
+
   it('a range whose two ends round to the same dollar reads as one "from" amount', () => {
     expect(headlineText({ ...range, usdFrom: '85.33', usdTo: '85.40' })).toBe('from ≈ $85');
     expect(headlineLabel({ ...range, usdFrom: '85.33', usdTo: '85.40' })).toBe('from about 85 US dollars');

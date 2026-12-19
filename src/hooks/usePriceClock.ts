@@ -5,32 +5,35 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Figure } from '@figurecollecting/fc-shared';
 import { useSnapshot, type Snapshot } from '../local/useLocal';
 import { priceOf } from '../prices/headline';
+import { priceNow, type ServerClock } from '../prices/priceClock';
 
 /** The longest delay a browser's timer takes; a longer one fires at once. */
 const TIMER_MAX_MS = 2 ** 31 - 1;
 
-const clockOffset = (s: Snapshot): number => s.meta.offset_ms;
+const serverClock = (s: Snapshot): ServerClock => ({ offset: s.meta.offset_ms, status: s.meta.status_at });
 
 /**
- * The time the prices are judged by (ms), re-rendering when the next of `untils` passes and when the page comes back to the
- * front. A device clock behind the server's (its last Status) is put right; one ahead is left, so a correction that has
- * itself gone stale can only hide a price early, never keep one past its time.
+ * The time the prices are judged by (ms; src/prices/priceClock.ts: it never goes back, and only a new Status from the server
+ * can lower it), re-rendering when the next of `untils` passes and when the page comes back to the front.
  */
 export function usePriceClock(untils: readonly number[]): number {
-  const offset = Math.max(0, useSnapshot(clockOffset).data ?? 0);
+  const server = useSnapshot(serverClock).data;
   const [turn, setTurn] = useState(0);
-  const now = Date.now() + offset;
+  const now = priceNow(server);
   const next = untils.reduce((min, t) => (t > now && t < min ? t : min), Infinity);
   useEffect(() => {
     if (next === Infinity) return;
     const look = () => setTurn((n) => n + 1);
-    const timer = setTimeout(look, Math.min(TIMER_MAX_MS, Math.max(0, next - offset - Date.now())));
+    // priceNow moves at the device clock's pace, so the wait is the distance to the moment
+    const timer = setTimeout(look, Math.min(TIMER_MAX_MS, Math.max(0, next - now)));
     document.addEventListener('visibilitychange', look);
     return () => {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', look);
     };
-  }, [next, offset, turn]);
+    // `now` with `next`: a new wait whenever either moves
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [next, turn]);
   return now;
 }
 

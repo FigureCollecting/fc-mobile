@@ -60,13 +60,20 @@ interface Approx {
 
 /**
  * HL-APP (main's ruling, 12-19): an approximate amount of $10 and more reads in whole dollars, rounded to the nearest, a half
- * up, on the digits sent; under $10 it keeps its cents. Only what is drawn and spoken: the sort and the filter read the
- * exact amount.
+ * up, on the digits sent; under $10 it keeps its cents, rounded to the cent the same way (N1: never a sub-cent digit), and
+ * one that rounds up to $10 reads "$10". An amount above zero never reads $0.00: it reads $0.01. Only what is drawn and
+ * spoken: the sort and the filter read the exact amount.
  */
 function approx(amount: string): Approx {
-  if (compareAmounts(amount, '10') < 0) return { amount, whole: false };
   const [dollars = '0', cents = ''] = amount.split('.');
-  return { amount: (cents[0] ?? '0') >= '5' ? plusOne(dollars) : dollars, whole: true };
+  if (compareAmounts(amount, '10') >= 0) return { amount: (cents[0] ?? '0') >= '5' ? plusOne(dollars) : dollars, whole: true };
+  // the amount in whole cents, as digits, a half cent up
+  let inCents = `${dollars}${cents.padEnd(2, '0').slice(0, 2)}`;
+  if ((cents[2] ?? '0') >= '5') inCents = plusOne(inCents);
+  const whole = inCents.slice(0, -2).replace(/^0+(?=\d)/, '') || '0';
+  const part = inCents.slice(-2);
+  if (compareAmounts(whole, '10') >= 0) return { amount: whole, whole: true };
+  return { amount: whole === '0' && part === '00' ? '0.01' : `${whole}.${part}`, whole: false };
 }
 
 const usdWith = (a: Approx, display: 'symbol' | 'name'): string => moneyWith({ amount: a.amount, currency: 'USD' }, LOCALE, display, a.whole);
@@ -75,7 +82,7 @@ const usdWith = (a: Approx, display: 'symbol' | 'name'): string => moneyWith({ a
 function ends(h: Headline): [Approx, Approx | undefined] {
   const low = approx(h.usdFrom);
   const high = h.usdTo === undefined ? undefined : approx(h.usdTo);
-  return [low, high !== undefined && (high.amount !== low.amount || high.whole !== low.whole) ? high : undefined];
+  return [low, high !== undefined && high.amount !== low.amount ? high : undefined];
 }
 
 /** HL-APP: the card's price word by word; a line may break between words, never inside an amount. */

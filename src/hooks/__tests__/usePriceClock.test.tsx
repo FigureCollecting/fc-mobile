@@ -4,10 +4,14 @@ import { act, renderHook } from '@testing-library/preact';
 import type { Figure } from '@figurecollecting/fc-shared';
 import type { Headline } from '../../prices/headline';
 
-const offset = vi.hoisted(() => ({ ms: undefined as number | undefined }));
-vi.mock('../../local/useLocal', () => ({ useSnapshot: () => ({ data: offset.ms }) }));
+const offset = vi.hoisted(() => ({ ms: undefined as number | undefined, status: 1 }));
+// the hook's own selector runs, over a snapshot whose meta carries the last Status's offset and time
+vi.mock('../../local/useLocal', () => ({
+  useSnapshot: (select: (s: unknown) => unknown) => ({ data: offset.ms === undefined ? undefined : select({ meta: { offset_ms: offset.ms, status_at: offset.status } }) }),
+}));
 
 import { usePriceClock, usePricesShown } from '../usePriceClock';
+import { resetPriceClock } from '../../prices/priceClock';
 
 const NOW = Date.parse('2026-12-01T12:00:00.000Z');
 const HOUR = 60 * 60 * 1000;
@@ -18,8 +22,12 @@ const figure = (id: string, p?: Headline) => ({ _id: id, name: id, local: { kind
 const priced = (figures: Figure[]) => figures.filter((f) => 'price' in (f as unknown as { local: object }).local).map((f) => f._id);
 
 beforeEach(() => {
-  vi.useFakeTimers({ now: NOW });
+  vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
   offset.ms = undefined;
+  offset.status = 1;
+  localStorage.clear();
+  // each test is a fresh page
+  resetPriceClock();
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -89,10 +97,64 @@ describe('usePriceClock', () => {
     expect(renderHook(() => usePriceClock([NOW + HOUR])).result.current).toBe(NOW);
   });
 
+  describe('B2: a device clock set back, offline, never brings an expired price back', () => {
+    it.each([
+      ['an hour', HOUR],
+      ['30 days', 30 * DAY],
+    ])('page open, set back %s: hidden after the change, after a re-render and on the page coming back', (_name, back) => {
+      offset.ms = 0;
+      const figures = [figure('a', price(NOW + HOUR))];
+      const { result, rerender } = renderHook(() => usePricesShown(figures));
+      act(() => void vi.advanceTimersByTime(2 * HOUR));
+      expect(priced(result.current)).toEqual([]);
+      vi.setSystemTime(NOW + 2 * HOUR - back);
+      rerender();
+      expect(priced(result.current)).toEqual([]);
+      act(() => void document.dispatchEvent(new Event('visibilitychange')));
+      expect(priced(result.current)).toEqual([]);
+    });
+
+    it.each([
+      ['an hour', HOUR],
+      ['30 days', 30 * DAY],
+    ])('a reload with the clock set back %s: still hidden', async (_name, back) => {
+      offset.ms = 0;
+      const figures = [figure('a', price(NOW + HOUR))];
+      const first = renderHook(() => usePricesShown(figures));
+      act(() => void vi.advanceTimersByTime(2 * HOUR));
+      expect(priced(first.result.current)).toEqual([]);
+      first.unmount();
+      vi.setSystemTime(NOW + 2 * HOUR - back);
+      // the reload: a fresh page, only what the device keeps is left
+      resetPriceClock();
+      expect(priced(renderHook(() => usePricesShown(figures)).result.current)).toEqual([]);
+    });
+
+    it('online, the next Status puts a mark from a clock once ahead right, and the price shows again', () => {
+      offset.ms = 0;
+      vi.setSystemTime(NOW + 30 * DAY);
+      const figures = [figure('a', price(NOW + HOUR))];
+      const { result, rerender } = renderHook(() => usePricesShown(figures));
+      expect(priced(result.current)).toEqual([]);
+      vi.setSystemTime(NOW);
+      rerender();
+      expect(priced(result.current)).toEqual([]);
+      offset.status = 2;
+      rerender();
+      expect(priced(result.current)).toEqual(['a']);
+    });
+  });
+
   it('leaves no timer and no listener behind', () => {
+    // the hook's own timer, the one for the price's moment an hour away; Preact's own scheduling may hold others
+    const armed = vi.spyOn(globalThis, 'setTimeout');
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
+    const listening = vi.spyOn(document, 'removeEventListener');
     const { unmount } = renderHook(() => usePriceClock([NOW + HOUR]));
-    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    const mine = armed.mock.results[armed.mock.calls.findIndex(([, ms]) => ms === HOUR)]!.value;
+    expect(mine).toBeDefined();
     unmount();
-    expect(vi.getTimerCount()).toBe(0);
+    expect(cleared).toHaveBeenCalledWith(mine);
+    expect(listening).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
   });
 });

@@ -67,13 +67,15 @@ const boxes = (page: Page) =>
 
 const held = (list: Awaited<ReturnType<typeof boxes>>) => list.map(({ plateNameHeight: _h, ...rest }) => rest);
 
-/** What is wrong with the prices as drawn: an amount on two lines, one past its tile, or one over the name. */
+/** What is wrong with the prices as drawn: an amount on two lines, one past its tile, one over the name, one under a badge. */
 const faults = (page: Page) =>
   page.evaluate(() => {
     const out: string[] = [];
     for (const tile of document.querySelectorAll<HTMLElement>('.jrows__item')) {
       const t = tile.getBoundingClientRect();
       const name = tile.querySelector('.jrows__plate-name, .jrows__caption-name')?.getBoundingClientRect();
+      // B1 (challenger r1): the corner badges (count, Pending, Offline, "as of") that have an area
+      const badges = [...tile.querySelectorAll('.jrows__corner > *')].map((e) => e.getBoundingClientRect()).filter((b) => b.width > 0.5 && b.height > 0.5);
       const line = tile.querySelector('.jrows__price');
       if (line !== null) {
         const b = line.getBoundingClientRect();
@@ -85,6 +87,9 @@ const faults = (page: Page) =>
         if (part.getClientRects().length !== 1) out.push(`${at}: on ${part.getClientRects().length} lines`);
         if (b.left < t.left - 0.5 || b.right > t.right + 0.5 || b.top < t.top - 0.5 || b.bottom > t.bottom + 0.5) out.push(`${at}: leaves its tile`);
         if (name !== undefined && b.bottom > name.top + 1) out.push(`${at}: over the name`);
+        for (const c of badges) {
+          if (Math.min(b.right, c.right) - Math.max(b.left, c.left) > 0.5 && Math.min(b.bottom, c.bottom) - Math.max(b.top, c.top) > 0.5) out.push(`${at}: under a corner badge`);
+        }
       }
     }
     return out;
@@ -95,6 +100,11 @@ const VARIANTS = [
   { name: 'plates', query: 'fx=2&fxbranch=silhouette', long: false, large: false },
   { name: 'plates with long names', query: 'fx=2&fxbranch=silhouette', long: true, large: false },
   { name: 'plates with long names in large text', query: 'fx=2&fxbranch=silhouette', long: true, large: true },
+  // B1 (challenger r1): every badge (count, Pending, Offline, "as of"), on plates and on captions
+  { name: 'plates with badges', query: 'fx=2&fxsync=1&fxbranch=silhouette', long: false, large: false },
+  { name: 'plates with badges in large text', query: 'fx=2&fxsync=1&fxbranch=silhouette', long: false, large: true },
+  { name: 'captions with badges', query: 'fx=2&fxsync=1&labels=1', long: false, large: false },
+  { name: 'captions with badges in large text', query: 'fx=2&fxsync=1&labels=1', long: false, large: true },
 ];
 
 for (const size of SIZES) {
@@ -108,7 +118,10 @@ for (const size of SIZES) {
       for (const tile of await unfit.all()) await expect(tile.locator('.sr-only')).toContainText(/about [\d,.]+ US dollars/);
       const tiles = await page.locator('.jrows__item').count();
       test.info().annotations.push({ type: 'tiles without a drawn price', description: `${await unfit.count()} of ${tiles}` });
-      await expect(page.locator('.jrows__price').first()).toBeVisible();
+      // with badges in large text, every price on a narrow plate may be left undrawn (still spoken): nothing to wait for then
+      const drawn = await page.locator('.jrows__price').count();
+      test.info().annotations.push({ type: 'tiles with a drawn price', description: `${drawn} of ${tiles}` });
+      if (!v.large) expect(drawn).toBeGreaterThan(0);
       const before = await boxes(page);
       // the fixtures' $42.50 runs out after an hour; whole dollars from $10, so it reads $43
       expect(await spoken(page, 'about 43 US dollars')).toBeGreaterThan(0);
@@ -144,6 +157,33 @@ test('Refine sorts by price with no price last both ways, filters by a price ban
   await page.getByRole('button', { name: 'Clear' }).click();
   await expect.poll(names).toHaveLength(7);
 });
+
+for (const scheme of ['dark', 'light'] as const) {
+  test(`S4: the caption price reads at 4.5:1 or more even over a white picture: ${scheme} theme`, async ({ page }) => {
+    // the theme as a member chooses it (src/stores/theme.ts keeps it under fc-theme; dark by default)
+    await page.addInitScript((t) => localStorage.setItem('fc-theme', t), scheme);
+    await open(page, { width: 443, height: 558 }, 'labels=1');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
+    const ratios = await page.evaluate(() => {
+      const channels = (css: string) => (css.match(/[\d.]+/g) ?? []).map(Number);
+      const linear = (c: number) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      const luminance = ([r, g, b]: number[]) => 0.2126 * linear(r!) + 0.7152 * linear(g!) + 0.0722 * linear(b!);
+      return [...document.querySelectorAll('.jrows__caption .jrows__price')].map((line) => {
+        const style = getComputedStyle(line);
+        const [r, g, b, a = 1] = channels(style.backgroundColor);
+        // the backing laid over the worst picture: pure white
+        const under = [r!, g!, b!].map((c) => c * a + 255 * (1 - a));
+        const [lo, hi] = [luminance(under), luminance(channels(style.color))].sort((x, y) => x - y);
+        return (hi! + 0.05) / (lo! + 0.05);
+      });
+    });
+    expect(ratios.length).toBeGreaterThan(0);
+    expect(Math.min(...ratios)).toBeGreaterThanOrEqual(4.5);
+  });
+}
 
 test('the case view draws no price', async ({ page }) => {
   await page.addInitScript(() => {

@@ -32,6 +32,7 @@ The app works offline, so it keeps these in your browser's storage:
 - edits that are waiting to sync,
 - your sign-in tokens and a key that identifies this device,
 - your settings: theme, case layout, the photos you chose to display, and recent searches,
+- the latest time the app has seen, so a price that ran out does not come back if the clock is set back,
 - pictures of your figures, and of others you have looked at.
 
 When you are signed in, those settings and your recent searches are saved to your account, so your other devices have them too.

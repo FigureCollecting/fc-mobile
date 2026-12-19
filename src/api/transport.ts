@@ -9,6 +9,7 @@ import type { DpopFetch } from '../auth/dpopFetch';
 import { traceInterceptor } from '../auth/trace';
 import { errorReportsEnabled } from '../config/features';
 import { reportInterceptor } from '../report/capture';
+import { networkHint } from '../net/reachHints';
 
 export const COORDINATOR_BASE_URL = '/api';
 
@@ -32,11 +33,15 @@ export function createCoordinatorTransport(dpopFetch: DpopFetch): Transport {
     // LGMOB-2: outermost, so it sees the failure the caller sees; only in a build with error reports
     interceptors: errorReportsEnabled() ? [reportInterceptor(), traceInterceptor()] : [traceInterceptor()],
     fetch: async (input, init) => {
+      let res: Response;
       try {
-        return await dpopFetch(String(input), init);
+        res = await dpopFetch(String(input), init);
       } catch (err) {
         throw toConnectError(err);
       }
+      // OFFLINE-O7: an answer, whatever it says, means the network is there: the sync engine probes on it while unreachable
+      networkHint();
+      return res;
     },
   });
 }

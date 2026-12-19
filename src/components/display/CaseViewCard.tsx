@@ -5,7 +5,8 @@
  * apart from the list's sort; it sits with the cabinets it fills, not in the
  * header's Case menu, which holds only how you look at the case), the room's
  * ceiling (CC9, which limits what may stand on a top), the
- * clearance every compartment keeps above a figure (CLEAR-1) and which side the
+ * clearance every compartment keeps above a figure (CLEAR-1), how far back the
+ * eye may stand (NAV-1218-W, with the limit in force on this screen) and which side the
  * tabs sit on. What a sideways swipe does (CC4: walk the
  * camera or pan the wall) moved to the header (CAM1, Ross 10-18) and is gone
  * (NAV-2A2, Ross 11-04: a swipe moves the camera); the view (whole cabinets,
@@ -23,6 +24,7 @@ import { CLEARANCE_MAX_MM, CLEARANCE_STEP_MM, inchesToMm } from './cabinetProfil
 import { IN_MM } from './caseCamera';
 import { ARRANGEMENT_LABEL, CASE_ARRANGEMENTS } from './caseArrangement';
 import { WALL_PATTERNS, type CasePrefs } from './casePrefs';
+import { FURTHEST_MAX_MM, FURTHEST_MIN_MM, FURTHEST_STEP_MM, readFurthest } from './caseWallDist';
 import { WALL_PRESETS, swatchStyle } from './wallColour';
 
 interface CaseViewCardProps {
@@ -38,11 +40,16 @@ interface CaseViewCardProps {
   notShelved?: string | null;
   /** SIZE-BASIS-1: how many of the case's figures are sized from an estimate (sizeBasis.ts); none or unknown says nothing. */
   estimatedCount?: number;
+  /** NAV-1218-W: the furthest back the case allows on this screen now (CabinetScene's onFurthest); unknown says nothing. */
+  furthestHereMm?: number;
 }
 
-export function CaseViewCard({ open, prefs, onChange, onClose, misfitCount = 0, onShowMisfits, notShelved = null, estimatedCount = 0 }: CaseViewCardProps) {
+export function CaseViewCard({ open, prefs, onChange, onClose, misfitCount = 0, onShowMisfits, notShelved = null, estimatedCount = 0, furthestHereMm }: CaseViewCardProps) {
   const ceilingIn = Math.round((prefs.ceilingMm / IN_MM) * 10) / 10;
   const clearanceIn = Math.round((prefs.clearanceMm / IN_MM) * 100) / 100;
+  // the limit in force on this screen, to 0.1 m, when it is not the setting's
+  const tenths = (mm: number) => (Math.round(mm / 100) / 10).toFixed(1);
+  const here = furthestHereMm !== undefined && Number.isFinite(furthestHereMm) && tenths(furthestHereMm) !== tenths(prefs.furthestMm) ? tenths(furthestHereMm) : null;
   return (
     <BottomSheet open={open} onClose={onClose} snapPoint="fit">
       <div class="case-card">
@@ -127,6 +134,28 @@ export function CaseViewCard({ open, prefs, onChange, onClose, misfitCount = 0, 
             }}
           />
         </label>
+
+        {/* NAV-1218-W (Ross 12-18, WALLDIST): how far back the eye may stand, kept on this device; the wall's height and
+            5 m of width may set a nearer limit on this screen (or the opening view a further one), which it says */}
+        <div class="case-card__furthest">
+          <label class="case-card__ceiling">
+            Furthest back (m)
+            <input
+              type="number"
+              min={FURTHEST_MIN_MM / 1000}
+              max={FURTHEST_MAX_MM / 1000}
+              step={FURTHEST_STEP_MM / 1000}
+              value={prefs.furthestMm / 1000}
+              onChange={(e) => {
+                const raw = (e.currentTarget as HTMLInputElement).value.trim();
+                const metres = Number(raw);
+                if (raw === '' || !Number.isFinite(metres)) return;
+                onChange({ furthestMm: readFurthest(Math.round((metres * 1000) / FURTHEST_STEP_MM) * FURTHEST_STEP_MM) });
+              }}
+            />
+          </label>
+          {here !== null && <p class="case-card__note">{`here: ${here} m`}</p>}
+        </div>
 
         {/* SIZE-BASIS-1 (Ross 10-18): outline the figures whose height or width is a guess, and say how many there are */}
         <div class="case-card__sizes">

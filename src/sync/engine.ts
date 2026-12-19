@@ -16,7 +16,7 @@
 //      A pull-to-refresh (refreshCards) makes every card due in that pass, at most once per FORCE_REFRESH_MIN_MS.
 // Passes run one at a time on: start, online, offline (so the status reads unreachable at once),
 // visibilitychange to visible, pageshow, 1 s after a local write, a full-jitter backoff (cap 2 s
-// doubling to 5 min) while the page is visible, and, when pollMs is set, every pollMs while the page
+// doubling to 1 min) while the page is visible, and, when pollMs is set, every pollMs while the page
 // is visible and in sync (an idle session hears other devices' edits).
 // A local write commits to the store (facets and outbox, one IndexedDB transaction) before any
 // network and never waits for it; the outbox is the store's, so a restart replays it.
@@ -88,7 +88,16 @@ export const WRITE_DELAY_MS = 1_000;
 /** OFFLINE-BANNER-1: how long a cold launch waits to retry its first failed probe (the backoff is for the next failures). */
 export const COLD_RETRY_MS = 1_500;
 export const BACKOFF_MIN_MS = 2_000;
+/** The backoff's cap by default (the error-report sender's, src/report/sender.ts, whose timer runs hidden too). */
 export const BACKOFF_MAX_MS = 5 * 60 * 1000;
+/**
+ * OFFLINE-O7: the sync engine's own cap, 1 min (it was BACKOFF_MAX_MS). With no online event, no request and no network
+ * change (a phone whose browser never said offline, left alone), the retry is the only way back; a hidden page
+ * schedules none, so this caps it while visible.
+ */
+export const SYNC_RETRY_MAX_MS = 60 * 1000;
+/** OFFLINE-O7: while unreachable, a request that succeeded elsewhere probes at once, at most once in this long. */
+export const HINT_MIN_MS = 5_000;
 /** Push rounds in one pass, a guard against a store that never empties. */
 const MAX_ROUNDS = 10_000;
 /** Delta pages in one walk (5 M events), a guard against a feed that never ends; the next pass resumes from the commit. */
@@ -99,7 +108,7 @@ const MAX_PRODUCT_PAGES = 1_000;
 export type SyncCalls = Pick<Client<typeof SyncService>, 'status' | 'delta' | 'push'>;
 export type CatalogCalls = Pick<Client<typeof CatalogService>, 'getProducts'>;
 /** hide: the page is hiding with a held preference queued; that pass flushes it (PREF_HOLD_MS). */
-export type SyncTrigger = 'start' | 'online' | 'offline' | 'visible' | 'pageshow' | 'write' | 'retry' | 'poll' | 'auth' | 'manual' | 'hide';
+export type SyncTrigger = 'start' | 'online' | 'offline' | 'visible' | 'pageshow' | 'write' | 'retry' | 'poll' | 'auth' | 'manual' | 'hide' | 'hint';
 /** connecting: the first probe of a launch failed and its one short retry is pending (OFFLINE-BANNER-1); not yet unreachable. */
 export type Reachability = 'unknown' | 'connecting' | 'reachable' | 'unreachable';
 export { classify, type FailureKind };
@@ -184,6 +193,12 @@ export interface SyncEngineDeps {
   peers?: ShownPeers;
   /** No peers can be told or heard (the browser has no BroadcastChannel): every pass is a shown change, as before SC-PASS-QUIET. */
   everyPassShown?: boolean;
+  /**
+   * OFFLINE-O7: told when a request outside the engine got an answer (src/net/reachHints.ts). While unreachable or
+   * connecting, that probes at once (at most once per HINT_MIN_MS): a phone whose browser never said offline sends no
+   * 'online' event when the network comes back, and the backoff alone can be minutes away.
+   */
+  hints?: { listen(fn: () => void): () => void };
 }
 
 class ProtocolError extends Error {
@@ -193,9 +208,9 @@ class ProtocolError extends Error {
   }
 }
 
-/** Full jitter: uniform in [0, min(5 min, 2 s * 2^attempt)). */
-export function backoffDelay(attempt: number, random: () => number): number {
-  const cap = Math.min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** Math.min(attempt, 30));
+/** Full jitter: uniform in [0, min(maxMs, 2 s * 2^attempt)); maxMs is 5 min unless given (the engine gives 1 min). */
+export function backoffDelay(attempt: number, random: () => number, maxMs: number = BACKOFF_MAX_MS): number {
+  const cap = Math.min(maxMs, BACKOFF_MIN_MS * 2 ** Math.min(attempt, 30));
   return Math.floor(random() * cap);
 }
 
@@ -291,6 +306,9 @@ export class SyncEngine {
   /** The account of the store this engine last opened; undefined while it will not open. Peers' posts are heard for it alone. */
   private shownSub: string | undefined;
   private unlistenPeers: (() => void) | undefined;
+  private unlistenHints: (() => void) | undefined;
+  /** OFFLINE-O7: when a hint last started a pass. */
+  private hintAt = Number.NEGATIVE_INFINITY;
   /** SC-CARDS-QUIET: when this engine last had a head answered `unresolved`: an unlabelled one waits UNKNOWN_RETRY_MS from it. */
   private readonly unknownAskedAt = new Map<string, number>();
 
@@ -301,6 +319,7 @@ export class SyncEngine {
     this.random = deps.random ?? Math.random;
     this.timeoutSignal = deps.timeoutSignal ?? ((ms) => AbortSignal.timeout(ms));
     this.unlistenPeers = deps.peers?.listen(this.onPeer);
+    this.unlistenHints = deps.hints?.listen(this.onHint);
   }
 
   // ------------------------------------------------------------ triggers
@@ -333,6 +352,8 @@ export class SyncEngine {
     this.timers.clearTimeout(this.holdTimer);
     this.unlistenPeers?.();
     this.unlistenPeers = undefined;
+    this.unlistenHints?.();
+    this.unlistenHints = undefined;
   }
 
   // Another open document changed what the screens read in this engine's account's store: re-read it here, never told on.
@@ -340,7 +361,22 @@ export class SyncEngine {
     if (!this.stopped && sub === this.shownSub) this.changed(true, false);
   };
 
-  private readonly onOnline = (): void => void this.trigger('online');
+  // OFFLINE-O7: the network is back, so the backoff starts again from its shortest step (a first probe may still fail)
+  private readonly onOnline = (): void => {
+    this.attempt = 0;
+    void this.trigger('online');
+  };
+  // OFFLINE-O7: something else reached the network; only a session that cannot reach the server probes for it
+  private readonly onHint = (): void => {
+    const { reachability, phase } = this.#state.peek();
+    if (this.stopped || phase === 'syncing' || (reachability !== 'unreachable' && reachability !== 'connecting')) return;
+    // the monotonic clock: a wall clock set back on reconnect must not stall the hints (S6)
+    const now = this.clock.monoMs();
+    if (now - this.hintAt < HINT_MIN_MS) return;
+    this.hintAt = now;
+    this.attempt = 0;
+    void this.trigger('hint');
+  };
   private readonly onOffline = (): void => void this.trigger('offline');
   private readonly onPageShow = (): void => void this.trigger('pageshow');
   private readonly onPageHide = (): void => void this.flushHeld();
@@ -516,7 +552,7 @@ export class SyncEngine {
     const cold = this.coldRetryNext;
     this.coldRetryNext = false;
     if (this.stopped || !this.visible()) return;
-    const delay = cold ? COLD_RETRY_MS : backoffDelay(this.attempt, this.random);
+    const delay = cold ? COLD_RETRY_MS : backoffDelay(this.attempt, this.random, SYNC_RETRY_MAX_MS);
     if (!cold) this.attempt += 1;
     this.retryTimer = this.timers.setTimeout(() => {
       this.retryTimer = undefined;

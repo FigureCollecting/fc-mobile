@@ -25,6 +25,7 @@ describe('case prefs, kept per device (CC14)', () => {
       wall: 'cream',
       wallCustom: '#d8d2c4',
       arrange: 'series-scale-name',
+      furthestMm: 5000,
     });
     expect(readCasePrefs()).toEqual(DEFAULT_CASE_PREFS);
   });
@@ -40,6 +41,7 @@ describe('case prefs, kept per device (CC14)', () => {
       wall: 'custom',
       wallCustom: '#336699',
       arrange: 'scale-name',
+      furthestMm: 2250,
     } as const;
     writeCasePrefs(prefs);
     expect(JSON.parse(localStorage.getItem(CASE_PREFS_KEY)!)).toEqual(prefs);
@@ -234,6 +236,39 @@ describe('the case arrangement (PACK1)', () => {
   it.each([['Name'], ['activity'], [''], [7], [null], [['name']]])('reads %j as the default', (bad) => {
     localStorage.setItem(CASE_PREFS_KEY, JSON.stringify({ arrange: bad, ceilingMm: 2700 }));
     expect(readCasePrefs()).toMatchObject({ arrange: 'series-scale-name', ceilingMm: 2700 });
+  });
+});
+
+// NAV-1218-W (Ross 12-18, WALLDIST): "Furthest back", on this device only (not on the account: SYNCED_LOOK_KEYS).
+describe('furthestMm (NAV-1218-W)', () => {
+  it('is 5 m on a fresh device and on a record from before it existed, and is kept once set', () => {
+    expect(readCasePrefs().furthestMm).toBe(5000);
+    localStorage.setItem(CASE_PREFS_KEY, JSON.stringify({ ceilingMm: 2700 }));
+    expect(readCasePrefs()).toEqual({ ...DEFAULT_CASE_PREFS, ceilingMm: 2700 });
+    writeCasePrefs({ furthestMm: 1750 });
+    expect(readCasePrefs().furthestMm).toBe(1750);
+    expect(readCasePrefs().ceilingMm).toBe(2700);
+  });
+
+  it.each([
+    ['2500', 5000],
+    [null, 5000],
+    [{}, 5000],
+    [-3, 1000],
+    [0, 1000],
+    [1e9, 5000],
+    [3333, 3333],
+  ])('a stored %j reads as %j (not a finite number: the default; else clamped to 1 to 5 m)', (stored, read) => {
+    localStorage.setItem(CASE_PREFS_KEY, JSON.stringify({ furthestMm: stored, ceilingMm: 2700 }));
+    const prefs = readCasePrefs();
+    expect(prefs.furthestMm).toBe(read);
+    // the rest of the record is read as stored
+    expect(prefs.ceilingMm).toBe(2700);
+  });
+
+  it('a record whose JSON a NaN breaks falls back whole, as any unreadable record does', () => {
+    localStorage.setItem(CASE_PREFS_KEY, '{"furthestMm": NaN}');
+    expect(readCasePrefs()).toEqual(DEFAULT_CASE_PREFS);
   });
 });
 

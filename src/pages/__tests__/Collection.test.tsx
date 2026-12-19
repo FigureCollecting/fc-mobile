@@ -145,6 +145,49 @@ describe('Collection page', () => {
     expect(screen.getByText(/^Last synced/)).toBeInTheDocument();
   });
 
+  // OFFLINE-O7: the chip comes and goes with the offline strip. Fix round 1 (B1, B2): it goes the moment the server
+  // answers again, and comes back no sooner than 5 s after it went (no flicker)
+  it('takes "Last synced" away the moment the server answers again; a failure 1 s later brings it back only after 5 s', async () => {
+    const r = await localRig();
+    await seedFigures(r, [{ title: 'One' }]);
+    let now = 1_000_000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      renderWithProviders(<Collection />, { initialPath: '/?layout=rows' });
+      r.server.fault('status', { kind: 'throw', error: new ConnectError('down', Code.Unavailable) });
+      await act(() => r.engine.trigger('manual'));
+      expect(await screen.findByText(/^Last synced/)).toBeInTheDocument();
+      now += 1_000;
+      await act(() => r.engine.trigger('manual'));
+      expect(r.engine.state.value.reachability).toBe('reachable');
+      expect(screen.queryByText(/^Last synced/)).toBeNull();
+      now += 1_000;
+      r.server.fault('status', { kind: 'throw', error: new ConnectError('down', Code.Unavailable) });
+      await act(() => r.engine.trigger('manual'));
+      expect(r.engine.state.value.reachability).toBe('unreachable');
+      expect(screen.queryByText(/^Last synced/)).toBeNull();
+      now += 4_000;
+      await waitFor(() => expect(screen.getByText(/^Last synced/)).toBeInTheDocument(), { timeout: 6_000 });
+    } finally {
+      clock.mockRestore();
+    }
+  }, 15_000);
+
+  it('shows no "Last synced" while a launch is still Connecting… (the strip says so)', async () => {
+    const r = await localRig();
+    await seedFigures(r, [{ title: 'One' }]);
+    renderWithProviders(<Collection />, { initialPath: '/?layout=rows' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'One' })).toBeInTheDocument());
+    // the engine's own state as a launch's first failed probe leaves it (OFFLINE-BANNER-1), with a sync behind it
+    const state = r.engine.state as unknown as { value: typeof r.engine.state.value };
+    act(() => void (state.value = { ...state.value, reachability: 'connecting' }));
+    expect(r.engine.state.value.lastSyncedAt).not.toBeNull();
+    expect(screen.queryByText(/^Last synced/)).toBeNull();
+    // and the same state as unreachable does show it (the test can see the chip)
+    act(() => void (state.value = { ...state.value, reachability: 'unreachable' }));
+    expect(screen.getByText(/^Last synced/)).toBeInTheDocument();
+  });
+
   it('shows what each tab holds when it is empty', async () => {
     const r = await localRig();
     await seedFigures(r, [{ title: 'Only owned' }]);

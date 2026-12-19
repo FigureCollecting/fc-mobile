@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { reachHints } from '../../net/reachHints';
 import { Code, ConnectError, createClient, createContextValues } from '@connectrpc/connect';
 import { CatalogService, CompareService, SyncOp, SyncService } from '@figurecollecting/fc-api-contract';
 import { COORDINATOR_BASE_URL, createCoordinatorTransport } from '../transport';
@@ -90,6 +91,23 @@ describe('coordinator transport', () => {
     world.idp.isValidAccess = () => false;
     await expect(call()).rejects.toMatchObject({ code: Code.Unauthenticated });
     expect(tab.status.value).toBe('reauth-required');
+  });
+
+  // OFFLINE-O7: an answered call is a hint the network is there (the sync engine probes on it while unreachable)
+  it('hints that the network is there on every answered call, and not when the network is down', async () => {
+    const heard = vi.fn();
+    const stop = reachHints.listen(heard);
+    const world = await World.create();
+    const { tab, call } = compare(world);
+    await world.signIn(tab);
+    heard.mockClear();
+    world.net.offline = true;
+    await call().catch(() => undefined);
+    expect(heard).not.toHaveBeenCalled();
+    world.net.offline = false;
+    await call();
+    expect(heard).toHaveBeenCalled();
+    stop();
   });
 
   it('maps an enrolment the coordinator could not answer (5xx) to Unavailable', async () => {

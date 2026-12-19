@@ -364,8 +364,10 @@ for (const size of [COVER, ...['android', 'fold8-cover-sideways'].map((n) => CAS
             if (who !== 'depth' && who !== 'figure') wrong.push(`state ${k}${over ? ' (figure over the orb)' : ''} r${radius} row ${row}: ${who || 'nothing'}`);
           }
         }
-        // once, with a figure over the orb: a broad thumb's 40 px push from row 4, backing away (never clamped here)
-        if (over && !broad) {
+        // once, with a figure over the orb: a broad thumb's 40 px push from row 4, backing away (never clamped here: NAV-1218-W,
+        // a state with no room behind the eye, at the furthest back, is skipped, as on a short landscape panel's opening view)
+        const roomBehind = (await cameraOf(page)).z < Number(await page.locator('.cabinet-scene').getAttribute('data-far-mm')) - 1;
+        if (over && !broad && roomBehind) {
           const p = await pull(r.y + 4, 40, 20);
           broad = `state ${k}: ${p.who.join('|')} dz ${p.dz.toFixed(1)}`;
           if (p.who.join('|') === 'depth' ? p.dz <= 0 : p.who.join('|') !== 'figure') wrong.push(`broad push ${broad}`);
@@ -375,6 +377,7 @@ for (const size of [COVER, ...['android', 'fold8-cover-sideways'].map((n) => CAS
       console.log(`NAV-LOGPOSE close camera ${size.name}: clear ${ORB_PX.clear}, ${covered} of 21 states with a figure over the orb, broad push ${broad}, tally ${JSON.stringify(tally)}`);
       // the precondition: the walk reached the close camera this test is about
       expect(covered, 'states with a figure over the orb').toBeGreaterThan(0);
+      expect(broad, 'the broad push was made').not.toBe('');
       expect(wrong, `touch-downs in the rail's top that went to the orb (or nowhere): ${wrong.length}`).toEqual([]);
     });
   });

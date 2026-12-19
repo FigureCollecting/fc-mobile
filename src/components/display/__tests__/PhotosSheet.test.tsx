@@ -8,6 +8,9 @@ import type { CachedImage } from '../../../media/keptImages';
 import { __resetPhotoChoices, readPhotoChoices, setPhotoChoice } from '../../../media/photoChoice';
 import { localSession } from '../../../local/session';
 import { FIXTURE_SUB, setFixtureMode } from '../../../dev-fixtures/fixtures';
+import { networkHint, reachHints, watchReachability } from '../../../net/reachHints';
+import type { Reachability } from '../../../sync/engine';
+import { AUTO_RETRIES, CHECK_FIRST_MS, CHECK_MAX_MS, CHECK_TIMEOUT_MS, CHECK_TRIES } from '../../../hooks/useRetryOnReturn';
 
 const photosOf = vi.hoisted(() => ({ data: undefined as unknown, isLoading: false }));
 vi.mock('../../../hooks/useProductPhotos', () => ({ useProductPhotos: () => ({ data: photosOf.data, isLoading: photosOf.isLoading }) }));
@@ -254,6 +257,323 @@ describe('PhotosSheet', () => {
       // and a failed tile stays failed when its neighbour is tapped: only picking it tries it again
       fireEvent.click(tiles()[0]!);
       expect(stateOf(tiles()[1]!)).toBe('failed');
+    });
+
+    // OFFLINE-O8 (the 12-07 recording): tiles that failed offline never came back by themselves; the sheet had to be reopened
+    // Fix round 1 (B3): a retry is spent only on a CONFIRMED return: a check of our image host (a HEAD for a failed photo)
+    // that gets an answer. The online event, a hint or the engine reaching the server only start that check; a failed
+    // check is repeated 1 s, 2 s, 4 s... later. At most AUTO_RETRIES automatic retries per tile per offline episode.
+    describe('OFFLINE-O8: back on the network', () => {
+      let hostUp = true;
+      const asked: Array<[string, RequestInit | undefined]> = [];
+      beforeEach(() => {
+        hostUp = true;
+        asked.length = 0;
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (input: string, init?: RequestInit) => {
+            asked.push([input, init]);
+            if (!hostUp) throw new TypeError('Failed to fetch');
+            return new Response(null, { status: 200 });
+          }),
+        );
+        Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+      });
+      afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+        Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+      });
+      const flush = () =>
+        act(async () => {
+          for (let i = 0; i < 6; i++) await Promise.resolve();
+        });
+      const later = async (ms: number) => {
+        await act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+        await flush();
+      };
+      const online = async () => {
+        act(() => void window.dispatchEvent(new Event('online')));
+        await flush();
+      };
+      const fail = (i: number) => fireEvent.error(tiles()[i]!.querySelector('img')!);
+
+      it('a confirmed return tries every failed tile once, the sheet still open; a loaded one is left alone', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(0);
+        fail(1);
+        fireEvent.load(tiles()[2]!.querySelector('img')!);
+        const drawn = tiles()[2]!.querySelector('img');
+        expect(tiles().map(stateOf)).toEqual(['failed', 'failed', 'loaded']);
+        await online();
+        expect(asked).toEqual([[url('a'), { method: 'HEAD', mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: expect.any(AbortSignal) }]]);
+        expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'loaded']);
+        expect(tiles()[2]!.querySelector('img')).toBe(drawn);
+        fireEvent.load(tiles()[0]!.querySelector('img')!);
+        fireEvent.load(tiles()[1]!.querySelector('img')!);
+        expect(tiles().map(stateOf)).toEqual(['loaded', 'loaded', 'loaded']);
+        expect(screen.queryByText("Couldn't load")).toBeNull();
+      });
+
+      it('the online event alone spends no retry: while the host does not answer (radio warming) the tiles stay failed; the check 1 s later retries them', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(0);
+        fail(1);
+        hostUp = false;
+        await online();
+        expect(tiles().map(stateOf)).toEqual(['failed', 'failed', 'loading']);
+        expect(asked).toHaveLength(1);
+        hostUp = true;
+        await later(999);
+        expect(asked).toHaveLength(1);
+        await later(1);
+        expect(asked).toHaveLength(2);
+        expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'loading']);
+      });
+
+      // the challenger's probe P2 (CHAL.md B3), with its middle step as fix round 1 defines it: the online event's check
+      // fails, so no retry is spent on it; the engine reaching the server 2 s later still reaches the tiles
+      it('online fires while the radio still warms, the engine reaches the server 2 s later: the tiles are tried then', async () => {
+        const engineState = signal<{ reachability: Reachability }>({ reachability: 'unreachable' });
+        const unwatch = watchReachability(engineState);
+        open();
+        for (const t of tiles()) fireEvent.error(t.querySelector('img')!);
+        expect(tiles().map(stateOf)).toEqual(['failed', 'failed', 'failed']);
+        hostUp = false;
+        await online();
+        expect(tiles().map(stateOf)).toEqual(['failed', 'failed', 'failed']);
+        await later(1_000); // the re-check at 1 s fails too
+        hostUp = true;
+        await later(1_000);
+        act(() => void (engineState.value = { reachability: 'reachable' }));
+        await flush();
+        expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'loading']);
+        unwatch();
+      });
+
+      it('a tile whose retry failed is tried again on the next confirmed return, even 2 s later (no time window swallows it)', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(1);
+        await online();
+        expect(stateOf(tiles()[1]!)).toBe('loading');
+        fail(1);
+        await later(2_000);
+        networkHint();
+        await flush();
+        expect(stateOf(tiles()[1]!)).toBe('loading');
+      });
+
+      it(`at most ${AUTO_RETRIES} automatic retries per tile per offline episode, then a tap only; a new offline episode allows them again`, async () => {
+        expect(AUTO_RETRIES).toBe(2);
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(1);
+        for (let i = 0; i < AUTO_RETRIES; i++) {
+          await later(1_000);
+          await online();
+          expect(stateOf(tiles()[1]!), `automatic retry ${i + 1}`).toBe('loading');
+          fail(1);
+        }
+        const checks = asked.length;
+        await later(1_000);
+        await online();
+        expect(stateOf(tiles()[1]!)).toBe('failed');
+        expect(asked, 'no check either: no tile may retry').toHaveLength(checks);
+        fireEvent.click(tiles()[1]!);
+        expect(stateOf(tiles()[1]!)).toBe('loading');
+        fail(1);
+        act(() => void window.dispatchEvent(new Event('offline')));
+        await later(1_000);
+        await online();
+        expect(stateOf(tiles()[1]!)).toBe('loading');
+      });
+
+      it('a tile that loads ends its episode: it may be retried twice again after a later failure', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(1);
+        await online();
+        fail(1);
+        await later(1_000);
+        await online();
+        fireEvent.load(tiles()[1]!.querySelector('img')!);
+        expect(stateOf(tiles()[1]!)).toBe('loaded');
+        fireEvent.click(tiles()[1]!);
+        fail(1);
+        expect(stateOf(tiles()[1]!)).toBe('failed');
+        await later(1_000);
+        await online();
+        // tried again (it was drawn once, so the tile reads loaded while its picture comes again)
+        expect(stateOf(tiles()[1]!)).not.toBe('failed');
+      });
+
+      it('A4: while the browser says offline nothing is asked and nothing changes', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(0);
+        Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+        networkHint();
+        await later(60_000);
+        expect(asked).toEqual([]);
+        expect(stateOf(tiles()[0]!)).toBe('failed');
+      });
+
+      it('signals while a check is out, or within 1 s of the last, make no second check at once; the re-checks stop after the last try', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(0);
+        hostUp = false;
+        act(() => {
+          for (let i = 0; i < 20; i++) networkHint();
+        });
+        await flush();
+        expect(asked).toHaveLength(1);
+        for (let i = 0; i < 20; i++) networkHint();
+        await flush();
+        expect(asked).toHaveLength(1);
+        await later(1_000);
+        expect(asked).toHaveLength(2);
+        // the second burst counted as a new signal: CHECK_TRIES checks from it (1 s, 2 s, 4 s, 8 s, 16 s apart), none after
+        await later(CHECK_MAX_MS * CHECK_TRIES);
+        expect(asked).toHaveLength(1 + CHECK_TRIES);
+        expect(stateOf(tiles()[0]!)).toBe('failed');
+      });
+
+      // found in the e2e: the photo list is asked again when reachability flips, so at the online event it is briefly empty
+      it('a signal that comes while the list is being asked again is checked once the failed tiles are listed again', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        const view = open();
+        fail(0);
+        fail(1);
+        photosOf.data = undefined;
+        view.rerender(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
+        await online();
+        expect(asked).toEqual([]);
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        view.rerender(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
+        await flush();
+        expect(asked).toHaveLength(1);
+        expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'loading']);
+      });
+
+      it('a signal that found nothing to check is forgotten after CHECK_MAX_MS, and on going offline', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        const view = open();
+        fail(0);
+        photosOf.data = undefined;
+        view.rerender(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
+        await online();
+        await later(CHECK_MAX_MS);
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        view.rerender(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
+        await flush();
+        expect(asked).toEqual([]);
+        photosOf.data = undefined;
+        view.rerender(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
+        await online();
+        act(() => void window.dispatchEvent(new Event('offline')));
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        view.rerender(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
+        await flush();
+        expect(asked).toEqual([]);
+        expect(stateOf(tiles()[0]!)).toBe('failed');
+      });
+
+      // fix round 2 (R1): a check that hangs (a stalled connection) is given up after CHECK_TIMEOUT_MS as "no answer", so
+      // the next check can start; until then it is the only one out
+      it(`a check that hangs is the only one out until it is given up after ${CHECK_TIMEOUT_MS} ms; the next one answers and the tiles load`, async () => {
+        expect(CHECK_TIMEOUT_MS).toBe(5_000);
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        const signals: AbortSignal[] = [];
+        const host = vi.fn((_: string, init?: RequestInit) => {
+          signals.push(init!.signal!);
+          if (signals.length > 1) return Promise.resolve(new Response(null));
+          return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(new DOMException('timed out', 'AbortError'))));
+        });
+        vi.stubGlobal('fetch', host);
+        open();
+        fail(0);
+        fail(1);
+        await online();
+        expect(host).toHaveBeenCalledTimes(1);
+        for (let s = 0; s < 4; s++) {
+          await later(1_000);
+          networkHint();
+          await online();
+        }
+        expect(host).toHaveBeenCalledTimes(1);
+        expect(tiles().map(stateOf)).toEqual(['failed', 'failed', 'loading']);
+        await later(CHECK_TIMEOUT_MS - 4_000);
+        expect(signals[0]!.aborted).toBe(true);
+        await later(CHECK_FIRST_MS);
+        expect(host).toHaveBeenCalledTimes(2);
+        expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'loading']);
+      });
+
+      it('a check that answers in time leaves no timer behind', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(0);
+        await online();
+        expect(asked).toHaveLength(1);
+        expect(asked[0]![1]!.signal!.aborted).toBe(false);
+        await later(CHECK_TIMEOUT_MS);
+        expect(asked[0]![1]!.signal!.aborted).toBe(false);
+      });
+
+      it('nothing failed, nothing asked', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        await online();
+        expect(asked).toEqual([]);
+      });
+
+      // S5: Chromium fires load for a photo it holds in a cache, offline too: a load is no proof of the network, so a
+      // photo drawn is no hint (src/net/reachHints.ts watchImageHost reads the bytes that came over the network instead)
+      it('a photo drawn by its load event is no hint by itself; a failed one neither', () => {
+        const heard = vi.fn();
+        const stop = reachHints.listen(heard);
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        open();
+        fail(0);
+        fireEvent.load(tiles()[1]!.querySelector('img')!);
+        expect(heard).not.toHaveBeenCalled();
+        stop();
+      });
+
+      it('once the sheet is closed it listens for no return and checks no more', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        const view = open();
+        fail(1);
+        hostUp = false;
+        await online();
+        expect(asked).toHaveLength(1);
+        const removed = vi.spyOn(window, 'removeEventListener');
+        view.unmount();
+        expect(removed.mock.calls.map((c) => c[0])).toEqual(expect.arrayContaining(['online', 'offline']));
+        await later(60_000);
+        await online();
+        expect(asked).toHaveLength(1);
+      });
+
+      it('a check that fails after the sheet closed schedules no other', async () => {
+        photosOf.data = { photos: COLOURED, refreshFailed: false };
+        let refuse: (e: Error) => void = () => undefined;
+        const host = vi.fn(() => new Promise<Response>((_, reject) => (refuse = reject)));
+        vi.stubGlobal('fetch', host);
+        const view = open();
+        fail(1);
+        await online();
+        expect(host).toHaveBeenCalledTimes(1);
+        view.unmount();
+        refuse(new TypeError('Failed to fetch'));
+        await later(60_000);
+        expect(host).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('a picture the browser holds complete but undecoded (naturalWidth 0) is not drawn loaded', () => {

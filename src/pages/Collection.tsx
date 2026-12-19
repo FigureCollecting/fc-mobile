@@ -28,7 +28,7 @@ import { localSession } from '../local/session';
 import type { LocalFigure } from '../local/figures';
 import { FormerList } from '../components/collection/FormerList';
 import { COLLECTION_TABS, useFigureListParams, type CollectionTab, type ListFilters } from '../hooks/useFigureListParams';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useReachShown } from '../hooks/useReachShown';
 import { imagesComplete, setFetchOrder, useCollectionImages } from '../hooks/useCollectionImages';
 import { useElementWidth } from '../hooks/useElementWidth';
 import { useAuthPhase } from '../local/useLocal';
@@ -138,11 +138,12 @@ export function Collection() {
   // MISFIT-CHIP-1: the case's do-not-fit list (open or not) and how many figures are in it, for the View card's entry
   const [misfitsOpen, setMisfitsOpen] = useState(false);
   const [misfitCount, setMisfitCount] = useState(0);
+  // NAV-1218-W: the furthest back the case allows on this screen now, for the View card's "here"
+  const [furthestHere, setFurthestHere] = useState<number | undefined>(undefined);
   // the list belongs to the case: leaving it for the tiles closes it
   useEffect(() => {
     if (layout !== 'case') setMisfitsOpen(false);
   }, [layout]);
-  const online = useOnlineStatus();
   const pageRef = useRef<HTMLDivElement>(null);
   const pageWidth = useElementWidth(pageRef, 360);
   // NAV-FLOAT: the column the case is drawn in; its floating controls keep inside it (beside the Info pane, not over it)
@@ -161,8 +162,9 @@ export function Collection() {
   const collectionQuery = useCollection({ sortBy: sort, sortOrder: order, status: 'all' });
   const counts = useCollectionCounts();
   const lastSynced = useLastSynced();
-  const syncState = localSession.value?.engine.state.value;
-  const outOfReach = !online.value || syncState?.reachability === 'unreachable';
+  // OFFLINE-O7: with the offline strip, one answer for both
+  const reach = useReachShown();
+  const outOfReach = reach === 'offline' || reach === 'unreachable';
 
   // ADDR-1: a figure owned, ordered or wished stands in the case as its kept image (online or off); one
   // without, as its plate.
@@ -361,6 +363,7 @@ export function Collection() {
                   misfitsOpen={misfitsOpen}
                   onMisfitsOpen={setMisfitsOpen}
                   onMisfitCount={setMisfitCount}
+                  onFurthest={setFurthestHere}
                   onPrefs={setCasePrefs}
                   goTo={goTo}
                   onWentTo={(_id, found) => {
@@ -426,6 +429,7 @@ export function Collection() {
         }}
         notShelved={notShelvedLine(onShelves.goods, onShelves.media)}
         estimatedCount={estimatedCount}
+        furthestHereMm={shownLayout === 'case' ? furthestHere : undefined}
       />
       {/* Back and Esc close the card on top, never the Info pane under it */}
       {caseCard === 'view' && <BackToClose onClose={() => setCaseCard(null)} />}

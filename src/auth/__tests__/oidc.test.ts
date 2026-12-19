@@ -8,6 +8,7 @@ import {
   idTokenClaims,
   refreshGrant,
   sameIdentity,
+  signOutUrl,
   TokenError,
 } from '../oidc';
 import { NetworkError } from '../errors';
@@ -56,6 +57,84 @@ describe('end-session URL', () => {
     expect(new URL(endSessionUrl(cfg, { postLogoutRedirectUri: 'https://app.test/' })).searchParams.has('id_token_hint')).toBe(
       false,
     );
+  });
+});
+
+describe('sign-out address: the cancel address first, then the end-session', () => {
+  const APP = 'https://app.test/';
+  /** The end-session path and query endSessionUrl names, byte for byte. */
+  const endPathAndQuery = (c: typeof cfg, p: Parameters<typeof endSessionUrl>[1]): string => {
+    const end = new URL(endSessionUrl(c, p));
+    return `${end.pathname}${end.search}`;
+  };
+  /** What a server's query parser hands its view: next, decoded once. */
+  const parsed = (href: string) => {
+    const u = new URL(href);
+    return { origin: u.origin, path: u.pathname, keys: [...u.searchParams.keys()], next: u.searchParams.get('next'), hash: u.hash };
+  };
+  const token = (bytes: number): string => {
+    const alphabet = 'abcXYZ019.-_';
+    let out = '';
+    for (let i = 0; out.length < bytes; i += 1) out += alphabet[(i * 7) % alphabet.length];
+    return out;
+  };
+
+  it('is exactly <issuer origin>/flows/-/cancel/?next=<end-session path and query, encoded once>', () => {
+    expect(signOutUrl(cfg, { postLogoutRedirectUri: APP, idTokenHint: 'a.b-c_d' })).toBe(
+      'https://idp.test/flows/-/cancel/?next=%2Fapplication%2Fo%2Ffc-coordinator%2Fend-session%2F%3Fclient_id%3Dfc-coordinator' +
+        '%26post_logout_redirect_uri%3Dhttps%253A%252F%252Fapp.test%252F%26id_token_hint%3Da.b-c_d',
+    );
+  });
+
+  it.each<[string, { postLogoutRedirectUri: string; idTokenHint?: string }]>([
+    ['a 1 KB id_token_hint', { postLogoutRedirectUri: APP, idTokenHint: token(1024) }],
+    ['a 4 KB id_token_hint', { postLogoutRedirectUri: APP, idTokenHint: token(4096) }],
+    ['a post-logout URI with its own query and percent signs', { postLogoutRedirectUri: 'https://app.test/?a=1&b=%25x+y', idTokenHint: 'h' }],
+    ['no id_token_hint', { postLogoutRedirectUri: APP }],
+  ])('decoded once, next gives back the end-session path and query byte for byte: %s', (_, p) => {
+    const via = parsed(signOutUrl(cfg, p)!);
+    expect(via).toEqual({ origin: IDP_ORIGIN, path: '/flows/-/cancel/', keys: ['next'], next: endPathAndQuery(cfg, p), hash: '' });
+    // and the end-session it names carries every parameter unchanged
+    const end = new URL(via.next!, IDP_ORIGIN);
+    expect(`${end.origin}${end.pathname}`).toBe(cfg.endSessionEndpoint);
+    expect(end.searchParams.get('post_logout_redirect_uri')).toBe(p.postLogoutRedirectUri);
+    expect(end.searchParams.get('client_id')).toBe('fc-coordinator');
+    expect(end.searchParams.get('id_token_hint')).toBe(p.idTokenHint ?? null);
+  });
+
+  it('next starts with one "/", never "//" or "/\\"', () => {
+    const next = parsed(signOutUrl(cfg, { postLogoutRedirectUri: APP })!).next!;
+    expect(next).toMatch(/^\/[^/\\]/);
+  });
+
+  it('keeps the loopback http stand-in of the local stack, on its own origin', () => {
+    const local = oidcConfig('http://127.0.0.1:8481');
+    expect(parsed(signOutUrl(local, { postLogoutRedirectUri: APP })!).origin).toBe('http://127.0.0.1:8481');
+    expect(parsed(signOutUrl(oidcConfig('http://localhost:8481'), { postLogoutRedirectUri: APP })!).origin).toBe(
+      'http://localhost:8481',
+    );
+  });
+
+  it.each([
+    ['not https', 'http://idp.test/application/o/fc-coordinator/end-session/'],
+    ['with credentials', 'https://user:pw@idp.test/application/o/fc-coordinator/end-session/'],
+    ['with a user name only', 'https://user@idp.test/application/o/fc-coordinator/end-session/'],
+    ['on another origin than the issuer', 'https://other.test/application/o/fc-coordinator/end-session/'],
+    ['on another port than the issuer', 'https://idp.test:8443/application/o/fc-coordinator/end-session/'],
+    ['with a path that starts "//"', 'https://idp.test//evil.test/end-session/'],
+    ['with a path that starts "/\\"', 'https://idp.test/\\evil.test/end-session/'],
+    ['not a URL', 'not a url'],
+  ])('names no address for an end-session endpoint %s', (_, endSessionEndpoint) => {
+    expect(signOutUrl({ ...cfg, endSessionEndpoint }, { postLogoutRedirectUri: APP, idTokenHint: 'h' })).toBeUndefined();
+  });
+
+  it('names no address for a plain http sign-in server off this machine, though issuer and endpoint agree', () => {
+    expect(signOutUrl(oidcConfig('http://idp.test'), { postLogoutRedirectUri: APP })).toBeUndefined();
+    expect(signOutUrl(oidcConfig('http://localhost.idp.test'), { postLogoutRedirectUri: APP })).toBeUndefined();
+  });
+
+  it('names no address when the issuer is not a URL', () => {
+    expect(signOutUrl({ ...cfg, issuer: 'nope' }, { postLogoutRedirectUri: APP })).toBeUndefined();
   });
 });
 

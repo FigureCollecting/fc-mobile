@@ -406,9 +406,16 @@ test('sign-out leaves through the exact registered post-logout URI and keeps the
   page.on('framenavigated', (frame) => {
     if (frame === page.mainFrame()) committed.push(frame.url());
   });
+  const idp = new URL(state.issuer.issuer).origin;
+  const legs: string[] = [];
+  page.on('request', (r) => {
+    if (r.isNavigationRequest() && new URL(r.url()).origin === idp) legs.push(new URL(r.url()).pathname);
+  });
   await page.evaluate(() => void window.__fcAuth!.signOut());
   // The mock redirects only to an exactly registered URI; anything else stays on its 'signed out' page.
   await expect.poll(() => committed.at(-1)).toBe(HOME);
+  // through the sign-in server's cancel address first, which follows only a same-host next, then its end-session
+  expect(legs).toEqual(['/flows/-/cancel/', '/application/o/fc-coordinator/end-session/']);
   await hooks(page);
   await expect.poll(() => status(page)).toBe('signed-out');
   await expect(page.getByRole('status').filter({ hasText: /sign in to sync/i })).toBeVisible();

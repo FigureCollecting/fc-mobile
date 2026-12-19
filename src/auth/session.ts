@@ -12,11 +12,11 @@ import { AuthRequiredError, EnrolmentError, LoginError, NetworkError, ReloadRequ
 import { defaultLocks, type LockManagerLike } from './locks';
 import {
   authorizeUrl,
-  endSessionUrl,
   exchangeCode,
   idTokenClaims,
   refreshGrant,
   sameIdentity,
+  signOutUrl,
   TOKEN_TIMEOUT_MS,
   TokenError,
   type TokenResponse,
@@ -244,7 +244,7 @@ export class AuthSession implements DpopCredentials {
 
   /**
    * The sign-out itself. The status shows no Sign in until the clear and the other pages' notice have run: it settles
-   * signed out right before the end-session navigation.
+   * signed out right before the sign-out navigation.
    */
   private async leave(ticket: Ticket): Promise<void> {
     await this.start();
@@ -267,11 +267,11 @@ export class AuthSession implements DpopCredentials {
     // SHOWC-U6a F1: the other pages still showing this account reload, so they show and keep nothing more of it
     this.deps.announce?.();
     this.gate.settle(ticket, 'signed-out');
+    const home = postLogoutUriFor(this.deps.origin);
+    // The sign-in server's cancel address, then its end-session. An end-session endpoint the app may not leave for:
+    // signed out here, and the page reloads on the app's own landing page, so it still leaves (signIn stays refused till then).
     this.deps.navigate(
-      endSessionUrl(this.config, {
-        postLogoutRedirectUri: postLogoutUriFor(this.deps.origin),
-        ...(idToken === undefined ? {} : { idTokenHint: idToken }),
-      }),
+      signOutUrl(this.config, { postLogoutRedirectUri: home, ...(idToken === undefined ? {} : { idTokenHint: idToken }) }) ?? home,
     );
   }
 

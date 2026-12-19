@@ -310,6 +310,29 @@ describe('mock OIDC issuer', () => {
     expect((await request(`${issuer.origin}/nothing`)).status).toBe(404);
   });
 
+  it('follows a same-host next from its cancel address, keeping every byte but login_hint', async () => {
+    const end = `/application/o/fc-coordinator/end-session/?client_id=fc-coordinator&post_logout_redirect_uri=${encodeURIComponent(`${APP}/`)}&id_token_hint=a.b-c_d`;
+    const cancel = (next: string) => request(`${issuer.origin}/flows/-/cancel/?next=${encodeURIComponent(next)}`);
+    const via = await cancel(end);
+    expect(via.status).toBe(302);
+    expect(via.headers.location).toBe(end);
+    expect((await cancel('/x/?login_hint=a%40b&y=%2541&z=1+2')).headers.location).toBe('/x/?y=%2541&z=1+2');
+    expect((await cancel('/x/?login_hint=a')).headers.location).toBe('/x/');
+    expect((await cancel('/plain/')).headers.location).toBe('/plain/');
+    // followed through: the end-session it names lands on the registered post-logout URI
+    const back = await request(`${issuer.origin}${via.headers.location as string}`);
+    expect(back.headers.location).toBe(`${APP}/`);
+  });
+
+  it('refuses a next its cancel address would not follow', async () => {
+    for (const next of ['https://evil.example/', '//evil.example/x', '/\\evil.example/x', 'relative/x', '/a b', '/a\tb', '']) {
+      const reply = await request(`${issuer.origin}/flows/-/cancel/?next=${encodeURIComponent(next)}`);
+      expect(reply.status, next).toBe(400);
+      expect(reply.headers.location, next).toBeUndefined();
+    }
+    expect((await request(`${issuer.origin}/flows/-/cancel/`)).status).toBe(400);
+  });
+
   it('refuses a same-origin post-logout URI that is not itself registered', async () => {
     // Same origin as the registered http://localhost:8480/ landing page, but
     // an unregistered path: origin-matching alone must not be enough.

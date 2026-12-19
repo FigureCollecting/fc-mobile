@@ -127,6 +127,23 @@ class OAuthError extends Error {
 
 const b64sha256 = (value: string): string => createHash('sha256').update(value, 'ascii').digest('base64url');
 
+/**
+ * Where the sign-in server's flow cancel sends the browser for this query, or undefined where it would not follow
+ * next: next must be one same-host path (a single leading "/", never "//" or "/\", no spaces or control characters).
+ * Only login_hint is taken out of its query; every other byte is kept.
+ */
+export function cancelTarget(search: string): string | undefined {
+  const next = new URLSearchParams(search).get('next');
+  if (next === null || !/^\/(?![/\\])/.test(next) || /[\s\x00-\x1f\x7f]/.test(next)) return undefined;
+  const at = next.indexOf('?');
+  if (at < 0) return next;
+  const kept = next
+    .slice(at + 1)
+    .split('&')
+    .filter((pair) => pair.split('=')[0] !== 'login_hint');
+  return kept.length === 0 ? next.slice(0, at) : `${next.slice(0, at)}?${kept.join('&')}`;
+}
+
 export async function startMockIssuer(options: IssuerOptions): Promise<MockIssuer> {
   const host = options.host ?? '127.0.0.1';
   const clientId = options.clientId ?? PROVIDER;
@@ -164,6 +181,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
     revoke: '/application/o/revoke/',
     userinfo: '/application/o/userinfo/',
     endSession: `/application/o/${PROVIDER}/end-session/`,
+    cancel: '/flows/-/cancel/',
   };
   const url = (path: string): string => `${origin}${path}`;
 
@@ -398,6 +416,17 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
             record({ endpoint: 'token', grantType, outcome: e.error, reason: e.description });
             return sendJson(res, e.status, { error: e.error, error_description: e.description });
           }
+        }
+        if (path === paths.cancel) {
+          // The flow cancel the app's sign-out goes through first: it follows only a same-host next (cancelTarget),
+          // refusing any other, so a sign-out that names one the real server would not follow fails here.
+          const next = cancelTarget(target.search);
+          if (next === undefined) {
+            res.writeHead(400, { 'content-type': 'text/plain' }).end('refused');
+            return;
+          }
+          res.writeHead(302, { location: next }).end();
+          return;
         }
         if (path === paths.endSession) {
           // Exact match only, against the registry, never the request: an

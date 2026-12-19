@@ -642,7 +642,8 @@ describe('sign-out', () => {
     const outboxId = await seedOutbox(db, SUB_A);
     const idToken = ((await authRows(db))[`tokens:${SUB_A}`] as { idToken: string }).idToken;
     await tab.signOut();
-    const url = new URL(world.navigations.at(-1)!);
+    const { via, url } = leftThrough(world.navigations.at(-1)!);
+    expect(`${via.origin}${via.pathname}`).toBe(`${IDP_ORIGIN}${CANCEL}`);
     expect(`${url.origin}${url.pathname}`).toBe(world.idp.config.endSessionEndpoint);
     expect(url.searchParams.get('post_logout_redirect_uri')).toBe(`${APP_ORIGIN}/`);
     expect(url.searchParams.get('id_token_hint')).toBe(idToken);
@@ -660,10 +661,61 @@ describe('sign-out', () => {
     const world = await World.create();
     const tab = world.tab();
     await tab.signOut();
-    expect(new URL(world.navigations[0]!).searchParams.has('id_token_hint')).toBe(false);
+    const { via, url } = leftThrough(world.navigations[0]!);
+    expect(via.pathname).toBe(CANCEL);
+    expect(url.pathname).toBe(END_SESSION);
+    expect(url.searchParams.get('post_logout_redirect_uri')).toBe(`${APP_ORIGIN}/`);
+    expect(url.searchParams.has('id_token_hint')).toBe(false);
     expect(tab.status.value).toBe('signed-out');
   });
+
+  it('goes through the sign-in server’s cancel address on the end-session endpoint’s origin, next encoded once', async () => {
+    const world = await World.create();
+    const tab = world.tab();
+    await world.signIn(tab);
+    const idToken = ((await authRows(await world.inspect()))[`tokens:${SUB_A}`] as { idToken: string }).idToken;
+    const before = world.navigations.length;
+    await tab.signOut();
+    const left = world.navigations.slice(before);
+    expect(left).toHaveLength(1);
+    const href = left[0]!;
+    const end = new URL(world.idp.config.endSessionEndpoint);
+    end.searchParams.set('client_id', 'fc-coordinator');
+    end.searchParams.set('post_logout_redirect_uri', `${APP_ORIGIN}/`);
+    end.searchParams.set('id_token_hint', idToken);
+    expect(href).toBe(`${end.origin}${CANCEL}?next=${encodeURIComponent(`${end.pathname}${end.search}`)}`);
+    // decoded once, as the server's query parser does: the end-session path and query, byte for byte
+    expect(new URL(href).searchParams.get('next')).toBe(`${end.pathname}${end.search}`);
+  });
+
+  it.each([
+    ['not https', 'http://idp.test/application/o/fc-coordinator/end-session/'],
+    ['with credentials', 'https://u:p@idp.test/application/o/fc-coordinator/end-session/'],
+    ['on another origin than the issuer', 'https://elsewhere.test/application/o/fc-coordinator/end-session/'],
+  ])('an end-session endpoint %s: signed out here, and the page stays on the app', async (_, endSessionEndpoint) => {
+    const world = await World.create();
+    const tab = world.tab();
+    await world.signIn(tab);
+    world.idp.config.endSessionEndpoint = endSessionEndpoint;
+    const before = world.navigations.length;
+    await tab.signOut();
+    expect(world.navigations.slice(before)).toEqual([`${APP_ORIGIN}/`]);
+    expect(tab.status.value).toBe('signed-out');
+    const rows = await authRows(await world.inspect());
+    expect(rows[`tokens:${SUB_A}`]).toBeUndefined();
+    expect(rows['current']).toBeUndefined();
+  });
 });
+
+const CANCEL = '/flows/-/cancel/';
+/** The sign-out navigation and the end-session it names in next, decoded once as the sign-in server's parser does. */
+function leftThrough(href: string): { via: URL; url: URL } {
+  const via = new URL(href);
+  expect([...via.searchParams.keys()]).toEqual(['next']);
+  const next = via.searchParams.get('next')!;
+  expect(next).toMatch(/^\/[^/\\]/);
+  return { via, url: new URL(next, via.origin) };
+}
 
 function memoryStorage(): Storage {
   const m = new Map<string, string>();
@@ -707,6 +759,10 @@ function heldClearDevice() {
 
 const paths = (urls: readonly string[]): string[] => urls.map((u) => new URL(u).pathname);
 const END_SESSION = '/application/o/fc-coordinator/end-session/';
+/** Each navigation's path; a sign-out's as the cancel address and the end-session path its next names. */
+const legs = (urls: readonly string[]): string[] =>
+  urls.map((u) => (new URL(u).pathname === CANCEL ? `${CANCEL} -> ${leftThrough(u).url.pathname}` : new URL(u).pathname));
+const SIGN_OUT = `${CANCEL} -> ${END_SESSION}`;
 
 describe('ACCT-SWITCH: a Sign in during a sign-out never replaces it', () => {
   it('A1: a sign-in asked while the sign-out clears asks for no authorize: the only navigation is the end-session', async () => {
@@ -721,7 +777,7 @@ describe('ACCT-SWITCH: a Sign in during a sign-out never replaces it', () => {
     await tab.signIn('/');
     device.release();
     await out;
-    expect(paths(world.navigations.slice(before))).toEqual([END_SESSION]);
+    expect(legs(world.navigations.slice(before))).toEqual([SIGN_OUT]);
     // refused as it is asked: it leaves no login pending either
     const keys = (await (await world.inspect()).getAllKeys('auth')).map(String);
     expect(keys.filter((k) => k.startsWith('pending:'))).toEqual([]);
@@ -735,7 +791,7 @@ describe('ACCT-SWITCH: a Sign in during a sign-out never replaces it', () => {
     const late = tab.signIn('/');
     await tab.signOut();
     await late;
-    expect(paths(world.navigations.slice(before))).toEqual([END_SESSION]);
+    expect(legs(world.navigations.slice(before))).toEqual([SIGN_OUT]);
   });
 
   it('A1: a second Sign out while the first runs leaves through the first, once', async () => {
@@ -751,8 +807,8 @@ describe('ACCT-SWITCH: a Sign in during a sign-out never replaces it', () => {
     device.release();
     await Promise.all([first, second]);
     const left = world.navigations.slice(before);
-    expect(paths(left)).toEqual([END_SESSION]);
-    expect(new URL(left[0]!).searchParams.has('id_token_hint')).toBe(true);
+    expect(legs(left)).toEqual([SIGN_OUT]);
+    expect(leftThrough(left[0]!).url.searchParams.has('id_token_hint')).toBe(true);
   });
 
   it('A1: a sign-out that fails lets the page sign in again', async () => {

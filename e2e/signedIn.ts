@@ -5,9 +5,32 @@ export const E2E_SUB = '0b9e1c52-6a43-4d6e-9c1f-3c2b8f1d7a10';
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/** The sign-in server's flow cancel, which a sign-out goes through before the end-session. */
+export const CANCEL_PATH = '/flows/-/cancel/';
+
+/**
+ * Where the sign-in server's cancel sends the browser for this query, or undefined where the real one would not follow
+ * next: next must be one same-host path (a single leading "/", never "//" or "/\", no spaces or control characters).
+ * Only login_hint is taken out of its query; every other byte is kept.
+ */
+export function cancelTarget(search: string): string | undefined {
+  const next = new URLSearchParams(search).get('next');
+  if (next === null || !/^\/(?![/\\])/.test(next) || /[\s\x00-\x1f\x7f]/.test(next)) return undefined;
+  const at = next.indexOf('?');
+  if (at < 0) return next;
+  const kept = next
+    .slice(at + 1)
+    .split('&')
+    .filter((pair) => pair.split('=')[0] !== 'login_hint');
+  return kept.length === 0 ? next.slice(0, at) : `${next.slice(0, at)}?${kept.join('&')}`;
+}
+
 /**
  * Answers every request that would leave this machine with a stub page, so nothing reaches the sign-in server or any
- * other host; returns the addresses it answered, in order.
+ * other host; returns the addresses it answered, in order. The sign-in server's cancel address is answered as strictly
+ * as the real one (cancelTarget; a next it would not follow is refused, 400) with a page that replaces itself with
+ * next on the same host: Playwright never routes the target of a redirect it fulfilled, and the real one's 302 leaves
+ * the same history.
  */
 export async function stubOffMachine(context: BrowserContext): Promise<string[]> {
   const answered: string[] = [];
@@ -15,6 +38,13 @@ export async function stubOffMachine(context: BrowserContext): Promise<string[]>
     (url) => !LOCAL_HOSTS.has(url.hostname),
     (route) => {
       answered.push(route.request().url());
+      const url = new URL(route.request().url());
+      if (url.pathname === CANCEL_PATH) {
+        const target = cancelTarget(url.search);
+        if (target === undefined) return route.fulfill({ status: 400, contentType: 'text/plain', body: 'refused' });
+        const script = `location.replace(${JSON.stringify(target).replace(/</g, '\\u003c')})`;
+        return route.fulfill({ status: 200, contentType: 'text/html', body: `<!doctype html><title>cancel</title><script>${script}</script>` });
+      }
       return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>stub</title><p>stub</p>' });
     },
   );

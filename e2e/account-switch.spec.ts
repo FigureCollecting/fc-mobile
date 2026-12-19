@@ -8,7 +8,7 @@
 // Every request that would leave the machine is answered here.
 import type { BrowserContext, CDPSession, Page, TestInfo } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { E2E_SUB, seedSignedIn, stubOffMachine } from './signedIn';
+import { CANCEL_PATH, E2E_SUB, seedSignedIn, stubOffMachine } from './signedIn';
 
 test.use({ serviceWorkers: 'allow', viewport: { width: 412, height: 915 } });
 
@@ -136,6 +136,11 @@ test('A3: a Sign in tapped while the sign-out clears never replaces it: end-sess
     await new Promise((r) => setTimeout(r, 1500));
     await route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>signed out</title><p>signed out' }).catch(() => undefined);
   });
+  // ... and its cancel address, the sign-out's first leg, as slow: the app page waits on it now (then stubOffMachine's)
+  await context.route(`${IDP}${CANCEL_PATH}**`, async (route) => {
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.fallback().catch(() => undefined);
+  });
   // The sign-out's clear held for 2 s: the window a slow phone opens, made certain.
   await context.addInitScript(() => {
     const del = CacheStorage.prototype.delete;
@@ -176,7 +181,7 @@ test('A3: a Sign in tapped while the sign-out clears never replaces it: end-sess
   });
   await signOutFromProfile(page);
   await page.waitForURL(`${IDP}/application/o/fc-coordinator/end-session/**`, { timeout: 15_000 });
-  expect({ sent, aborted }).toEqual({ sent: ['/application/o/fc-coordinator/end-session/'], aborted: [] });
+  expect({ sent, aborted }).toEqual({ sent: [CANCEL_PATH, '/application/o/fc-coordinator/end-session/'], aborted: [] });
 
   // Back from the sign-in server's sign-out: the next sign-in is B's.
   await page.goto('/profile');
@@ -184,7 +189,7 @@ test('A3: a Sign in tapped while the sign-out clears never replaces it: end-sess
   await page.getByRole('button', { name: 'Sign in' }).first().click();
   await page.waitForURL((url) => url.pathname === '/profile' && url.hostname === 'localhost', { timeout: 15_000 });
   await expect(page.getByText(ACCOUNT_B)).toBeVisible({ timeout: 15_000 });
-  expect(sent).toEqual(['/application/o/fc-coordinator/end-session/', '/application/o/authorize/']);
+  expect(sent).toEqual([CANCEL_PATH, '/application/o/fc-coordinator/end-session/', '/application/o/authorize/']);
   test.info().annotations.push({ type: 'taps during the sign-out', description: taps });
   console.log('A3 taps during the sign-out:', taps);
 });

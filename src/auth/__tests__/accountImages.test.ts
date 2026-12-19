@@ -33,6 +33,12 @@ import { SUB_A, SUB_B } from './fakes';
 import { World, compareInit, compareUrl } from './world';
 
 const TEN_MIN = 600_000;
+
+/** The sign-in server's cancel address, whose next is its end-session. */
+const leavesForSignOut = (href: string): boolean => {
+  const url = new URL(href);
+  return url.pathname === '/flows/-/cancel/' && (url.searchParams.get('next') ?? '').startsWith('/application/o/fc-coordinator/end-session/?');
+};
 /** The tab as the page publishes it to its writers (src/local/publish.ts): its account and whether it may still write. */
 const publishAs = (s: AuthSession) => {
   localSession.value = { sub: () => s.sub(), current: () => s.current() } as unknown as LocalSession;
@@ -203,7 +209,7 @@ describe('SHOWC-U6a: account images on a shared device', () => {
 
     await tab.signOut();
     // The page leaves for the sign-in server's sign-out: nothing this document held in memory outlives it.
-    expect(world.navigations.at(-1)).toContain('/end-session/');
+    expect(leavesForSignOut(world.navigations.at(-1)!)).toBe(true);
     await nothingOfA(world, storage);
     expect(storage.stores.get(PRECACHE)?.size).toBe(1);
 
@@ -319,7 +325,7 @@ describe('SHOWC-U6a: account images on a shared device', () => {
     storage.delete = () => Promise.reject(new DOMException('quota', 'UnknownError'));
     await tab.signOut();
     expect(tab.status.value).toBe('signed-out');
-    expect(world.navigations.at(-1)).toContain('/end-session/');
+    expect(leavesForSignOut(world.navigations.at(-1)!)).toBe(true);
     expect(leftovers(storage)[OWNED_MEDIA_CACHE]).toHaveLength(2);
 
     storage.delete = deleteCache;

@@ -62,6 +62,36 @@ export function endSessionUrl(cfg: OidcConfig, p: { postLogoutRedirectUri: strin
   return url.toString();
 }
 
+/** The sign-in server's flow cancel: it drops any unfinished sign-in step, then follows a same-host relative next. */
+export const CANCEL_PATH = '/flows/-/cancel/';
+
+/** Plain http is for the local stack's stand-in only. */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * The sign-out navigation. A sign-out straight to end-session could land on a blank page when the sign-in server still
+ * held an unfinished step, so it goes through the server's cancel address first, with next = the end-session path and
+ * query, encoded once. undefined (the caller stays on the app) when the end-session endpoint is not https (loopback
+ * aside), carries credentials, is on another origin than the issuer, or its path would make next start with "//" (a
+ * "/\" in the endpoint is read as "//").
+ */
+export function signOutUrl(cfg: OidcConfig, p: { postLogoutRedirectUri: string; idTokenHint?: string }): string | undefined {
+  let end: URL;
+  let issuer: URL;
+  try {
+    end = new URL(endSessionUrl(cfg, p));
+    issuer = new URL(cfg.issuer);
+  } catch {
+    return undefined;
+  }
+  const secure = end.protocol === 'https:' || (end.protocol === 'http:' && LOOPBACK_HOSTS.has(end.hostname));
+  if (!secure || end.username !== '' || end.password !== '' || end.origin !== issuer.origin) return undefined;
+  const next = `${end.pathname}${end.search}`;
+  // The URL parser has already read every "\" in an http(s) path as "/", so "//" is the one form left to refuse.
+  if (next.startsWith('//')) return undefined;
+  return `${end.origin}${CANCEL_PATH}?next=${encodeURIComponent(next)}`;
+}
+
 /** A token call that never answers (captive portal) must not hold the refresh lock forever. */
 export const TOKEN_TIMEOUT_MS = 15_000;
 

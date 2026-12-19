@@ -269,7 +269,7 @@ export class AuthSession implements DpopCredentials {
     this.gate.settle(ticket, 'signed-out');
     const home = postLogoutUriFor(this.deps.origin);
     // The sign-in server's cancel address, then its end-session. An end-session endpoint the app may not leave for:
-    // signed out here, and the page reloads on the app's own landing page, so it still leaves (signIn stays refused till then).
+    // signed out here, and the page goes to the app's own landing page, so it still leaves (signIn stays refused till then).
     this.deps.navigate(
       signOutUrl(this.config, { postLogoutRedirectUri: home, ...(idToken === undefined ? {} : { idTokenHint: idToken }) }) ?? home,
     );

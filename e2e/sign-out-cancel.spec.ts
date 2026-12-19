@@ -1,7 +1,8 @@
 // A sign-out could land on a blank page when the sign-in server still held an unfinished step; sign-out now goes
 // through its cancel address first. Through the real app: sign in, sign out, and the browser passes the cancel address,
 // then the end-session, and lands back on the app signed out. The sign-in server is answered here; its cancel address
-// (e2e/signedIn.ts) is as strict as the real one, so a sign-out with a next it would not follow fails here.
+// (cancelTarget in e2e/signedIn.ts) follows only one plain same-host next and refuses any other, so a sign-out whose
+// next is not one fails here. It checks the app's address; it is not a copy of the real server.
 import type { BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { CANCEL_PATH, cancelTarget, stubOffMachine } from './signedIn';
@@ -107,7 +108,7 @@ test('sign-out passes through the sign-in server’s cancel address, then the en
   await expect(page.getByText(ACCOUNT)).toHaveCount(0);
 });
 
-test('the cancel stand-in refuses a next the real one would not follow, and strips only login_hint', async ({ page, context }) => {
+test('the cancel stand-in refuses a next that is not one plain same-host path, and strips only login_hint', async ({ page, context }) => {
   await stubOffMachine(context);
   const cancel = (next: string | undefined) => `${IDP}${CANCEL_PATH}${next === undefined ? '' : `?next=${encodeURIComponent(next)}`}`;
   for (const next of [undefined, '', 'https://evil.example/', '//evil.example/x', '/\\evil.example/x', 'relative/x', '/a b', '/a\tb']) {
@@ -123,4 +124,15 @@ test('cancelTarget keeps every byte of next but login_hint', () => {
   expect(cancelTarget(`?next=${encodeURIComponent('/e/')}`)).toBe('/e/');
   expect(cancelTarget(`?next=${encodeURIComponent('/e/?')}`)).toBe('/e/?');
   expect(cancelTarget(`?next=${encodeURIComponent('/\\e/')}`)).toBeUndefined();
+});
+
+test('cancelTarget refuses a backslash, a character outside printable ASCII, or an encoded "/" or "\\" right after the first "/"', () => {
+  for (const next of ['/a\\b', '/\u00e9', '/a/\u00e9/', '/%2F/evil.example', '/%2f/evil.example', '/%5Cevil.example', '/%5cevil.example']) {
+    expect(cancelTarget(`?next=${encodeURIComponent(next)}`), next).toBeUndefined();
+  }
+  expect(cancelTarget(`?next=${encodeURIComponent('/a/%2F/b')}`)).toBe('/a/%2F/b');
+});
+
+test('cancelTarget follows the last next when the query repeats it', () => {
+  expect(cancelTarget('?next=%2Fa%2F&next=%2Fb%2F')).toBe('/b/');
 });

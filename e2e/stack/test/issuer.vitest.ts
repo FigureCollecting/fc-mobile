@@ -333,6 +333,21 @@ describe('mock OIDC issuer', () => {
     expect((await request(`${issuer.origin}/flows/-/cancel/`)).status).toBe(400);
   });
 
+  it('refuses a next holding a backslash or a character outside printable ASCII, or a "/" or "\\" encoded right after the first "/"', async () => {
+    for (const next of ['/a\\b', '/\u00e9', '/a/\u00e9/', '/%2F/evil.example', '/%2f/evil.example', '/%5Cevil.example', '/%5cevil.example']) {
+      const reply = await request(`${issuer.origin}/flows/-/cancel/?next=${encodeURIComponent(next)}`);
+      expect(reply.status, next).toBe(400);
+    }
+    // an encoded "/" further on is followed
+    expect((await request(`${issuer.origin}/flows/-/cancel/?next=${encodeURIComponent('/a/%2F/b')}`)).headers.location).toBe('/a/%2F/b');
+  });
+
+  it('follows the last next when the cancel query repeats it', async () => {
+    const reply = await request(`${issuer.origin}/flows/-/cancel/?next=%2Fa%2F&next=%2Fb%2F`);
+    expect(reply.status).toBe(302);
+    expect(reply.headers.location).toBe('/b/');
+  });
+
   it('refuses a same-origin post-logout URI that is not itself registered', async () => {
     // Same origin as the registered http://localhost:8480/ landing page, but
     // an unregistered path: origin-matching alone must not be enough.

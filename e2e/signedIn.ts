@@ -9,13 +9,16 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 export const CANCEL_PATH = '/flows/-/cancel/';
 
 /**
- * Where the sign-in server's cancel sends the browser for this query, or undefined where the real one would not follow
- * next: next must be one same-host path (a single leading "/", never "//" or "/\", no spaces or control characters).
- * Only login_hint is taken out of its query; every other byte is kept.
+ * Where this stand-in of the sign-in server's cancel sends the browser for this query, or undefined (it refuses).
+ * It takes the last next and follows it only when it is one same-host path: printable ASCII, no backslash, a single
+ * leading "/", and no "/" or "\" encoded right after it. Only login_hint is taken out of its query; every other byte
+ * is kept. This is a check of the app's address, not a copy of the real server: the real one sends a next it would not
+ * follow to its default page instead of refusing it, and when the text login_hint is anywhere in its query it
+ * re-sorts and re-encodes the rest.
  */
 export function cancelTarget(search: string): string | undefined {
-  const next = new URLSearchParams(search).get('next');
-  if (next === null || !/^\/(?![/\\])/.test(next) || /[\s\x00-\x1f\x7f]/.test(next)) return undefined;
+  const next = new URLSearchParams(search).getAll('next').at(-1);
+  if (next === undefined || !/^\/(?![/\\]|%2f|%5c)[\x21-\x7e]*$/i.test(next) || next.includes('\\')) return undefined;
   const at = next.indexOf('?');
   if (at < 0) return next;
   const kept = next
@@ -27,10 +30,9 @@ export function cancelTarget(search: string): string | undefined {
 
 /**
  * Answers every request that would leave this machine with a stub page, so nothing reaches the sign-in server or any
- * other host; returns the addresses it answered, in order. The sign-in server's cancel address is answered as strictly
- * as the real one (cancelTarget; a next it would not follow is refused, 400) with a page that replaces itself with
- * next on the same host: Playwright never routes the target of a redirect it fulfilled, and the real one's 302 leaves
- * the same history.
+ * other host; returns the addresses it answered, in order. The sign-in server's cancel address is answered by
+ * cancelTarget (a next it refuses is a 400) with a page that replaces itself with next on the same host: Playwright
+ * never routes the target of a redirect it fulfilled, and a 302 would leave the same history.
  */
 export async function stubOffMachine(context: BrowserContext): Promise<string[]> {
   const answered: string[] = [];

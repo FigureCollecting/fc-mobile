@@ -10,6 +10,7 @@ import { APP_ORIGIN, IDP_ORIGIN, SUB_A, SUB_B, T0 } from './fakes';
 import { World, compareInit, compareUrl } from './world';
 import { fakeCaches } from '../../test/fakeCaches';
 import { ACCOUNT_EPOCH_KEY } from '../../local/accountWrites';
+import { OWNED_MEDIA_CACHE } from '../../media/keptImages';
 
 const TEN_MIN = 600_000;
 const TWENTY_MIN = 1_200_000;
@@ -705,6 +706,42 @@ describe('sign-out', () => {
     expect(rows[`tokens:${SUB_A}`]).toBeUndefined();
     expect(rows['current']).toBeUndefined();
   });
+
+  it.each(['the cancel address', 'the app, for an end-session endpoint it may not leave for'] as const)(
+    'is signed out on this device already when it navigates to %s: status, tokens, current account and image cache',
+    async (to) => {
+      const world = await World.create();
+      if (to !== 'the cancel address') world.idp.config.endSessionEndpoint = 'https://elsewhere.test/end-session/';
+      const caches = fakeCaches();
+      const tab = world.tab({ caches });
+      await world.signIn(tab);
+      await (await caches.open(OWNED_MEDIA_CACHE)).put('https://img.test/a.jpg', new Response('x'));
+      expect(await caches.keys()).toContain(OWNED_MEDIA_CACHE);
+      const db = await world.inspect();
+      // the reads start inside the navigation, so a clear moved after it is seen as not done yet
+      let seen: Promise<{ status: string; current: unknown; tokens: unknown; cacheNames: string[] }> | undefined;
+      const push = world.navigations.push.bind(world.navigations);
+      world.navigations.push = (...urls: string[]) => {
+        const status = tab.status.value;
+        seen = (async () => ({
+          status,
+          current: await db.get('auth', 'current'),
+          tokens: await db.get('auth', `tokens:${SUB_A}`),
+          cacheNames: await caches.keys(),
+        }))();
+        return push(...urls);
+      };
+      await tab.signOut();
+      const at = await seen!;
+      expect(at.status).toBe('signed-out');
+      expect(at.current).toBeUndefined();
+      expect(at.tokens).toBeUndefined();
+      expect(at.cacheNames).not.toContain(OWNED_MEDIA_CACHE);
+      const last = new URL(world.navigations.at(-1)!);
+      if (to === 'the cancel address') expect(last.pathname).toBe(CANCEL);
+      else expect(last.href).toBe(`${APP_ORIGIN}/`);
+    },
+  );
 });
 
 const CANCEL = '/flows/-/cancel/';

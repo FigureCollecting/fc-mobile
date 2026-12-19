@@ -128,13 +128,16 @@ class OAuthError extends Error {
 const b64sha256 = (value: string): string => createHash('sha256').update(value, 'ascii').digest('base64url');
 
 /**
- * Where the sign-in server's flow cancel sends the browser for this query, or undefined where it would not follow
- * next: next must be one same-host path (a single leading "/", never "//" or "/\", no spaces or control characters).
- * Only login_hint is taken out of its query; every other byte is kept.
+ * Where this stand-in of the sign-in server's flow cancel sends the browser for this query, or undefined (it refuses).
+ * It takes the last next and follows it only when it is one same-host path: printable ASCII, no backslash, a single
+ * leading "/", and no "/" or "\" encoded right after it. Only login_hint is taken out of its query; every other byte
+ * is kept. This is a check of the app's address, not a copy of the real server: the real one sends a next it would not
+ * follow to its default page instead of refusing it, and when the text login_hint is anywhere in its query it
+ * re-sorts and re-encodes the rest. Kept in step by hand with cancelTarget in e2e/signedIn.ts.
  */
 export function cancelTarget(search: string): string | undefined {
-  const next = new URLSearchParams(search).get('next');
-  if (next === null || !/^\/(?![/\\])/.test(next) || /[\s\x00-\x1f\x7f]/.test(next)) return undefined;
+  const next = new URLSearchParams(search).getAll('next').at(-1);
+  if (next === undefined || !/^\/(?![/\\]|%2f|%5c)[\x21-\x7e]*$/i.test(next) || next.includes('\\')) return undefined;
   const at = next.indexOf('?');
   if (at < 0) return next;
   const kept = next
@@ -418,8 +421,8 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
           }
         }
         if (path === paths.cancel) {
-          // The flow cancel the app's sign-out goes through first: it follows only a same-host next (cancelTarget),
-          // refusing any other, so a sign-out that names one the real server would not follow fails here.
+          // The flow cancel the app's sign-out goes through first: it follows only a next cancelTarget accepts and
+          // refuses any other with a 400, so a sign-out whose next is not one plain same-host path fails here.
           const next = cancelTarget(target.search);
           if (next === undefined) {
             res.writeHead(400, { 'content-type': 'text/plain' }).end('refused');

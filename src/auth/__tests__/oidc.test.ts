@@ -107,6 +107,20 @@ describe('sign-out address: the cancel address first, then the end-session', () 
     expect(next).toMatch(/^\/[^/\\]/);
   });
 
+  it.each([
+    'https://idp.test/\\evil.test/end-session/',
+    'https://idp.test/\\\\evil.test/end-session/',
+    'https://idp.test/a\\b/end-session/',
+    'https://idp.test/application/o/fc-coordinator/end-session\\',
+    'http://127.0.0.1:8481/\\x/end-session/',
+  ])('reads every "\\" in the http(s) end-session endpoint %s as "/", so next never holds one', (endSessionEndpoint) => {
+    expect(new URL(endSessionEndpoint).pathname).not.toContain('\\');
+    const local = endSessionEndpoint.startsWith('http://') ? oidcConfig('http://127.0.0.1:8481') : cfg;
+    const href = signOutUrl({ ...local, endSessionEndpoint }, { postLogoutRedirectUri: APP, idTokenHint: 'h' });
+    if (href !== undefined) expect(parsed(href).next).not.toContain('\\');
+    else expect(new URL(endSessionEndpoint).pathname).toMatch(/^\/\//);
+  });
+
   it('keeps the loopback http stand-in of the local stack, on its own origin', () => {
     const local = oidcConfig('http://127.0.0.1:8481');
     expect(parsed(signOutUrl(local, { postLogoutRedirectUri: APP })!).origin).toBe('http://127.0.0.1:8481');
@@ -122,7 +136,7 @@ describe('sign-out address: the cancel address first, then the end-session', () 
     ['on another origin than the issuer', 'https://other.test/application/o/fc-coordinator/end-session/'],
     ['on another port than the issuer', 'https://idp.test:8443/application/o/fc-coordinator/end-session/'],
     ['with a path that starts "//"', 'https://idp.test//evil.test/end-session/'],
-    ['with a path that starts "/\\"', 'https://idp.test/\\evil.test/end-session/'],
+    ['with a path written "/\\", which the URL parser reads as "//"', 'https://idp.test/\\evil.test/end-session/'],
     ['not a URL', 'not a url'],
   ])('names no address for an end-session endpoint %s', (_, endSessionEndpoint) => {
     expect(signOutUrl({ ...cfg, endSessionEndpoint }, { postLogoutRedirectUri: APP, idTokenHint: 'h' })).toBeUndefined();

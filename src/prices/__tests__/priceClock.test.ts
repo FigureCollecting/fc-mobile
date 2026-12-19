@@ -19,6 +19,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('priceNow', () => {
@@ -88,10 +89,82 @@ describe('priceNow', () => {
     expect(after({ offset: 0, status: 2 })).toBe(NOW);
   });
 
-  it('keeps the mark on the device, with the Status it was corrected by', async () => {
+  it('keeps the mark on the device: a time, nothing of an account', async () => {
     const priceNow = await reload();
     priceNow({ offset: 0, status: 7 });
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ time: NOW, status: 7 });
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ time: NOW });
+  });
+
+  it('A1: a reload into a second account (its own older Status, offset 0), clock set back 30 days, offline: the latest time holds', async () => {
+    const first = await reload();
+    expect(first({ offset: 0, status: NOW - 60_000 })).toBe(NOW);
+    vi.advanceTimersByTime(HOUR);
+    expect(first({ offset: 0, status: NOW - 60_000 })).toBe(NOW + HOUR);
+    vi.setSystemTime(NOW + HOUR - 30 * DAY);
+    const other = await reload();
+    expect(other({ offset: 0, status: NOW - 7 * DAY })).toBe(NOW + HOUR);
+  });
+
+  it('A1b: another tab (another account) writing the shared mark never moves this page', async () => {
+    const priceNow = await reload();
+    expect(priceNow({ offset: 0, status: NOW - 60_000 })).toBe(NOW);
+    vi.advanceTimersByTime(HOUR);
+    expect(priceNow({ offset: 0, status: NOW - 60_000 })).toBe(NOW + HOUR);
+    localStorage.setItem(KEY, JSON.stringify({ time: NOW - 30 * DAY }));
+    vi.setSystemTime(NOW + HOUR - DAY);
+    expect(priceNow({ offset: 0, status: NOW - 60_000 })).toBe(NOW + HOUR);
+  });
+
+  it('A2: storage refusing writes, with a Status, clock set back a day: never back while the page is open', async () => {
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    const priceNow = await reload();
+    expect(priceNow({ offset: 0, status: NOW - 60_000 })).toBe(NOW);
+    vi.advanceTimersByTime(HOUR);
+    expect(priceNow({ offset: 0, status: NOW - 60_000 })).toBe(NOW + HOUR);
+    vi.setSystemTime(NOW + HOUR - DAY);
+    expect(priceNow({ offset: 0, status: NOW - 60_000 })).toBe(NOW + HOUR);
+    // getItem refused too
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('SecurityError');
+    });
+    vi.setSystemTime(NOW + HOUR - 2 * DAY);
+    expect(priceNow({ offset: 0, status: NOW - 60_000 })).toBe(NOW + HOUR);
+    set.mockRestore();
+    get.mockRestore();
+  });
+
+  it('R14: a new Status puts the SERVER\'s time in (device clock plus its offset), so a clock set back afterwards keeps it', async () => {
+    const priceNow = await reload();
+    expect(priceNow({ offset: 0, status: 1 })).toBe(NOW);
+    // the device is two hours behind the server, found by the next Status
+    expect(priceNow({ offset: 2 * HOUR, status: 2 })).toBe(NOW + 2 * HOUR);
+    vi.setSystemTime(NOW - DAY);
+    expect(priceNow({ offset: 2 * HOUR, status: 2 })).toBe(NOW + 2 * HOUR);
+    // and it moves on from the server's time, not from the device's
+    vi.advanceTimersByTime(HOUR);
+    expect(priceNow({ offset: 2 * HOUR, status: 2 })).toBe(NOW + 3 * HOUR);
+  });
+
+  it('a device clock ahead of the server that then jumps a day forward: the device\'s time, never less (early, never late)', async () => {
+    const priceNow = await reload();
+    expect(priceNow({ offset: -2 * HOUR, status: 1 })).toBe(NOW);
+    vi.setSystemTime(NOW + DAY);
+    expect(priceNow({ offset: -2 * HOUR, status: 1 })).toBe(NOW + DAY);
+  });
+
+  it('writes the mark only when the time moved on, not on every call', async () => {
+    const priceNow = await reload();
+    priceNow();
+    const set = vi.spyOn(Storage.prototype, 'setItem');
+    priceNow();
+    priceNow();
+    expect(set).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    priceNow();
+    expect(set).toHaveBeenCalledTimes(1);
+    set.mockRestore();
   });
 
   it('a mark it cannot read, or storage that refuses it, is no mark: the device clock and the page\'s own floor', async () => {

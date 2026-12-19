@@ -14,9 +14,9 @@ import { QueuedBadge } from '../sync/QueuedBadge';
 import type { LocalMeta } from '../../local/figures';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
 import { priceOf } from '../../prices/headline';
-import { headlineLabel } from '../../prices/priceText';
+import { headlineLabel, headlineText } from '../../prices/priceText';
 import { PriceParts } from './HeadlinePrice';
-import { priceFits, tileMeasure } from './priceFit';
+import { useUnfitPrices } from './priceFit';
 
 const ROW_GAP_PX = 2;
 
@@ -47,8 +47,9 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
   // An image that fails to load is drawn as the placeholder plate (ADDR-1), never a blank tile.
   const images = useBrokenImages();
   const shownUrl = (f: Figure): string | undefined => (images.broken(f.imageUrl) ? undefined : f.imageUrl);
-  // HL-APP: the tile price's font as this page draws it now (large text included), for priceFits
-  const measure = tileMeasure();
+  // HL-APP A8: the prices that did not fit their tile as laid out; measured again on any change of what sizes the tiles
+  const rootFont = getComputedStyle(document.documentElement).fontSize;
+  const unfitPrices = useUnfitPrices(hostRef, `${width}|${density}|${labels === true}|${rootFont}`);
 
   // Virtualize by ROW against the app's own page scroll container — not a
   // nested scrollbox — so collections of 1000+ figures stay smooth. Falls
@@ -95,8 +96,9 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
               const local = localOf(item.figure);
               // HL-APP: the lowest price, over the name: both stand on the tile's bottom edge, so a price that comes or goes moves neither
               const price = priceOf(item.figure);
-              // drawn only where each word fits whole (priceFit.ts); spoken either way
-              const unfit = price !== undefined && !priceFits(price, item.w, measure);
+              // drawn only where the whole of it fits the tile (priceFit.ts); spoken either way
+              const priceKey = price === undefined ? undefined : `${item.figure._id}|${headlineText(price)}`;
+              const unfit = priceKey !== undefined && unfitPrices.has(priceKey);
               const priceLine = price !== undefined && !unfit && (
                 <span class="jrows__price">
                   <PriceParts price={price} />
@@ -116,6 +118,7 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                   data-sync={local?.sync}
                   data-quantity={local === undefined ? undefined : quantity}
                   data-price-fit={unfit ? 'no' : undefined}
+                  data-price-key={priceLine ? priceKey : undefined}
                   aria-describedby={queuedId === undefined ? badgeId : `${badgeId} ${queuedId}`}
                   aria-pressed={isSelected === undefined ? undefined : isSelected(item.figure)}
                   onClick={onSelect ? () => onSelect(item.figure, item.index) : undefined}

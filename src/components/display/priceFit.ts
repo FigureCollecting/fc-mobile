@@ -1,31 +1,44 @@
-// HL-APP A8: a tile draws its price only where every word of it fits whole on a line. An amount is never cut, so a tile
-// too narrow for one (a narrow tile on the Fold's cover, large text) draws none: the tile still speaks it and the Info card
-// shows it. Measured with the browser's own text measure at the tile's font.
-import type { Headline } from '../../prices/headline';
-import { headlineWords } from '../../prices/priceText';
+// HL-APP A8: a tile draws its price only where the whole of it fits inside the tile. An amount is never cut, so a tile too
+// narrow, or too short for the lines the price wraps to (large text), draws none: it still speaks it, and the Info card
+// shows it. Measured as the browser laid it out, after layout and before paint, so no guess at widths or line heights; again
+// whenever the layout can have changed (the width, the density, the root font size, the page fonts finishing their load).
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
+import type { RefObject } from 'preact';
 
-/** The tile's inset on each side (6 px, the plate's and the caption's padding), and 2 px for the digits the measure draws narrower. */
-export const PRICE_INSET_PX = 2 * 6 + 2;
+/** Sub-pixel rounding of the boxes. */
+const EPS = 0.5;
 
-/** --font-2xs, the tile price's size, in rem. */
-const PRICE_REM = 0.6875;
-
-let canvas: OffscreenCanvas | undefined;
-
-/** The width of a text at the tile price's font, as this page draws it now; undefined where the browser has no canvas to measure with. */
-export function tileMeasure(): ((text: string) => number) | undefined {
-  if (typeof OffscreenCanvas === 'undefined') return undefined;
-  // one canvas, made again only if the page's canvas class is not the one it was made from
-  if (!(canvas instanceof OffscreenCanvas)) canvas = new OffscreenCanvas(1, 1);
-  const ctx = canvas.getContext('2d');
-  if (ctx === null) return undefined;
-  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  ctx.font = `600 ${rem * PRICE_REM}px ${getComputedStyle(document.body).fontFamily || 'sans-serif'}`;
-  return (text) => ctx.measureText(text).width;
+/** Whether a word of the tile's drawn price lies outside the tile's box (a plate clips it; a caption would spill out). */
+export function priceOverflows(tile: Element): boolean {
+  const t = tile.getBoundingClientRect();
+  return [...tile.querySelectorAll('.jrows__price > span')].some((word) => {
+    const b = word.getBoundingClientRect();
+    return b.left < t.left - EPS || b.right > t.right + EPS || b.top < t.top - EPS || b.bottom > t.bottom + EPS;
+  });
 }
 
-/** Whether every word of the price fits whole in a tile `width` px wide; true when it cannot be measured. */
-export function priceFits(price: Headline, width: number, measure: ((text: string) => number) | undefined): boolean {
-  if (measure === undefined) return true;
-  return Math.max(...headlineWords(price).map(measure)) + PRICE_INSET_PX <= width;
+const NONE: ReadonlySet<string> = new Set();
+
+/**
+ * The price keys (`data-price-key`: the figure and its words) whose price did not fit its tile in this layout. `layout`
+ * names everything else the tiles' sizes depend on; a new one measures every price again.
+ */
+export function useUnfitPrices(host: RefObject<HTMLElement>, layout: string): ReadonlySet<string> {
+  const [fonts, setFonts] = useState(0);
+  useEffect(() => {
+    const set = document.fonts as EventTarget | undefined;
+    if (set === undefined) return;
+    const loaded = () => setFonts((n) => n + 1);
+    set.addEventListener('loadingdone', loaded);
+    return () => set.removeEventListener('loadingdone', loaded);
+  }, []);
+  const key = `${layout}|${fonts}`;
+  const [unfit, setUnfit] = useState<{ key: string; prices: ReadonlySet<string> }>({ key, prices: NONE });
+  const current = unfit.key === key ? unfit.prices : NONE;
+  useLayoutEffect(() => {
+    const tiles = host.current?.querySelectorAll<HTMLElement>('.jrows__item[data-price-key]') ?? [];
+    const found = [...tiles].filter(priceOverflows).map((t) => t.dataset['priceKey']!);
+    if (unfit.key !== key || found.some((k) => !current.has(k))) setUnfit({ key, prices: new Set([...current, ...found]) });
+  });
+  return current;
 }

@@ -110,11 +110,12 @@ for (const size of SIZES) {
       test.info().annotations.push({ type: 'tiles without a drawn price', description: `${await unfit.count()} of ${tiles}` });
       await expect(page.locator('.jrows__price').first()).toBeVisible();
       const before = await boxes(page);
-      expect(await spoken(page, '42.50')).toBeGreaterThan(0);
+      // the fixtures' $42.50 runs out after an hour; whole dollars from $10, so it reads $43
+      expect(await spoken(page, 'about 43 US dollars')).toBeGreaterThan(0);
       await page.clock.fastForward('01:00:01');
-      await expect.poll(() => spoken(page, '42.50')).toBe(0);
-      await expect(page.locator('.jrows__price', { hasText: '$42.50' })).toHaveCount(0);
-      expect(await spoken(page, '85.33')).toBeGreaterThan(0);
+      await expect.poll(() => spoken(page, 'about 43 US dollars')).toBe(0);
+      await expect(page.locator('.jrows__price', { hasText: '$43' })).toHaveCount(0);
+      expect(await spoken(page, 'about 85 US dollars')).toBeGreaterThan(0);
       const after = await boxes(page);
       expect(held(after)).toEqual(held(before));
       const grew = after.filter((b, i) => b.plateNameHeight !== before[i]!.plateNameHeight).length;

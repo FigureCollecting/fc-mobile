@@ -92,22 +92,40 @@ describe('the price in words (A1, A5, A6)', () => {
   const from = readHeadline(headline())!;
   const range = readHeadline(headline(TO))!;
 
-  it('one price: "from", in approximate US dollars, not the yen the store states', () => {
-    expect(headlineText(from)).toBe('from ≈ $85.33');
+  it('one price: "from", in approximate US dollars, not the yen the store states; whole dollars from $10', () => {
+    expect(headlineText(from)).toBe('from ≈ $85');
   });
 
-  it('several editions: a range in dollars, though the two offers are in yen and dollars', () => {
-    expect(headlineText(range)).toBe('≈ $85.33 to $129.99');
-    expect(headlineText({ ...range, usdFrom: '1085.33', usdTo: '1229.99' })).toBe('≈ $1,085.33 to $1,229.99');
+  it('several editions: a range in dollars, though the two offers are in yen and dollars; both ends whole', () => {
+    expect(headlineText(range)).toBe('≈ $85 to $130');
+    expect(headlineText({ ...range, usdFrom: '1085.33', usdTo: '1229.99' })).toBe('≈ $1,085 to $1,230');
+  });
+
+  it('rounds to the nearest dollar, a half up, on the digits sent', () => {
+    const one = (usdFrom: string) => headlineText({ ...from, usdFrom });
+    expect(['10', '10.49', '10.5', '99.5', '999.5', '12800.999'].map(one)).toEqual(['from ≈ $10', 'from ≈ $10', 'from ≈ $11', 'from ≈ $100', 'from ≈ $1,000', 'from ≈ $12,801']);
+  });
+
+  it('under $10 keeps its cents, at either end', () => {
+    expect(headlineText({ ...from, usdFrom: '9.99' })).toBe('from ≈ $9.99');
+    expect(headlineText({ ...from, usdFrom: '0.5' })).toBe('from ≈ $0.50');
+    expect(headlineText({ ...range, usdFrom: '9.99', usdTo: '10.49' })).toBe('≈ $9.99 to $10');
+  });
+
+  it('a range whose two ends round to the same dollar reads as one "from" amount', () => {
+    expect(headlineText({ ...range, usdFrom: '85.33', usdTo: '85.40' })).toBe('from ≈ $85');
+    expect(headlineLabel({ ...range, usdFrom: '85.33', usdTo: '85.40' })).toBe('from about 85 US dollars');
+    expect(headlineText({ ...range, usdFrom: '99999999999999999.98', usdTo: '99999999999999999.99' })).toBe('from ≈ $100,000,000,000,000,000');
   });
 
   it('keeps every digit of a long amount', () => {
-    expect(headlineText({ ...range, usdFrom: '99999999999999999.98', usdTo: '99999999999999999.99' })).toBe('≈ $99,999,999,999,999,999.98 to $99,999,999,999,999,999.99');
+    expect(headlineText({ ...range, usdFrom: '99999999999999997.98', usdTo: '99999999999999999.49' })).toBe('≈ $99,999,999,999,999,998 to $99,999,999,999,999,999');
   });
 
-  it('speaks the currency by name and "about" for the sign, as the Stores tab speaks an amount', () => {
-    expect(headlineLabel(from)).toBe('from about 85.33 US dollars');
-    expect(headlineLabel(range)).toBe('about 85.33 US dollars to 129.99 US dollars');
+  it('speaks the currency by name and "about" for the sign, as the Stores tab speaks an amount, rounded as drawn', () => {
+    expect(headlineLabel(from)).toBe('from about 85 US dollars');
+    expect(headlineLabel(range)).toBe('about 85 US dollars to 130 US dollars');
+    expect(headlineLabel({ ...from, usdFrom: '9.99' })).toBe('from about 9.99 US dollars');
   });
 });
 

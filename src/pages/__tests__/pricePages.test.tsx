@@ -34,8 +34,8 @@ describe('the Info card', () => {
     expect(after.slice(0, -1).map((r) => r.textContent)).toEqual(before);
     const last = within(after.at(-1) as HTMLElement);
     expect(last.getByText('Price')).toBeInTheDocument();
-    expect(after.at(-1)!.querySelector('[aria-hidden="true"]')).toHaveTextContent(/^≈ \$85\.33 to \$129\.99$/);
-    expect(last.getByText('about 85.33 US dollars to 129.99 US dollars')).toHaveClass('sr-only');
+    expect(after.at(-1)!.querySelector('[aria-hidden="true"]')).toHaveTextContent(/^≈ \$85 to \$130$/);
+    expect(last.getByText('about 85 US dollars to 130 US dollars')).toHaveClass('sr-only');
     expect(last.getByText('Seen Dec 1, 2026')).toBeInTheDocument();
   });
 });
@@ -48,7 +48,7 @@ describe('the figure page', () => {
     await seedFigures(r, [{ title: 'Brief', price: seedPrice('85.33', { freshForMs: 1_500 }) }]);
     renderWithProviders(<FigureDetail />, { initialPath: `/figure/${headOf(0)}` });
     await screen.findByRole('heading', { level: 1 });
-    expect(section()).toHaveTextContent('from ≈ $85.33');
+    expect(section()).toHaveTextContent('from ≈ $85');
     expect(section()!.nextElementSibling).toHaveClass('figure-detail__bottom-spacer');
     await waitFor(() => expect(section()).toBeUndefined(), { timeout: 4_000 });
   });
@@ -76,8 +76,9 @@ describe('a catalogue search row', () => {
 
   it('shows the price and speaks it after the name, with no request for it', async () => {
     const { r, row } = await search(seedPrice('85.33'));
-    expect(row).toHaveTextContent('from ≈ $85.33');
-    expect(within(row).getByRole('button', { name: 'Racing Miku, from about 85.33 US dollars' })).toBeInTheDocument();
+    expect(row).toHaveTextContent('from ≈ $85');
+    expect(row).not.toHaveTextContent('85.33');
+    expect(within(row).getByRole('button', { name: 'Racing Miku, from about 85 US dollars' })).toBeInTheDocument();
     expect(r.clients.compare).not.toHaveBeenCalled();
     expect(r.clients.getProducts).not.toHaveBeenCalled();
   });

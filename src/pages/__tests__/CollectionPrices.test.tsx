@@ -34,9 +34,9 @@ describe('Collection: the lowest price on each card', () => {
     await seedFigures(r, FIVE);
     const { container } = renderWithProviders(<Collection />, { initialPath: '/?layout=rows' });
     await waitFor(() => expect(names(container)).toHaveLength(5));
-    expect(prices(container)).toEqual(['from ≈ $1,250.00', 'from ≈ $9.99', '≈ $85.33 to $129.99']);
+    expect(prices(container)).toEqual(['from ≈ $1,250', 'from ≈ $9.99', '≈ $85 to $130']);
     expect(screen.getByRole('button', { name: 'Plain' })).not.toHaveTextContent(/\$|n\/a|≈/);
-    expect(screen.getByRole('button', { name: /^Ranged, about 85\.33 US dollars to 129\.99 US dollars/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Ranged, about 85 US dollars to 130 US dollars/ })).toBeInTheDocument();
   });
 
   it('A3: sorts by price both ways, figures without one last in both', async () => {
@@ -82,8 +82,8 @@ describe('Collection: the lowest price on each card', () => {
     await act(() => r.engine.trigger('manual'));
     expect(r.engine.state.value.reachability).toBe('unreachable');
     const { container } = renderWithProviders(<Collection />, { initialPath: '/?layout=rows&sort=price' });
-    await waitFor(() => expect(prices(container)).toEqual(['from ≈ $9.99', 'from ≈ $20.00']));
-    await waitFor(() => expect(prices(container)).toEqual(['from ≈ $20.00']), { timeout: 4_000 });
+    await waitFor(() => expect(prices(container)).toEqual(['from ≈ $9.99', 'from ≈ $20']));
+    await waitFor(() => expect(prices(container)).toEqual(['from ≈ $20']), { timeout: 4_000 });
     expect(names(container)).toEqual(['Lasting', 'Brief']);
   });
 

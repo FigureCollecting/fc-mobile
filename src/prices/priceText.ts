@@ -3,7 +3,7 @@
 // amount keeps every digit, and the fraction digits are never capped below what was sent. An amount or a currency Intl
 // cannot take is shown as sent, never dropped and never guessed. No conversion to another currency (that is PRC-2).
 import type { Money } from './compareView';
-import type { Headline } from './headline';
+import { compareAmounts, type Headline } from './headline';
 
 const DECIMAL = /^\d+(\.\d+)?$/;
 /** Intl's own ceiling on fraction digits: past it, the digits Intl drew are swapped for the ones sent. */
@@ -12,13 +12,14 @@ const MAX_FRACTION = 100;
 /** The app's words are English (as SyncBadge's dates); the reader's time zone still sets the day. */
 const LOCALE = 'en-US';
 
-function moneyWith(m: Money, locale: string, currencyDisplay: 'symbol' | 'name'): string {
+/** `whole`: an amount already rounded to whole units (HL-APP's approximate dollars), drawn without the currency's fraction. */
+function moneyWith(m: Money, locale: string, currencyDisplay: 'symbol' | 'name', whole = false): string {
   if (!DECIMAL.test(m.amount)) return `${m.amount} ${m.currency}`;
   const fraction = m.amount.split('.')[1] ?? '';
   const sent = fraction.length;
   try {
     const base = new Intl.NumberFormat(locale, { style: 'currency', currency: m.currency, currencyDisplay });
-    const min = base.resolvedOptions().minimumFractionDigits ?? 0;
+    const min = whole ? 0 : (base.resolvedOptions().minimumFractionDigits ?? 0);
     const fmt = new Intl.NumberFormat(locale, { style: 'currency', currency: m.currency, currencyDisplay, minimumFractionDigits: min, maximumFractionDigits: Math.min(MAX_FRACTION, Math.max(min, sent)) });
     if (sent <= MAX_FRACTION) return fmt.format(m.amount as Intl.StringNumericLiteral);
     // cut (never round) to the digits Intl takes, draw all of them, then put back every digit sent
@@ -40,18 +41,57 @@ export const formatMoney = (m: Money, locale = LOCALE): string => moneyWith(m, l
 /** The price as it is spoken: `12,800 Japanese yen`. */
 export const moneyLabel = (m: Money, locale = LOCALE): string => moneyWith(m, locale, 'name');
 
-const usd = (amount: string): Money => ({ amount, currency: 'USD' });
+/** A whole number written in digits, plus one, digit by digit (no float: any length). */
+function plusOne(digits: string): string {
+  let out = '';
+  let carry = 1;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    const d = Number(digits[i]) + carry;
+    carry = d === 10 ? 1 : 0;
+    out = `${d % 10}${out}`;
+  }
+  return carry === 1 ? `1${out}` : out;
+}
+
+interface Approx {
+  amount: string;
+  whole: boolean;
+}
+
+/**
+ * HL-APP (main's ruling, 12-19): an approximate amount of $10 and more reads in whole dollars, rounded to the nearest, a half
+ * up, on the digits sent; under $10 it keeps its cents. Only what is drawn and spoken: the sort and the filter read the
+ * exact amount.
+ */
+function approx(amount: string): Approx {
+  if (compareAmounts(amount, '10') < 0) return { amount, whole: false };
+  const [dollars = '0', cents = ''] = amount.split('.');
+  return { amount: (cents[0] ?? '0') >= '5' ? plusOne(dollars) : dollars, whole: true };
+}
+
+const usdWith = (a: Approx, display: 'symbol' | 'name'): string => moneyWith({ amount: a.amount, currency: 'USD' }, LOCALE, display, a.whole);
+
+/** The two ends as drawn; a range whose ends round to the same amount reads as its one "from" amount. */
+function ends(h: Headline): [Approx, Approx | undefined] {
+  const low = approx(h.usdFrom);
+  const high = h.usdTo === undefined ? undefined : approx(h.usdTo);
+  return [low, high !== undefined && (high.amount !== low.amount || high.whole !== low.whole) ? high : undefined];
+}
 
 /** HL-APP: the card's price word by word; a line may break between words, never inside an amount. */
-export const headlineWords = (h: Headline): string[] =>
-  h.usdTo === undefined ? ['from', '≈', formatMoney(usd(h.usdFrom))] : ['≈', formatMoney(usd(h.usdFrom)), 'to', formatMoney(usd(h.usdTo))];
+export function headlineWords(h: Headline): string[] {
+  const [low, high] = ends(h);
+  return high === undefined ? ['from', '≈', usdWith(low, 'symbol')] : ['≈', usdWith(low, 'symbol'), 'to', usdWith(high, 'symbol')];
+}
 
-/** The card's price as it reads: `from ≈ $85.33`, `≈ $85.33 to $129.99`. */
+/** The card's price as it reads: `from ≈ $85`, `≈ $85 to $130`, `from ≈ $9.99`. */
 export const headlineText = (h: Headline): string => headlineWords(h).join(' ');
 
-/** The card's price as it is spoken: `from about 85.33 US dollars`. */
-export const headlineLabel = (h: Headline): string =>
-  h.usdTo === undefined ? `from about ${moneyLabel(usd(h.usdFrom))}` : `about ${moneyLabel(usd(h.usdFrom))} to ${moneyLabel(usd(h.usdTo))}`;
+/** The card's price as it is spoken, the same amounts: `from about 85 US dollars`. */
+export function headlineLabel(h: Headline): string {
+  const [low, high] = ends(h);
+  return high === undefined ? `from about ${usdWith(low, 'name')}` : `about ${usdWith(low, 'name')} to ${usdWith(high, 'name')}`;
+}
 
 /** A day in the reader's calendar (`Aug 2, 2026`); undefined for a date it cannot read. */
 export function formatDay(iso: string | undefined, locale = LOCALE): string | undefined {

@@ -3,6 +3,7 @@
 // amount keeps every digit, and the fraction digits are never capped below what was sent. An amount or a currency Intl
 // cannot take is shown as sent, never dropped and never guessed. No conversion to another currency (that is PRC-2).
 import type { Money } from './compareView';
+import type { Headline } from './headline';
 
 const DECIMAL = /^\d+(\.\d+)?$/;
 /** Intl's own ceiling on fraction digits: past it, the digits Intl drew are swapped for the ones sent. */
@@ -38,6 +39,19 @@ export const formatMoney = (m: Money, locale = LOCALE): string => moneyWith(m, l
 
 /** The price as it is spoken: `12,800 Japanese yen`. */
 export const moneyLabel = (m: Money, locale = LOCALE): string => moneyWith(m, locale, 'name');
+
+const usd = (amount: string): Money => ({ amount, currency: 'USD' });
+
+/** HL-APP: the card's price in its two parts, each to be kept on one line: `from`, `≈ $85.33`; a range `≈ $85.33`, `to $129.99`. */
+export const headlineParts = (h: Headline): [string, string] =>
+  h.usdTo === undefined ? ['from', `≈ ${formatMoney(usd(h.usdFrom))}`] : [`≈ ${formatMoney(usd(h.usdFrom))}`, `to ${formatMoney(usd(h.usdTo))}`];
+
+/** The card's price as it reads: `from ≈ $85.33`, `≈ $85.33 to $129.99`. */
+export const headlineText = (h: Headline): string => headlineParts(h).join(' ');
+
+/** The card's price as it is spoken: `from about 85.33 US dollars`. */
+export const headlineLabel = (h: Headline): string =>
+  h.usdTo === undefined ? `from about ${moneyLabel(usd(h.usdFrom))}` : `about ${moneyLabel(usd(h.usdFrom))} to ${moneyLabel(usd(h.usdTo))}`;
 
 /** A day in the reader's calendar (`Aug 2, 2026`); undefined for a date it cannot read. */
 export function formatDay(iso: string | undefined, locale = LOCALE): string | undefined {

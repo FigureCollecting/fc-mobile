@@ -111,6 +111,38 @@ describe('useFigureListParams', () => {
   });
 });
 
+describe('useFigureListParams: the price filter (HL-APP A4)', () => {
+  function PriceProbe() {
+    const p = useFigureListParams();
+    return (
+      <div>
+        <span data-testid="price">{p.filters.price.join(',')}</span>
+        <button type="button" onClick={() => p.setFilters({ ...p.filters, price: ['50-100', '500-'] })}>bands</button>
+        <button type="button" onClick={() => p.setFilters(p.defaults)}>defaults</button>
+        <button type="button" onClick={() => p.clearFilters()}>clear</button>
+      </div>
+    );
+  }
+
+  it('keeps the chosen bands in the URL, and each way of clearing takes them out', async () => {
+    const user = userEvent.setup();
+    const { currentPath } = renderWithProviders(<PriceProbe />);
+    for (const clear of ['defaults', 'clear']) {
+      await user.click(screen.getByText('bands'));
+      expect(screen.getByTestId('price').textContent).toBe('50-100,500-');
+      expect(new URLSearchParams(currentPath().split('?')[1]).get('price')).toBe('50-100|500-');
+      await user.click(screen.getByText(clear));
+      expect(screen.getByTestId('price').textContent).toBe('');
+      expect(currentPath()).not.toContain('price');
+    }
+  });
+
+  it('leaves out a band it does not know, so an odd link never hides the whole collection', () => {
+    renderWithProviders(<PriceProbe />, { initialPath: '/?price=cheap|500-|1-2' });
+    expect(screen.getByTestId('price').textContent).toBe('500-');
+  });
+});
+
 function HoldProbe({ labelsDefault, holdingsDefault }: { labelsDefault?: boolean; holdingsDefault?: ('owned' | 'ordered' | 'wished' | 'former')[] }) {
   const p = useFigureListParams({ labelsDefault, holdingsDefault });
   return (

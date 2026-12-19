@@ -196,7 +196,7 @@ describe('CatalogueLoadBar', () => {
   });
 
   it('on the case view, while its row of filter chips stands under the top bar, the label is left to screen readers; drawn again once the row goes', () => {
-    const filters: ListFilters = { status: ['owned'], mfr: [], dist: [], scale: [], origin: [], cat: DEFAULT_CAT, type: DEFAULT_TYPE, tag: [] };
+    const filters: ListFilters = { status: ['owned'], mfr: [], dist: [], scale: [], origin: [], cat: DEFAULT_CAT, type: DEFAULT_TYPE, tag: [], price: [] };
     window.history.pushState({}, '', '/?layout=case&mfr=Good%20Smile%20Company');
     const chips = render(<AppliedChips filters={{ ...filters, mfr: ['Good Smile Company'] }} defaults={filters} shown={2} total={7} onChange={() => {}} />);
     render(<CatalogueLoadBar />);

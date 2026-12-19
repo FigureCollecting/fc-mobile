@@ -591,6 +591,37 @@ export function getFixtureImageRef(figure: Figure): FigureImageRef | undefined {
   return { url: copyUrl(url, figure._id, unique), maskUrl: copyUrl(maskUrl, figure._id, unique), width: meta.width, height: meta.height };
 }
 
+const FIXTURE_PRICE_PARAM = 'fxprice';
+
+/**
+ * Dev-only switch for the cards' lowest price (HL-APP): `?fxprice=1` gives the fixtures invented prices by slot
+ * (FIXTURE_PRICES): one price, a range, none, and one that runs out an hour after the page opened. Off for anything else.
+ */
+export function getFixturePrices(): boolean {
+  return new URLSearchParams(location.search).get(FIXTURE_PRICE_PARAM) === '1';
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/** Invented prices, by fixture slot. */
+const FIXTURE_PRICES: readonly ({ usdFrom: string; usdTo?: string; freshMs: number } | undefined)[] = [
+  { usdFrom: '85.33', freshMs: DAY_MS },
+  { usdFrom: '1085.33', usdTo: '1229.99', freshMs: DAY_MS },
+  undefined,
+  { usdFrom: '42.50', freshMs: HOUR_MS },
+  { usdFrom: '112.00', usdTo: '148.75', freshMs: DAY_MS },
+  { usdFrom: '264.90', freshMs: DAY_MS },
+  undefined,
+];
+
+function withPrice(figure: Figure, slot: number, now: number): Figure {
+  const local = (figure as Figure & { local?: LocalMeta }).local ?? fixtureLocal(figure, 'known', null);
+  const price = FIXTURE_PRICES[slot];
+  if (price === undefined) return { ...figure, local } as Figure;
+  const { freshMs, ...usd } = price;
+  return { ...figure, local: { ...local, price: { ...usd, freshUntil: now + freshMs, asOf: new Date(now - HOUR_MS).toISOString() } } } as Figure;
+}
+
 /**
  * The fixture figures, repeated per the `?fx=N` multiplier with unique ids
  * (`fx-rem-x1`, `fx-rem-x2`, ...). getDisplayMeta strips the `-xN` suffix to
@@ -603,7 +634,8 @@ export function getFixtureImageRef(figure: Figure): FigureImageRef | undefined {
  * count (getFixtureSync), `?fxonly=<name>` stands one fixture in every slot
  * (getFixtureOnly), `?fxfields=1` gives every other slot a longer card
  * (getFixtureFields), `?fxgoods=1` makes three of them goods and media (getFixtureGoods), `?fxphotos=1` gives each a local
- * item and three photos (getFixturePhotos), `?fxmisfit=N` adds N figures too tall for any cabinet (getFixtureMisfits).
+ * item and three photos (getFixturePhotos), `?fxmisfit=N` adds N figures too tall for any cabinet (getFixtureMisfits),
+ * `?fxprice=1` gives them invented prices (getFixturePrices).
  */
 export function getFixtureFigures(
   multiplier = getFixtureMultiplier(),
@@ -617,8 +649,9 @@ export function getFixtureFigures(
   misfits = getFixtureMisfits(),
   goods = getFixtureGoods(),
   photos = getFixturePhotos(),
+  prices = getFixturePrices(),
 ): Figure[] {
-  if (multiplier <= 1 && branch === 'matted' && widths === 'labelled' && !asym && !sync && !only && !fields && !misfits && !goods && !photos) return FIXTURE_FIGURES;
+  if (multiplier <= 1 && branch === 'matted' && widths === 'labelled' && !asym && !sync && !only && !fields && !misfits && !goods && !photos && !prices) return FIXTURE_FIGURES;
   const out: Figure[] = [];
   for (let copy = 1; copy <= Math.max(1, multiplier); copy++) {
     for (const [slot, each] of FIXTURE_FIGURES.entries()) {
@@ -634,7 +667,8 @@ export function getFixtureFigures(
   const own = out.length;
   for (let i = 1; i <= misfits; i++) out.push({ ...FIXTURE_FIGURES[0], _id: `fx-misfit-${i}`, name: `Misfit Giant ${i}`, dimensions: { heightMm: 3000 } });
   const now = Date.now();
-  const synced = sync ? out.map((figure, index) => withSync(figure, index, now)) : out;
+  const stated = sync ? out.map((figure, index) => withSync(figure, index, now)) : out;
+  const synced = prices ? stated.map((figure, index) => (index < own ? withPrice(figure, index % FIXTURE_FIGURES.length, now) : figure)) : stated;
   const kinded = !goods
     ? synced
     : synced.map((figure, index) => {

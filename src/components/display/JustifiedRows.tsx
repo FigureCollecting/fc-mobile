@@ -13,6 +13,9 @@ import { SyncBadge } from '../sync/SyncBadge';
 import { QueuedBadge } from '../sync/QueuedBadge';
 import type { LocalMeta } from '../../local/figures';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
+import { priceOf } from '../../prices/headline';
+import { headlineLabel } from '../../prices/priceText';
+import { PriceParts } from './HeadlinePrice';
 
 const ROW_GAP_PX = 2;
 
@@ -87,6 +90,13 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
           >
             {row.items.map((item) => {
               const local = localOf(item.figure);
+              // HL-APP: the lowest price, over the name: both stand on the tile's bottom edge, so a price that comes or goes moves neither
+              const price = priceOf(item.figure);
+              const priceLine = price !== undefined && (
+                <span class="jrows__price">
+                  <PriceParts price={price} />
+                </span>
+              );
               const quantity = item.figure.quantity ?? 1;
               const badgeId = local === undefined ? undefined : `sync-${item.figure._id}-${local.kind}`;
               // IMPORT-FILL U6a: a placeholder has no card, so no image: its plate says it is queued for lookup
@@ -110,14 +120,16 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                     // A placeholder plate (MG-2): no image anywhere, so the figure's name.
                     <span class="jrows__plate" aria-hidden="true">
                       {queuedId !== undefined && <QueuedBadge id={queuedId} />}
+                      {priceLine}
                       <span class="jrows__plate-name">{item.figure.name}</span>
                       {item.figure.manufacturer && <span class="jrows__plate-mfr">{item.figure.manufacturer}</span>}
                     </span>
                   )}
-                  {labels && shownUrl(item.figure) && (
+                  {(labels || price !== undefined) && shownUrl(item.figure) && (
                     <span class="jrows__caption" aria-hidden="true">
-                      <span class="jrows__caption-name">{item.figure.name}</span>
-                      {item.figure.manufacturer && (
+                      {priceLine}
+                      {labels && <span class="jrows__caption-name">{item.figure.name}</span>}
+                      {labels && item.figure.manufacturer && (
                         <span class="jrows__caption-mfr">{item.figure.manufacturer}</span>
                       )}
                     </span>
@@ -134,7 +146,7 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                       )}
                     </span>
                   )}
-                  <span class="sr-only">{item.figure.name}</span>
+                  <span class="sr-only">{price === undefined ? item.figure.name : `${item.figure.name}, ${headlineLabel(price)}`}</span>
                 </button>
               );
             })}
@@ -212,6 +224,22 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
 
         .jrows__plate .queued-badge {
           align-self: flex-start;
+        }
+
+        /* the price never gives up its room: a long name in large text loses a line first */
+        .jrows__price {
+          flex: none;
+          max-width: 100%;
+          font-size: var(--font-2xs);
+          font-weight: 600;
+          line-height: 1.25;
+          text-align: left;
+          color: var(--text-primary);
+          font-variant-numeric: tabular-nums;
+        }
+
+        .jrows__caption .jrows__price {
+          color: #fff;
         }
 
         .jrows__plate-name {

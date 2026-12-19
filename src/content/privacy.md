@@ -1,6 +1,6 @@
 # Privacy
 
-Version of 16 December 2026.
+Version of 19 December 2026.
 
 ## Who runs this
 
@@ -28,7 +28,7 @@ The sign-in server records each sign-in and each failed sign-in: the time, your 
 
 The app works offline, so it keeps these in your browser's storage:
 
-- a copy of your collection,
+- a copy of your collection, with the catalogue's facts and lowest store price for each figure,
 - edits that are waiting to sync,
 - your sign-in tokens and a key that identifies this device,
 - your settings: theme, case layout, the photos you chose to display, and recent searches,

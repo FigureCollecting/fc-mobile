@@ -56,7 +56,7 @@ export function FacetControl({ label, values, selected, onToggle, hint }: FacetC
               aria-pressed={active}
               onClick={() => onToggle(v.value)}
             >
-              {v.value}
+              {v.label ?? v.value}
               <span class="facet-control__count">{v.count}</span>
             </button>
           );

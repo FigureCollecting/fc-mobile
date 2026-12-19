@@ -8,7 +8,7 @@ import { DEFAULT_CAT, DEFAULT_TYPE } from '../../../hooks/useFigureListParams';
 import type { ListFilters } from '../../../hooks/useFigureListParams';
 
 const BASE: ListFilters = {
-  status: [], mfr: [], dist: [], scale: [], origin: [], cat: DEFAULT_CAT, type: DEFAULT_TYPE, tag: [],
+  status: [], mfr: [], dist: [], scale: [], origin: [], cat: DEFAULT_CAT, type: DEFAULT_TYPE, tag: [], price: [],
 };
 
 const DEFAULTS: ListFilters = { ...BASE, status: ['owned'] };
@@ -97,6 +97,15 @@ describe("AppliedChips: the page's filter row (SHEETS-FB1 3)", () => {
     const { container } = renderWithProviders(<AppliedChips filters={{ ...DEFAULTS, status: ['ordered'] }} defaults={DEFAULTS} shown={1} total={1} onChange={() => {}} />);
     expect(chips()[0]).toBe('Ordered');
     expect(container.querySelector('.applied-chips__list button')).not.toHaveTextContent('Ordered');
+  });
+
+  it('names a price band in words and takes it off (HL-APP A4)', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithProviders(<AppliedChips filters={{ ...DEFAULTS, price: ['0-50', '500-'] }} defaults={DEFAULTS} shown={1} total={7} onChange={onChange} />);
+    expect(chips()).toContain('Remove filter $500 and up');
+    await user.click(screen.getByRole('listitem', { name: 'Remove filter Under $50' }));
+    expect(onChange).toHaveBeenLastCalledWith({ ...DEFAULTS, price: ['500-'] });
   });
 
   it('labels a distributor and a tag by what they are', () => {

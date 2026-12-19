@@ -14,6 +14,7 @@ import { buildView, effectiveTags, shownCopies, type CopyView, type LocalView } 
 import { readPayload } from '../sync/payload';
 import { cardName } from './cardName';
 import { isPlaceholderHead, placeholderMfcId } from './placeholder';
+import { readHeadline, type Headline } from '../prices/headline';
 
 export type ItemSync = 'known' | 'pending' | 'offline-stale';
 export type UfField = 'score' | 'note' | 'wishability';
@@ -58,6 +59,11 @@ export interface LocalMeta {
    * case reads as a figure. Not Figure.category: the Category=Prepainted default chip filters on that one.
    */
   productKind?: ProductKind;
+  /**
+   * HL-APP: the card's lowest price, catalogue data; absent when the card has none or a malformed one. It may be past its
+   * freshUntil: a screen takes it through usePricesShown or shownHeadline (src/hooks/usePriceClock.ts).
+   */
+  price?: Headline;
   character: string | null;
   series: string | null;
   gtin14s: string[];
@@ -230,6 +236,8 @@ function toFigure(m: Model, d: string, kind: OccurrenceStatus, copies: CopyView[
   if (label !== undefined) figure.local.label = label;
   if (card === undefined && isPlaceholderHead(d)) figure.local.queued = true;
   if (card?.kind !== undefined) figure.local.productKind = card.kind;
+  const price = readHeadline(card?.priceHeadline);
+  if (price !== undefined) figure.local.price = price;
   if (COLLECTION_STATUSES.has(kind)) figure.collectionStatus = kind as CollectionStatus;
   if (card?.series?.value) figure.origin = card.series.value;
   else if (label?.series !== undefined) figure.origin = label.series;

@@ -3,23 +3,25 @@ import type { Figure } from '@figurecollecting/fc-shared';
 import { DetentSheet } from '../ui/DetentSheet';
 import { FacetControl } from './FacetControl';
 import { TAB_LABEL } from './holdings';
-import { getFacet } from '../../utils/facets';
+import { getFacet, hiddenUnpriced, priceFacet } from '../../utils/facets';
 import { COLLECTION_TABS, type CollectionTab, type ListFilters } from '../../hooks/useFigureListParams';
 import { hapticLight } from '../../utils/haptics';
 import { Style } from '../../styles/Style';
 
-type FilterTab = 'maker' | 'scale' | 'tags';
+type FilterTab = 'maker' | 'scale' | 'tags' | 'price';
 
 const TABS: { id: FilterTab; label: string }[] = [
   { id: 'maker', label: 'Maker' },
   { id: 'scale', label: 'Scale' },
   { id: 'tags', label: 'Tags' },
+  { id: 'price', label: 'Price' },
 ];
 
 const SORT_OPTIONS = [
   { value: 'activity', label: 'Added' },
   { value: 'name', label: 'Name' },
   { value: 'releaseDate', label: 'Release' },
+  { value: 'price', label: 'Price' },
 ];
 
 interface TabbedFilterSheetProps {
@@ -45,7 +47,8 @@ interface TabbedFilterSheetProps {
 /**
  * Refine: a draggable detented (half/full) card with the TAB STRIP AT THE
  * BOTTOM, under the thumb. Tab 1 Maker+Distributor, tab 2 Scale+Origin, tab 3
- * Tags (facet grows as tagging expands); above them the holdings (Owned,
+ * Tags (facet grows as tagging expands), tab 4 Price (bands of the lowest
+ * price, and how many figures without one they hide); above them the holdings (Owned,
  * Ordered, Wished, No longer owned, several at once, each with its count) and
  * the sort. Every change applies LIVE to the grid behind it (SHEETS-FB1), the
  * card shows what it shows of the total ("312 of 559"); Done closes it and
@@ -82,9 +85,11 @@ export function TabbedFilterSheet({
       scale: getFacet(figures, 'scale'),
       origin: getFacet(figures, 'origin'),
       tag: getFacet(figures, 'tag'),
+      price: priceFacet(figures),
     }),
     [figures],
   );
+  const unpriced = useMemo(() => hiddenUnpriced(figures, filters), [figures, filters]);
 
   const footer = (
     <div class="filter-sheet2__footer">
@@ -216,6 +221,21 @@ export function TabbedFilterSheet({
             />
           </div>
         )}
+
+        {tab === 'price' && (
+          <div role="tabpanel">
+            <FacetControl
+              label="Lowest price"
+              values={facets.price}
+              selected={filters.price}
+              onToggle={(v) => toggle('price', v)}
+              hint="US dollars, approximate"
+            />
+            <p class="filter-sheet2__unpriced" role="status">
+              {unpriced === 0 ? '' : unpriced === 1 ? '1 figure without a price is hidden.' : `${unpriced} figures without a price are hidden.`}
+            </p>
+          </div>
+        )}
       </div>
 
       <Style css={`
@@ -255,6 +275,15 @@ export function TabbedFilterSheet({
           font-weight: var(--font-weight-semibold);
           color: var(--text-primary);
           font-variant-numeric: tabular-nums;
+        }
+
+        /* its line is kept while it says nothing, so the sheet does not move when it speaks */
+        .filter-sheet2__unpriced {
+          margin: 0;
+          min-height: 1.5em;
+          font-size: var(--font-sm);
+          line-height: 1.5;
+          color: var(--text-secondary);
         }
 
         .filter-sheet2__status-count {

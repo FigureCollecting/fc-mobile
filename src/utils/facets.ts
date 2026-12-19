@@ -1,12 +1,15 @@
 import type { Figure } from '@figurecollecting/fc-shared';
 import type { ListFilters } from '../hooks/useFigureListParams';
+import { PRICE_BANDS, bandOf, priceOf } from '../prices/headline';
 
 export interface FacetValue {
   value: string;
+  /** What it is shown as; the value itself when absent. */
+  label?: string;
   count: number;
 }
 
-export type FacetKind = 'mfr' | 'dist' | 'scale' | 'origin' | 'cat' | 'type' | 'tag';
+export type FacetKind = 'mfr' | 'dist' | 'scale' | 'origin' | 'cat' | 'type' | 'tag' | 'price';
 
 /** Scale synthesizes "Unspecified" for non-scale figures (desktop parity). */
 export const UNSPECIFIED = 'Unspecified';
@@ -31,6 +34,10 @@ function facetValuesOf(figure: Figure, kind: FacetKind): string[] {
       return [figure.classification ?? 'Figures'];
     case 'tag':
       return figure.tags ?? [];
+    case 'price': {
+      const price = priceOf(figure);
+      return price === undefined ? [] : [bandOf(price.usdFrom)];
+    }
   }
 }
 
@@ -45,6 +52,12 @@ export function getFacet(figures: Figure[], kind: FacetKind): FacetValue[] {
   return [...counts.entries()]
     .map(([value, count]) => ({ value, count }))
     .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+}
+
+/** HL-APP: every price band with its count, cheapest first. */
+export function priceFacet(figures: Figure[]): FacetValue[] {
+  const counts = new Map(getFacet(figures, 'price').map((v) => [v.value, v.count]));
+  return PRICE_BANDS.map(({ value, label }) => ({ value, label, count: counts.get(value) ?? 0 }));
 }
 
 function matchesList(figure: Figure, kind: FacetKind, selected: string[]): boolean {
@@ -80,9 +93,16 @@ export function applyFilters(figures: Figure[], filters: ListFilters): Figure[] 
       matchesList(f, 'origin', filters.origin) &&
       matchesList(f, 'cat', filters.cat) &&
       matchesList(f, 'type', filters.type) &&
-      matchesList(f, 'tag', filters.tag)
+      matchesList(f, 'tag', filters.tag) &&
+      matchesList(f, 'price', filters.price)
     );
   });
+}
+
+/** How many figures the price filter hides only because they have no price; none while it is off. */
+export function hiddenUnpriced(figures: Figure[], filters: ListFilters): number {
+  if (filters.price.length === 0) return 0;
+  return applyFilters(figures, { ...filters, price: [] }).filter((f) => priceOf(f) === undefined).length;
 }
 
 /** Count of active filter selections beyond the defaults (for the badge). */
@@ -93,7 +113,8 @@ export function countActiveFilters(filters: ListFilters): number {
     filters.dist.length +
     filters.scale.length +
     filters.origin.length +
-    filters.tag.length
+    filters.tag.length +
+    filters.price.length
   );
 }
 

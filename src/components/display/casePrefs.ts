@@ -15,6 +15,7 @@ import { CEILING_DEFAULT_MM, CLEARANCE_MAX_MM, DEFAULT_CLEARANCE_MM } from './ca
 import type { CabinetProfile } from './cabinetProfile';
 import { CABINET_PRESETS, DEFAULT_CABINET_PROFILE, IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from './cabinetPresets';
 import { DEFAULT_CASE_ARRANGEMENT, isCaseArrangement, type CaseArrangement } from './caseArrangement';
+import { FURTHEST_MAX_MM, readFurthest } from './caseWallDist';
 import { DEFAULT_WALL, DEFAULT_WALL_CUSTOM, isHexColour, isWallPreset, type WallPreset } from './wallColour';
 
 export const CASE_PREFS_KEY = 'fc-case-prefs';
@@ -64,6 +65,11 @@ export interface CasePrefs {
   readonly wallCustom: string;
   /** PACK1 (Ross 10-26): the order the case stands its figures in, apart from the list's sort (caseArrangement.ts). */
   readonly arrange: CaseArrangement;
+  /**
+   * NAV-1218-W (Ross 12-18, WALLDIST): "Furthest back", mm from the fronts: 1 to 5 m, 5 m by default (then the wall's
+   * height and the 5 m width govern: caseWallDist). This device's only: never on the account (SYNCED_LOOK_KEYS).
+   */
+  readonly furthestMm: number;
 }
 
 export const DEFAULT_CASE_PREFS: CasePrefs = {
@@ -76,6 +82,7 @@ export const DEFAULT_CASE_PREFS: CasePrefs = {
   wall: DEFAULT_WALL,
   wallCustom: DEFAULT_WALL_CUSTOM,
   arrange: DEFAULT_CASE_ARRANGEMENT,
+  furthestMm: FURTHEST_MAX_MM,
 };
 
 function isTabOrder(value: unknown): value is readonly CaseTab[] {
@@ -127,6 +134,7 @@ export function readCasePrefs(): CasePrefs {
     wall: isWallPreset(stored.wall) ? stored.wall : d.wall,
     wallCustom: isHexColour(stored.wallCustom) ? stored.wallCustom : d.wallCustom,
     arrange: isCaseArrangement(stored.arrange) ? stored.arrange : d.arrange,
+    furthestMm: readFurthest(stored.furthestMm),
   };
 }
 

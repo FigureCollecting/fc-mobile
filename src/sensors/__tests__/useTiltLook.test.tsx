@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/preact';
 import { useTiltLook } from '../useTiltLook';
-import { TILT, quatOfEuler, relativeLook, shapeTilt, toScreen } from '../relativeOrientation';
+import { TILT, quatOfEuler, relativeLook, shapeTilt, tiltCaps, toScreen } from '../relativeOrientation';
 import type { TiltDrive } from '../../stores/jog';
-import { handFrames } from '../../components/display/__tests__/freeDrivesScene';
+import { COVER, KLINGSBO_WALL, OPEN, freeSceneOf, handFrames } from '../../components/display/__tests__/freeDrivesScene';
 
 // NAV-LOGPOSE (nav rework U8): the orb's sampling, on only while it is ON and the page is shown. The handler caches the
 // latest sample; a frame reads it, through the neutral taken at the first sample, shaped and smoothed, into the camera's
@@ -31,10 +31,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function mount(active = true, kind: 'event' | 'sensor' = 'event') {
+function mount(active = true, kind: 'event' | 'sensor' = 'event', caps?: () => { yaw: number; pitch: number }) {
   const frames = handFrames(1000, true);
   const set = vi.fn((_y: number, _p: number) => true);
-  const drive = { set, fold: vi.fn<() => void>() } satisfies TiltDrive;
+  const drive: TiltDrive = { set, fold: vi.fn<() => void>(), ...(caps ? { caps } : {}) };
   const show = vi.fn();
   const unavailable = vi.fn();
   const add = vi.spyOn(window, 'addEventListener');
@@ -112,6 +112,80 @@ describe('(c) a fixed tilt held is a fixed offset: no spin, and the frames stop 
     expect(up).toBeCloseTo(4, 6);
     expect(yaw).toBeCloseTo(0, 9);
     expect(pitch / DEG).toBeCloseTo(-shapeTilt({ yaw: 0, pitch: up }).pitch, 6);
+  });
+});
+
+describe('NAV-1218 Y2: the caps are the drive\'s (the eye\'s distance), read every frame', () => {
+  const settleAt = (m: ReturnType<typeof mount>, alpha: number, beta: number) => {
+    for (let i = 0; i < 60; i++) {
+      window.dispatchEvent(orientation(alpha, beta, 0));
+      m.frames.tick(33);
+    }
+    return m.set.mock.calls.at(-1)!;
+  };
+
+  it('up close (the drive says 16 / 11): a 40 deg body turn peeks 16 deg, a 30 deg tip back 11 deg; without caps: 12 / 8', () => {
+    const close = mount(true, 'event', () => ({ yaw: 16, pitch: 11 }));
+    window.dispatchEvent(turned(0));
+    close.frames.tick(16);
+    expect(settleAt(close, -40, 90)[0] / DEG).toBeCloseTo(16, 6);
+    expect(settleAt(close, 0, 120)[1] / DEG).toBeCloseTo(-11, 6);
+    close.hook.unmount();
+    const far = mount();
+    window.dispatchEvent(turned(0));
+    far.frames.tick(16);
+    expect(settleAt(far, -40, 90)[0] / DEG).toBeCloseTo(12, 6);
+  });
+
+  it('a cap that narrows under a held turn eases the view in (tau 80 ms) with no step past 1.5 deg a 33 ms frame, never a jump', () => {
+    let cap = { yaw: 16, pitch: 11 };
+    const m = mount(true, 'event', () => cap);
+    window.dispatchEvent(turned(0));
+    m.frames.tick(16);
+    expect(settleAt(m, -40, 90)[0] / DEG).toBeCloseTo(16, 6);
+    cap = { yaw: 12, pitch: 8 };
+    let prev = 16;
+    for (let i = 0; i < 30; i++) {
+      window.dispatchEvent(turned(40));
+      m.frames.tick(33);
+      const y = m.set.mock.calls.at(-1)![0] / DEG;
+      expect(prev - y).toBeLessThan(1.5);
+      expect(y).toBeLessThanOrEqual(prev + 1e-9);
+      prev = y;
+    }
+    expect(prev).toBeCloseTo(12, 6);
+  });
+
+  it('a fold under a held turn: z stays but the opening view moves, so the cap moves about 1.26 deg; the view eases under 0.5 deg a 33 ms frame', () => {
+    // the eye held at the cover's opening distance (12 deg there); unfolded, the open panel's opening is further away
+    const coverOpen = freeSceneOf({ frame: COVER, wall: KLINGSBO_WALL }).base.z;
+    const panelOpen = freeSceneOf({ frame: OPEN, wall: KLINGSBO_WALL }).base.z;
+    expect(panelOpen - coverOpen).toBeGreaterThan(700);
+    let openMm = coverOpen;
+    const m = mount(true, 'event', () => tiltCaps(coverOpen, openMm));
+    window.dispatchEvent(turned(0));
+    m.frames.tick(16);
+    expect(settleAt(m, -40, 90)[0] / DEG).toBeCloseTo(12, 6);
+    const across = (to: number) => {
+      openMm = to;
+      let prev = m.set.mock.calls.at(-1)![0] / DEG;
+      let maxStep = 0;
+      for (let i = 0; i < 30; i++) {
+        window.dispatchEvent(orientation(-40, 90, 0));
+        m.frames.tick(33);
+        const y = m.set.mock.calls.at(-1)![0] / DEG;
+        maxStep = Math.max(maxStep, Math.abs(y - prev));
+        prev = y;
+      }
+      return { maxStep, end: prev };
+    };
+    const unfold = across(panelOpen);
+    expect(unfold.end).toBeGreaterThan(13.2);
+    expect(unfold.end).toBeCloseTo(tiltCaps(coverOpen, panelOpen).yaw, 6);
+    expect(unfold.maxStep).toBeLessThan(0.5);
+    const fold = across(coverOpen);
+    expect(fold.end).toBeCloseTo(12, 6);
+    expect(fold.maxStep).toBeLessThan(0.5);
   });
 });
 

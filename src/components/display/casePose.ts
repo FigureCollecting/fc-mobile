@@ -98,10 +98,18 @@ export const BUDGET_YAW_STEP = 0.25 * DEG;
 /** NAV-1A (b): how far apart the yaws budgetCone asks on its way out to the hard limit are (radians). */
 export const BUDGET_PROBE_STEP = 5 * DEG;
 
+/**
+ * NAV-1218 Y1 (Ross 12-18, NAV-YAW-RANGE c: "range reduced a bit more, perhaps 10-25% less, so it is harder to reach the
+ * acrylic effect"): the free look's yaw cone (soft and hard) at this share of rulings S8's. Yaw only: pitch (PITCH) is not
+ * cut. Applied once, in yawLimits, before the Classic cap; the budget cone narrows it further, as before.
+ */
+export const FREE_LOOK_RANGE = 0.8;
+
 /** Rulings S8: how far the eye may turn either way. `classicCapRad`: the drawn-cabinet cap (yawCapRad), in Classic. */
 export function yawLimits(hFovRad: number, classicCapRad?: number): { soft: number; hard: number } {
-  let soft = Math.min(45 * DEG, Math.max(20 * DEG, 70 * DEG - hFovRad / 2));
-  let hard = Math.min(soft + 15 * DEG, 60 * DEG);
+  const s8 = Math.min(45 * DEG, Math.max(20 * DEG, 70 * DEG - hFovRad / 2));
+  let soft = s8 * FREE_LOOK_RANGE;
+  let hard = Math.min(s8 + 15 * DEG, 60 * DEG) * FREE_LOOK_RANGE;
   if (classicCapRad !== undefined) {
     hard = Math.min(hard, classicCapRad);
     soft = Math.min(soft, hard);

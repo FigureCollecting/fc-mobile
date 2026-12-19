@@ -293,3 +293,35 @@ describe('the cone is worked out once per pose at rest, not each sample', () => 
     expect(p.yaw).toBeCloseTo(m.drawn().yaw, 9);
   });
 });
+
+describe('NAV-1218 Y2: the tilt\'s caps by where the eye stands (tiltCaps), the opening view = the framing\'s distance', () => {
+  const near = (c: { yaw: number; pitch: number }, yaw: number, pitch: number) => {
+    expect(c.yaw).toBeCloseTo(yaw, 9);
+    expect(c.pitch).toBeCloseTo(pitch, 9);
+  };
+
+  it('at the framing (nothing held): today\'s 12 / 8; held at 500 mm or closer: 16 / 11; half way in: 14 / 9.5', () => {
+    const m = mount();
+    const p0 = poseOf(m.ref.current.base);
+    expect(p0.z).toBeGreaterThan(1000);
+    near(m.fc().tiltCaps(), 12, 8);
+    act(() => m.fc().hold({ ...p0, z: 500 }));
+    near(m.fc().tiltCaps(), 16, 11);
+    act(() => m.fc().hold({ ...p0, z: 350 }));
+    near(m.fc().tiltCaps(), 16, 11);
+    act(() => m.fc().hold({ ...p0, z: (p0.z + 500) / 2 }));
+    near(m.fc().tiltCaps(), 14, 9.5);
+    // backed off past the framing: never under today's caps
+    act(() => m.fc().hold({ ...p0, z: p0.z + 1500 }));
+    near(m.fc().tiltCaps(), 12, 8);
+  });
+
+  it('Y4: up close, a 16 deg offset is drawn whole (the cut free cone still holds it) on the framing\'s lens', () => {
+    const m = mount();
+    const p0 = poseOf(m.ref.current.base);
+    act(() => m.fc().hold({ ...p0, z: 500 }));
+    expect(m.fc().tiltSet(16 * DEG, 0)).toBe(false);
+    expect(m.fc().tiltSet(16 * DEG, 0)).toBe(true);
+    expect(m.drawn().yaw - p0.yaw).toBeCloseTo(16 * DEG, 6);
+  });
+});

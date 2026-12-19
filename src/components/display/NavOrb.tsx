@@ -16,7 +16,7 @@ import { Style } from '../../styles/Style';
 import { hapticLight } from '../../utils/haptics';
 import type { TiltDrive } from '../../stores/jog';
 import { useTiltStore } from '../../stores/tilt';
-import { askTilt, probeTilt } from '../../sensors/relativeOrientation';
+import { TILT, askTilt, probeTilt } from '../../sensors/relativeOrientation';
 import { useTiltLook } from '../../sensors/useTiltLook';
 import { DEPTH_RAIL_PX, NAV_EDGE_PX, NAV_OPACITY, ORB_GLOBE, ORB_PALE, ORB_PX, ORB_TEAL } from './navTuning';
 
@@ -29,6 +29,8 @@ const SHOWS_NOTHING = () => {};
 const PHONE_TIP_DEG = 15;
 
 const LABEL = { off: 'Tilt to look: off', on: 'Tilt to look: on', denied: "Tilt to look isn't available on this device" } as const;
+/** NAV-1218 Y5: what tilting does and how far it peeks (TILT's caps: close up, and from the opening view back). */
+const HINT = `Tap: tilt to look on or off (peeks up to about ${TILT.closeYawCapDeg}° close up, ${TILT.yawCapDeg}° from further back). Hold (or R): recenter.`;
 const REASON = 'Motion access was refused or the motion sensor stopped. On iPhone it is asked again once this site\'s data is cleared.';
 
 export function NavOrb({ tilt }: { tilt: TiltDrive }) {
@@ -93,7 +95,7 @@ export function NavOrb({ tilt }: { tilt: TiltDrive }) {
       aria-disabled={denied || undefined}
       aria-label={denied ? LABEL.denied : on ? LABEL.on : LABEL.off}
       aria-keyshortcuts="R"
-      title={denied ? REASON : 'Tap: tilt to look on or off. Hold (or R): recenter.'}
+      title={denied ? REASON : HINT}
       onClick={toggle}
       onPointerDown={(e) => {
         // a new press: a hold that recentered and was lifted with no click (a touch long-press sends none) swallows nothing

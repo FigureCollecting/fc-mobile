@@ -995,8 +995,10 @@ async function unfold(page: Page, panel: { width: number; height: number }) {
  * ceiling on the way to the hard yaw. The safety net stopped the turn there; now the scene is drawn coarser to fit
  * (sceneFit) and the full turn is kept, as on every other side, where (a) is enough. Measured on the Fold8's panels:
  * re-culled at the hard yaw at the opening's px per mm, only this side passes 3 viewports. `${panel} ${wall} ${side}`.
+ * NAV-1218 Y1: with the free cone cut to 0.8 (fold8-cover's hard yaw about 40 deg, was 55), no side needs it any more:
+ * 'fold8-cover spike wall right' now keeps the opening's px per mm at its hard yaw (measured 12-18).
  */
-const FIT_COARSENS = new Set<string>(['fold8-cover spike wall right']);
+const FIT_COARSENS = new Set<string>([]);
 
 for (const panel of FOLD8) {
   for (const wall of DENSE) {

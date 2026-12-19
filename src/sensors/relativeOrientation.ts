@@ -16,9 +16,10 @@ export type Quat = readonly [number, number, number, number];
 
 /**
  * Plan section 3 (starting values, to tune on the Fold): 1 deg of the device is 0.6 deg of the camera past a 1 deg dead
- * zone, capped at 12 deg of yaw and 8 of pitch; smoothed exponentially (tau, ms); the sensor's rate; the first sample's
- * wait. The camera's own cone still bounds the sum.
- * - yawCapDeg: the ONE place the yaw cap lives (NAV-YAW-RANGE, open with Ross: his answer is this number).
+ * zone, capped (12 deg of yaw and 8 of pitch at the opening view, up to 16 and 11 up close: see below); smoothed
+ * exponentially (tau, ms); the sensor's rate; the first sample's wait. The camera's own cone still bounds the sum.
+ * - yawCapDeg, pitchCapDeg: the caps at the opening view and further back (NAV-1218 Y2). closeYawCapDeg,
+ *   closePitchCapDeg: the caps at closeMm (mm from the cabinet fronts) or nearer; tiltCaps eases between them.
  * - leakTauMs (NAV-1127 N5): the heading drift leak's time constant. Inside the dead zone the neutral's heading eases to
  *   the phone's, so a still phone's drift of d deg/s settles at d x tau (10 s: 0.05 deg/s settles at 0.5 deg, inside the
  *   1 deg dead zone; drift up to deadDeg / tau = 0.1 deg/s never moves the view). Retune from H0 (D9). Faster drift is
@@ -31,6 +32,9 @@ export const TILT = {
   deadDeg: 1,
   yawCapDeg: 12,
   pitchCapDeg: 8,
+  closeYawCapDeg: 16,
+  closePitchCapDeg: 11,
+  closeMm: 500,
   tauMs: 80,
   hz: 30,
   firstSampleMs: 1000,
@@ -141,14 +145,32 @@ export function screenRoll(neutral: Quat, now: Quat): number {
   return Math.atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z)) / RAD;
 }
 
-/** The device's turn (deg) as the camera's offset (deg): the dead zone taken off its edge, the gain, the caps. */
-export function shapeTilt(look: { yaw: number; pitch: number }): { yaw: number; pitch: number } {
+/** The tilt's caps (deg): how far it may turn the view sideways (yaw) and up or down (pitch). */
+export type TiltCaps = { yaw: number; pitch: number };
+
+/**
+ * NAV-1218 Y2 (Ross 12-18, NAV-YAW-RANGE c, "only moderately adaptive ... a little more look ability esp up close"): the
+ * caps by the eye's distance from the cabinet fronts (`zMm`) and the opening view's (`openMm`, the framing's): the close
+ * caps at TILT.closeMm or nearer, today's at the opening view or further, linear between. A distance that is no number,
+ * or an opening view with no room for the ramp, keeps today's caps past closeMm.
+ */
+export function tiltCaps(zMm: number, openMm: number): TiltCaps {
+  const far = { yaw: TILT.yawCapDeg, pitch: TILT.pitchCapDeg };
+  if (!Number.isFinite(zMm) || !Number.isFinite(openMm)) return far;
+  if (zMm <= TILT.closeMm) return { yaw: TILT.closeYawCapDeg, pitch: TILT.closePitchCapDeg };
+  if (openMm <= TILT.closeMm || zMm >= openMm) return far;
+  const t = (openMm - zMm) / (openMm - TILT.closeMm);
+  return { yaw: far.yaw + (TILT.closeYawCapDeg - far.yaw) * t, pitch: far.pitch + (TILT.closePitchCapDeg - far.pitch) * t };
+}
+
+/** The device's turn (deg) as the camera's offset (deg): the dead zone taken off its edge, the gain, the caps (TILT's when none given). */
+export function shapeTilt(look: { yaw: number; pitch: number }, caps?: TiltCaps): { yaw: number; pitch: number } {
   const shape = (d: number, cap: number) => {
     if (!Number.isFinite(d)) return 0;
     const past = Math.max(0, Math.abs(d) - TILT.deadDeg) * TILT.gain;
     return past === 0 ? 0 : Math.sign(d) * Math.min(cap, past);
   };
-  return { yaw: shape(look.yaw, TILT.yawCapDeg), pitch: shape(look.pitch, TILT.pitchCapDeg) };
+  return { yaw: shape(look.yaw, caps?.yaw ?? TILT.yawCapDeg), pitch: shape(look.pitch, caps?.pitch ?? TILT.pitchCapDeg) };
 }
 
 /** The offset shown moved toward the one asked for over `dtMs` (exponential, TILT.tauMs); within 0.01 deg it lands. */

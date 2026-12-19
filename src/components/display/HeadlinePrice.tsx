@@ -1,12 +1,17 @@
+import { Fragment } from 'preact';
 import type { Headline } from '../../prices/headline';
-import { headlineLabel, headlineParts } from '../../prices/priceText';
+import { headlineLabel, headlineWords } from '../../prices/priceText';
 
-/** The price as drawn, its two parts each kept whole, so a narrow place breaks the line between them and not inside an amount. */
+/** The price as drawn, each word kept whole, so a narrow place breaks the line between words and never inside an amount. */
 export function PriceParts({ price }: { price: Headline }) {
-  const [first, second] = headlineParts(price);
   return (
     <>
-      <span style={{ whiteSpace: 'nowrap' }}>{first}</span> <span style={{ whiteSpace: 'nowrap' }}>{second}</span>
+      {headlineWords(price).map((word, i) => (
+        <Fragment key={i}>
+          {i > 0 && ' '}
+          <span style={{ whiteSpace: 'nowrap' }}>{word}</span>
+        </Fragment>
+      ))}
     </>
   );
 }

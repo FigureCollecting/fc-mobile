@@ -16,6 +16,7 @@ import { useBrokenImages } from '../../hooks/useBrokenImages';
 import { priceOf } from '../../prices/headline';
 import { headlineLabel } from '../../prices/priceText';
 import { PriceParts } from './HeadlinePrice';
+import { priceFits, tileMeasure } from './priceFit';
 
 const ROW_GAP_PX = 2;
 
@@ -46,6 +47,8 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
   // An image that fails to load is drawn as the placeholder plate (ADDR-1), never a blank tile.
   const images = useBrokenImages();
   const shownUrl = (f: Figure): string | undefined => (images.broken(f.imageUrl) ? undefined : f.imageUrl);
+  // HL-APP: the tile price's font as this page draws it now (large text included), for priceFits
+  const measure = tileMeasure();
 
   // Virtualize by ROW against the app's own page scroll container — not a
   // nested scrollbox — so collections of 1000+ figures stay smooth. Falls
@@ -92,7 +95,9 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
               const local = localOf(item.figure);
               // HL-APP: the lowest price, over the name: both stand on the tile's bottom edge, so a price that comes or goes moves neither
               const price = priceOf(item.figure);
-              const priceLine = price !== undefined && (
+              // drawn only where each word fits whole (priceFit.ts); spoken either way
+              const unfit = price !== undefined && !priceFits(price, item.w, measure);
+              const priceLine = price !== undefined && !unfit && (
                 <span class="jrows__price">
                   <PriceParts price={price} />
                 </span>
@@ -110,6 +115,7 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                   data-index={item.index}
                   data-sync={local?.sync}
                   data-quantity={local === undefined ? undefined : quantity}
+                  data-price-fit={unfit ? 'no' : undefined}
                   aria-describedby={queuedId === undefined ? badgeId : `${badgeId} ${queuedId}`}
                   aria-pressed={isSelected === undefined ? undefined : isSelected(item.figure)}
                   onClick={onSelect ? () => onSelect(item.figure, item.index) : undefined}
@@ -125,7 +131,7 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                       {item.figure.manufacturer && <span class="jrows__plate-mfr">{item.figure.manufacturer}</span>}
                     </span>
                   )}
-                  {(labels || price !== undefined) && shownUrl(item.figure) && (
+                  {(labels || priceLine) && shownUrl(item.figure) && (
                     <span class="jrows__caption" aria-hidden="true">
                       {priceLine}
                       {labels && <span class="jrows__caption-name">{item.figure.name}</span>}
@@ -235,7 +241,6 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
           line-height: 1.25;
           text-align: left;
           color: var(--text-primary);
-          font-variant-numeric: tabular-nums;
         }
 
         .jrows__caption .jrows__price {
@@ -252,7 +257,9 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
           overflow: hidden;
         }
 
+        /* the maker keeps its line: in a plate taller than its tile only the name gives up lines (to the price) */
         .jrows__plate-mfr {
+          flex: none;
           font-size: var(--font-2xs);
           color: var(--text-tertiary);
           white-space: nowrap;

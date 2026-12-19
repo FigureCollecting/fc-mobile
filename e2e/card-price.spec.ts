@@ -15,29 +15,57 @@ test.beforeEach(({}, testInfo) => {
 const SIZES = [...CASE_VIEWPORTS.filter((v) => ['android', 'fold8-cover', 'fold8-open'].includes(v.name)), { name: 'desktop', width: 1440, height: 900 }];
 const LONG_NAME = 'Hatsune Miku: Deep Sea Girl, the Tenth Anniversary Reissue with the Illuminated Base';
 
-async function open(page: Page, size: { width: number; height: number }, query: string) {
+async function open(page: Page, size: { width: number; height: number }, query: string, large = false) {
   await page.addInitScript(() => {
     localStorage.setItem('onboarding_complete', '1');
     localStorage.setItem('fc-fixture-mode', 'on');
   });
+  // large text from the first frame, as a phone's text size setting gives it: the tiles measure their price as they draw
+  if (large) {
+    await page.addInitScript(() => {
+      new MutationObserver((_, watch) => {
+        if (document.documentElement === null) return;
+        document.documentElement.style.fontSize = '24px';
+        watch.disconnect();
+      }).observe(document, { childList: true });
+    });
+  }
   await page.clock.install({ time: new Date('2026-12-19T18:00:00Z') });
   await page.setViewportSize(size);
   await page.goto(`/?layout=rows&fxprice=1&${query}`);
-  await page.waitForSelector('.jrows__price');
+  await page.waitForSelector('.jrows__item');
   await page.evaluate(() => document.fonts.ready);
 }
 
-/** Where each tile and each name in it stands, by the tile's place in the list. */
+/** How many tiles speak a price with this amount in it (drawn or not). */
+const spoken = (page: Page, amount: string) => page.locator('.jrows__item .sr-only', { hasText: amount }).count();
+
+/**
+ * What must stay put, by the tile's place in the list: the tile, its maker and its caption name whole, and a plate name's
+ * bottom edge and width. A plate name's top is not held: in a plate too short for a long name and the price (large text),
+ * the name gives up lines to the price, by design; `nameHeights` counts the plates where that happened.
+ */
 const boxes = (page: Page) =>
-  page.evaluate(() =>
-    [...document.querySelectorAll<HTMLElement>('.jrows__item')].map((tile) => ({
-      index: tile.dataset['index'],
-      boxes: [tile, ...tile.querySelectorAll('.jrows__plate-name, .jrows__plate-mfr, .jrows__caption-name, .jrows__caption-mfr')].map((e) => {
-        const b = e.getBoundingClientRect();
-        return [b.x, b.y, b.width, b.height].map((n) => Math.round(n * 10) / 10);
-      }),
-    })),
-  );
+  page.evaluate(() => {
+    const r = (n: number) => Math.round(n * 10) / 10;
+    const box = (e: Element) => {
+      const b = e.getBoundingClientRect();
+      return [b.x, b.y, b.width, b.height].map(r);
+    };
+    return [...document.querySelectorAll<HTMLElement>('.jrows__item')].map((tile) => {
+      const plateName = tile.querySelector('.jrows__plate-name')?.getBoundingClientRect();
+      return {
+        index: tile.dataset['index'],
+        tile: box(tile),
+        makers: [...tile.querySelectorAll('.jrows__plate-mfr, .jrows__caption-mfr')].map(box),
+        captionNames: [...tile.querySelectorAll('.jrows__caption-name')].map(box),
+        plateName: plateName === undefined ? null : [plateName.x, plateName.bottom, plateName.width].map(r),
+        plateNameHeight: plateName === undefined ? null : r(plateName.height),
+      };
+    });
+  });
+
+const held = (list: Awaited<ReturnType<typeof boxes>>) => list.map(({ plateNameHeight: _h, ...rest }) => rest);
 
 /** What is wrong with the prices as drawn: an amount on two lines, one past its tile, or one over the name. */
 const faults = (page: Page) =>
@@ -46,6 +74,11 @@ const faults = (page: Page) =>
     for (const tile of document.querySelectorAll<HTMLElement>('.jrows__item')) {
       const t = tile.getBoundingClientRect();
       const name = tile.querySelector('.jrows__plate-name, .jrows__caption-name')?.getBoundingClientRect();
+      const line = tile.querySelector('.jrows__price');
+      if (line !== null) {
+        const b = line.getBoundingClientRect();
+        if (b.left < t.left - 0.5 || b.right > t.right + 0.5) out.push(`${tile.dataset['index']} "${line.textContent}": the line leaves its tile`);
+      }
       for (const part of tile.querySelectorAll<HTMLElement>('.jrows__price > span')) {
         const b = part.getBoundingClientRect();
         const at = `${tile.dataset['index']} "${part.textContent}" in ${Math.round(t.width)} x ${Math.round(t.height)}`;
@@ -67,22 +100,26 @@ const VARIANTS = [
 for (const size of SIZES) {
   for (const v of VARIANTS) {
     test(`${size.name}, ${v.name}: the prices are whole and clear of the names, and one that runs out moves nothing`, async ({ page }) => {
-      await open(page, size, v.query);
-      await page.evaluate(
-        ([long, large]) => {
-          if (large) document.documentElement.style.fontSize = '24px';
-          if (long) for (const n of document.querySelectorAll('.jrows__plate-name')) n.textContent = long as string;
-        },
-        [v.long ? LONG_NAME : '', v.large] as const,
-      );
+      await open(page, size, v.query, v.large);
+      if (v.long) await page.evaluate((long) => document.querySelectorAll('.jrows__plate-name').forEach((n) => (n.textContent = long)), LONG_NAME);
       expect(await faults(page)).toEqual([]);
+      // a tile too narrow for a whole amount draws none and still speaks it; counted for the report
+      const unfit = page.locator('.jrows__item[data-price-fit="no"]');
+      for (const tile of await unfit.all()) await expect(tile.locator('.sr-only')).toContainText(/about [\d,.]+ US dollars/);
+      const tiles = await page.locator('.jrows__item').count();
+      test.info().annotations.push({ type: 'tiles without a drawn price', description: `${await unfit.count()} of ${tiles}` });
+      await expect(page.locator('.jrows__price').first()).toBeVisible();
       const before = await boxes(page);
-      const shown = await page.locator('.jrows__price', { hasText: '$42.50' }).count();
-      expect(shown).toBeGreaterThan(0);
+      expect(await spoken(page, '42.50')).toBeGreaterThan(0);
       await page.clock.fastForward('01:00:01');
+      await expect.poll(() => spoken(page, '42.50')).toBe(0);
       await expect(page.locator('.jrows__price', { hasText: '$42.50' })).toHaveCount(0);
-      await expect(page.locator('.jrows__price', { hasText: '$85.33' }).first()).toBeVisible();
-      expect(await boxes(page)).toEqual(before);
+      expect(await spoken(page, '85.33')).toBeGreaterThan(0);
+      const after = await boxes(page);
+      expect(held(after)).toEqual(held(before));
+      const grew = after.filter((b, i) => b.plateNameHeight !== before[i]!.plateNameHeight).length;
+      test.info().annotations.push({ type: 'plate names that took back lines', description: `${grew} of ${tiles}` });
+      if (!v.long) expect(grew).toBe(0);
     });
   }
 }

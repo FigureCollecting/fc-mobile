@@ -42,12 +42,12 @@ export const moneyLabel = (m: Money, locale = LOCALE): string => moneyWith(m, lo
 
 const usd = (amount: string): Money => ({ amount, currency: 'USD' });
 
-/** HL-APP: the card's price in its two parts, each to be kept on one line: `from`, `≈ $85.33`; a range `≈ $85.33`, `to $129.99`. */
-export const headlineParts = (h: Headline): [string, string] =>
-  h.usdTo === undefined ? ['from', `≈ ${formatMoney(usd(h.usdFrom))}`] : [`≈ ${formatMoney(usd(h.usdFrom))}`, `to ${formatMoney(usd(h.usdTo))}`];
+/** HL-APP: the card's price word by word; a line may break between words, never inside an amount. */
+export const headlineWords = (h: Headline): string[] =>
+  h.usdTo === undefined ? ['from', '≈', formatMoney(usd(h.usdFrom))] : ['≈', formatMoney(usd(h.usdFrom)), 'to', formatMoney(usd(h.usdTo))];
 
 /** The card's price as it reads: `from ≈ $85.33`, `≈ $85.33 to $129.99`. */
-export const headlineText = (h: Headline): string => headlineParts(h).join(' ');
+export const headlineText = (h: Headline): string => headlineWords(h).join(' ');
 
 /** The card's price as it is spoken: `from about 85.33 US dollars`. */
 export const headlineLabel = (h: Headline): string =>

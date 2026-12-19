@@ -4,12 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { create } from '@bufbuild/protobuf';
 import { PriceHeadlineSchema, ProductCardSchema, type PriceHeadline, type ProductCard } from '@figurecollecting/fc-api-contract';
 import { CARD_SCHEMA_VERSION, type ProductRecord } from '../../storage/records';
-import { PRODUCT_BATCH } from '../../sync/engine';
+import { PRODUCT_BATCH, PRODUCT_TTL_JITTER_MS, PRODUCT_TTL_MS } from '../../sync/engine';
 import { headOf, rig, seedCopies } from '../../sync/__tests__/engineSupport';
 import { OTHER_DEVICE, openStore } from '../../sync/__tests__/harness';
 import { H, O, copy } from '../../sync/__tests__/viewFixtures';
 import { buildFigures, figureOf, type FigureInputs } from '../figures';
-import { seedPrice } from './seedFigures';
+import { instant, seedPrice } from './seedFigures';
 
 const card = (priceHeadline?: PriceHeadline): ProductCard =>
   create(ProductCardSchema, { headId: H[0], requestedAs: [{ ref: { case: 'headId', value: H[0] } }], ...(priceHeadline === undefined ? {} : { priceHeadline }) });
@@ -55,6 +55,24 @@ describe('cards stored before the price', () => {
     await r.engine.trigger('manual');
     expect(r.server.count('getProducts') - before).toBe(2);
     expect((await r.store.listProducts()).every((p) => p.card_schema === CARD_SCHEMA_VERSION)).toBe(true);
+  });
+
+  it('an expired price alone does not make a card due: it waits for the card\'s own refresh', async () => {
+    const r = await rig();
+    seedCopies(r.server, 1);
+    // run out by the engine's clock and by the real one
+    const now = Math.min(r.clock.wallMs(), Date.now());
+    const expired = create(PriceHeadlineSchema, { ...seedPrice('85.33'), asOf: instant(now - 2 * 60_000), freshUntil: instant(now - 60_000) });
+    r.server.products.set(headOf(0), create(ProductCardSchema, { headId: headOf(0), requestedAs: [{ ref: { case: 'headId', value: headOf(0) } }], priceHeadline: expired }));
+    await r.engine.trigger('start');
+    expect((await r.store.getProduct(headOf(0)))?.card.priceHeadline?.freshUntil).toBe(expired.freshUntil);
+    expect(r.server.count('getProducts')).toBe(1);
+    r.clock.advance(60_000);
+    await r.engine.trigger('manual');
+    expect(r.server.count('getProducts')).toBe(1);
+    r.clock.advance(PRODUCT_TTL_MS + PRODUCT_TTL_JITTER_MS);
+    await r.engine.trigger('manual');
+    expect(r.server.count('getProducts')).toBe(2);
   });
 
   it('another account on the device holds none of the first one\'s cards, so none of its prices', async () => {

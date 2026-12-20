@@ -285,6 +285,9 @@ test('a photo with no cut-out chosen in the Photos sheet stands in the case as i
   const sheet = page.getByRole('dialog', { name: 'Photos' });
   await expect(sheet).toBeVisible();
   await atRest(sheet);
+  // PHOTOS-PEEK-USE: it opens on its strip; raised, so the note under the photos is on the screen
+  await tap(page, sheet.getByRole('button', { name: 'Show all photos' }));
+  await atRest(sheet);
   const tiles = sheet.getByRole('button', { name: /^Photo \d/ });
   await expect(tiles).toHaveCount(3);
   await expect(tiles.nth(0)).toHaveAttribute('aria-label', 'Photo 1 of 3, the default, in use');

@@ -30,6 +30,7 @@ beforeEach(() => {
     typeof localSession.value
   >;
   photosOf.data = { photos: FIVE, refreshFailed: false };
+  photosOf.isLoading = false;
   scrolled = [];
   Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
     scrolled.push(this);
@@ -126,6 +127,8 @@ describe('PhotosSheet: next and previous', () => {
 
   it('a short or an upright move on the picture behind is no swipe; a tap there still closes the sheet', () => {
     const { onAim, onClose } = open();
+    // re-pinned for PHOTOS-PEEK-USE: it opens at the strip, where a tap behind it closes nothing; raised first
+    fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
     fireEvent.pointerDown(backdrop(), { pointerId: 3, clientX: 200, clientY: 300, button: 0 });
     fireEvent.pointerUp(backdrop(), { pointerId: 3, clientX: 230, clientY: 300, button: 0 });
     fireEvent.pointerDown(backdrop(), { pointerId: 4, clientX: 200, clientY: 300, button: 0 });
@@ -158,13 +161,16 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
   }
   const PEEK_Y = 500 - 200 - 12;
 
-  it('its handle lowers it to the strip and raises it again, by tap and by key; at the strip a tap on the picture does not close it', async () => {
+  // re-pinned for PHOTOS-PEEK-USE: it opens at the strip now, so the handle raises it first, then lowers it again
+  it('its handle raises it from the strip and lowers it again, by tap and by key; at the strip a tap on the picture does not close it', async () => {
     laidOut();
     const user = userEvent.setup();
     const { onClose } = open();
+    await user.click(screen.getByRole('button', { name: 'Show all photos' }));
     const handle = screen.getByRole('button', { name: 'Show the large picture' });
     expect(handle).toHaveAttribute('aria-expanded', 'true');
     expect(sheet().dataset.detent).toBe('all');
+    await waitFor(() => expect(['none', 'translateY(0px)']).toContain(sheet().style.transform));
     await user.click(handle);
     expect(sheet().dataset.detent).toBe('peek');
     await waitFor(() => expect(sheet().style.transform).toBe(`translateY(${PEEK_Y}px)`));
@@ -190,6 +196,8 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     const grid = document.querySelector<HTMLElement>('.photos-sheet__grid')!;
     const heard = vi.fn();
     body.addEventListener('touchmove', heard);
+    // re-pinned for PHOTOS-PEEK-USE: it opens at the strip, so it is raised first
+    await user.click(screen.getByRole('button', { name: 'Show all photos' }));
     // all up, the grid scrolls with the body: its moves reach the sheet whichever way they go
     fireEvent.touchStart(grid, { touches: [{ clientX: 100, clientY: 50 }] });
     fireEvent.touchMove(grid, { touches: [{ clientX: 60, clientY: 48 }] });
@@ -206,11 +214,233 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     expect(heard).toHaveBeenCalledTimes(3);
   });
 
+  // PHOTOS-PEEK-USE (Ross 12-19: "image card should default to single row view vs multi, since that covers more of the image ...
+  // Also the 1 row of images doesn't have the Use this image button at all"): it opens at the strip, Use for me in its head
+  describe('it opens at the strip, "Use for me" in its head', () => {
+    const head = () => document.querySelector<HTMLElement>('.photos-sheet__head')!;
+
+    /** As a browser lays it out: all up 500 px; at the strip only as tall as its head and one row (the e2e found it opened all up). */
+    function laidOutByDetent() {
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        if (!this.classList.contains('photos-sheet')) return 0;
+        return this.dataset.detent === 'peek' ? 200 + 12 : 500;
+      });
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        return { top: 0, bottom: this.classList.contains('photos-sheet__tile') ? 200 : 0 } as DOMRect;
+      });
+    }
+
+    it('opens at the strip when the strip is all the sheet there is (nothing below it to slide away); its handle still raises and lowers it', async () => {
+      laidOutByDetent();
+      open();
+      await waitFor(() => expect(sheet().dataset.detent).toBe('peek'));
+      expect(screen.getByRole('button', { name: 'Show all photos' })).toHaveAttribute('aria-expanded', 'false');
+      // the handle still raises it, and lowers it again to the strip
+      fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+      expect(sheet().dataset.detent).toBe('all');
+      fireEvent.click(screen.getByRole('button', { name: 'Show the large picture' }));
+      expect(sheet().dataset.detent).toBe('peek');
+    });
+
+    // review S3: at the strip the sheet can be the strip and nothing more; a drag down there must not tie with all up
+    it('a drag down on its handle at the strip leaves it at the strip, short or long; a drag up raises it', async () => {
+      laidOutByDetent();
+      open();
+      expect(sheet().dataset.detent).toBe('peek');
+      // opened, it comes to rest near the top (it rises from below the screen)
+      await waitFor(() => expect(sheet().style.transform).toMatch(/^(none|translateY\([0-2]px\))$/));
+      const handle = sheet().querySelector<HTMLElement>('.photos-sheet__handle')!;
+      const pointer = (type: string, clientY: number) => new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: 'touch', button: 0, clientY });
+      const drag = (from: number, to: number) => {
+        act(() => {
+          handle.dispatchEvent(pointer('pointerdown', from));
+          window.dispatchEvent(pointer('pointermove', from + Math.sign(to - from) * 10));
+          window.dispatchEvent(pointer('pointermove', to));
+          window.dispatchEvent(pointer('pointerup', to));
+        });
+      };
+      // from that rest a drag up raises it
+      drag(100, 20);
+      expect(sheet().dataset.detent).toBe('all');
+      // lowered again by its handle; from there a drag down, short or long, leaves it at the strip (wherever it stands, the
+      // strip's detent is the nearer: with the two detents tied at 0, as without the 2 px, it would rise all up)
+      fireEvent.click(handle);
+      expect(sheet().dataset.detent).toBe('peek');
+      drag(100, 130);
+      expect(sheet().dataset.detent).toBe('peek');
+      drag(100, 400);
+      expect(sheet().dataset.detent).toBe('peek');
+      // and rests on the strip's own detent, 2 px down (nothing below the strip to slide away)
+      await waitFor(() => expect(sheet().style.transform).toBe('translateY(2px)'));
+    });
+
+    // review S4: the guard matters only when the photos go and come back within one opening (a refresh, another head)
+    it('raised by the member, it stays up when its photos go (loading again) and come back', () => {
+      laidOutByDetent();
+      const { rerender, onClose, onAim } = open();
+      expect(sheet().dataset.detent).toBe('peek');
+      fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+      expect(sheet().dataset.detent).toBe('all');
+      photosOf.data = undefined;
+      photosOf.isLoading = true;
+      act(() => rerender(<PhotosSheet figure={{ ...figure }} open onClose={onClose} onAim={onAim} />));
+      expect(screen.getByText('Loading photos')).toBeInTheDocument();
+      photosOf.data = { photos: FIVE, refreshFailed: false };
+      photosOf.isLoading = false;
+      act(() => rerender(<PhotosSheet figure={{ ...figure }} open onClose={onClose} onAim={onAim} />));
+      expect(tiles()).toHaveLength(5);
+      expect(sheet().dataset.detent).toBe('all');
+    });
+
+    // review S2: fourteen photos, the twelfth in use; the strip opens on it, not on photos 1-5 (instant, no smooth scroll)
+    it('the strip opens with the photo in use in view along it', async () => {
+      // a photo's address names its bytes' hex digest: fourteen hex characters
+      const FOURTEEN = [...'0123456789abcd'].map((c, i) => photo(c, i === 0));
+      photosOf.data = { photos: FOURTEEN, refreshFailed: false };
+      const { setPhotoChoice } = await import('../../../media/photoChoice');
+      setPhotoChoice('user-a', HEAD, url('b'));
+      // a strip 420 px wide; tile i stands at 80 i along it, less what the strip has scrolled
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        if (!this.classList.contains('photos-sheet')) return 0;
+        return this.dataset.detent === 'peek' ? 212 : 500;
+      });
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const grid = document.querySelector('.photos-sheet__grid');
+        if (this === grid) return { top: 100, bottom: 200, left: 0, right: 420 } as DOMRect;
+        if (this.classList.contains('photos-sheet__tile')) {
+          const left = [...grid!.children].indexOf(this) * 80 - grid!.scrollLeft;
+          return { top: 100, bottom: 200, left, right: left + 72 } as DOMRect;
+        }
+        return { top: 0, bottom: 0, left: 0, right: 0 } as DOMRect;
+      });
+      open();
+      await waitFor(() => expect(sheet().dataset.detent).toBe('peek'));
+      const inUse = tiles()[11]!;
+      expect(inUse).toHaveAttribute('aria-label', 'Photo 12 of 14, in use');
+      expect(inUse).toHaveAttribute('aria-pressed', 'true');
+      const t = inUse.getBoundingClientRect();
+      expect(t.left, 'its left edge in the strip').toBeGreaterThanOrEqual(0);
+      expect(t.right, 'its right edge in the strip').toBeLessThanOrEqual(420);
+      // no smooth scroll on open: the strip is set, not animated
+      expect(scrolled).toEqual([]);
+      // scrolled on past it, then raised and lowered again: back in view from the other side
+      const strip = document.querySelector<HTMLElement>('.photos-sheet__grid')!;
+      strip.scrollLeft = 1000;
+      fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Show the large picture' }));
+      expect(sheet().dataset.detent).toBe('peek');
+      const back = inUse.getBoundingClientRect();
+      expect(back.left, 'its left edge in the strip again').toBe(0);
+      expect(back.right).toBeLessThanOrEqual(420);
+    });
+
+    // review S1: at 130 % text the X kept its 36 px only if it may not shrink beside Use for me (which may not either)
+    it('neither the X nor Use for me gives up its width in the head', () => {
+      open();
+      const rules = [...document.querySelectorAll('style')].map((s) => s.textContent ?? '').join('\n');
+      expect(rules).toMatch(/\.photos-sheet__close \{[^}]*flex-shrink: 0;/);
+      expect(rules).toMatch(/\.photos-sheet__use \{[^}]*flex-shrink: 0;/);
+    });
+
+    it('opened while loading, as a browser lays it out, it still settles at the strip once the photos arrive', async () => {
+      laidOutByDetent();
+      photosOf.data = undefined;
+      photosOf.isLoading = true;
+      const { rerender, onClose, onAim } = open();
+      expect(sheet().dataset.detent).toBe('all');
+      photosOf.data = { photos: FIVE, refreshFailed: false };
+      photosOf.isLoading = false;
+      act(() => rerender(<PhotosSheet figure={{ ...figure }} open onClose={onClose} onAim={onAim} />));
+      await waitFor(() => expect(sheet().dataset.detent).toBe('peek'));
+    });
+
+    it('with its photos known, it opens at the strip, not all up', async () => {
+      laidOut();
+      open();
+      expect(sheet().dataset.detent).toBe('peek');
+      expect(screen.getByRole('button', { name: 'Show all photos' })).toHaveAttribute('aria-expanded', 'false');
+      await waitFor(() => expect(sheet().style.transform).toBe(`translateY(${PEEK_Y}px)`));
+    });
+
+    it('opened while its photos load, it rests all up with its note, then settles at the strip once they arrive', async () => {
+      laidOut();
+      photosOf.data = undefined;
+      photosOf.isLoading = true;
+      const { rerender, onClose, onAim } = open();
+      expect(screen.getByText('Loading photos')).toBeInTheDocument();
+      expect(sheet().dataset.detent).toBe('all');
+      photosOf.data = { photos: FIVE, refreshFailed: false };
+      photosOf.isLoading = false;
+      // the photos hook's own update, as the app sees it: the portaled sheet draws again (a copy of the figure, as props)
+      act(() => rerender(<PhotosSheet figure={{ ...figure }} open onClose={onClose} onAim={onAim} />));
+      expect(screen.queryByText('Loading photos')).toBeNull();
+      await waitFor(() => expect(sheet().dataset.detent).toBe('peek'));
+      await waitFor(() => expect(sheet().style.transform).toBe(`translateY(${PEEK_Y}px)`));
+    });
+
+    it('with no photo to strip (none, or none kept and the ask failed), it rests all up with its note', () => {
+      laidOut();
+      photosOf.data = { photos: [], refreshFailed: false };
+      open();
+      expect(screen.getByText('No photos of this figure yet.')).toBeInTheDocument();
+      expect(sheet().dataset.detent).toBe('all');
+      cleanup();
+      photosOf.data = { photos: [], refreshFailed: true };
+      open();
+      expect(screen.getByText("No photos saved on this phone; couldn't refresh.")).toBeInTheDocument();
+      expect(sheet().dataset.detent).toBe('all');
+    });
+
+    it('raised by the member, it stays up when the list changes later (it settles at the strip once per opening)', async () => {
+      laidOut();
+      const user = userEvent.setup();
+      const { rerender, onClose, onAim } = open();
+      await user.click(screen.getByRole('button', { name: 'Show all photos' }));
+      expect(sheet().dataset.detent).toBe('all');
+      photosOf.data = { photos: [...FIVE, photo('f')], refreshFailed: false };
+      act(() => rerender(<PhotosSheet figure={{ ...figure }} open onClose={onClose} onAim={onAim} />));
+      expect(tiles()).toHaveLength(6);
+      expect(sheet().dataset.detent).toBe('all');
+    });
+
+    it('"Use for me" stands in the head, beside Next and the X, and keeps the photo picked at the strip', async () => {
+      laidOut();
+      const user = userEvent.setup();
+      const { onClose } = open();
+      const use = screen.getByRole('button', { name: 'Use for me' });
+      expect(head().contains(use)).toBe(true);
+      expect(sheet().dataset.detent).toBe('peek');
+      expect(use).toBeDisabled();
+      await user.click(tiles()[2]!);
+      expect(use).toBeEnabled();
+      await user.click(use);
+      const { readPhotoChoices } = await import('../../../media/photoChoice');
+      expect(readPhotoChoices('user-a').get(HEAD)).toBe(url('c'));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('"For all N copies" stands in the head with it; nothing of copies for one', () => {
+      const three = { ...figure, local: { headId: HEAD, kind: 'owned', copies: [{ occ_id: 'o0' }, { occ_id: 'o1' }, { occ_id: 'o2' }] } } as unknown as Figure;
+      render(<PhotosSheet figure={three} open onClose={vi.fn()} />);
+      expect(head().contains(screen.getByText('For all 3 copies'))).toBe(true);
+      cleanup();
+      open();
+      expect(screen.queryByText(/For all/)).toBeNull();
+    });
+
+    it('the strip hides only the note below the grid, never the head\'s "Use for me"', () => {
+      open();
+      const rules = [...document.querySelectorAll('style')].map((s) => s.textContent ?? '').join('\n');
+      expect(rules).toMatch(/\.photos-sheet\[data-detent='peek'\] \.photos-sheet__grid ~ \*\s*\{\s*visibility: hidden;/);
+      expect(document.querySelector('.photos-sheet__grid ~ .photos-sheet__foot')).toBeNull();
+    });
+  });
+
   it('a photo picked at the strip is still handed on, and scrolled into view along it', async () => {
     laidOut();
-    const user = userEvent.setup();
     const { onAim } = open();
-    await user.click(screen.getByRole('button', { name: 'Show the large picture' }));
+    // re-pinned for PHOTOS-PEEK-USE: it opens at the strip; no handle tap to get there
+    expect(sheet().dataset.detent).toBe('peek');
     await act(async () => {
       swipe(-80);
     });

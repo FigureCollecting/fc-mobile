@@ -629,6 +629,10 @@ describe('PhotosSheet', () => {
     open({ onClose });
     fireEvent.click(screen.getByRole('button', { name: 'Close photos' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+    // re-pinned for PHOTOS-PEEK-USE: it opens at the strip, where the backdrop closes nothing; raised, it does
+    fireEvent.click(document.querySelector('.photos-sheet__backdrop')!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
     fireEvent.click(document.querySelector('.photos-sheet__backdrop')!);
     expect(onClose).toHaveBeenCalledTimes(2);
     act(() => {

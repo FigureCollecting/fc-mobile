@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
 import { motion } from 'framer-motion';
 import type { Figure } from '@figurecollecting/fc-shared';
@@ -44,14 +44,20 @@ const TILE_COLOUR = /^#[0-9a-f]{6}$/;
 /** A move on the picture behind this far across, and more across than down, steps to the next or previous photo. */
 const SWIPE_PX = 40;
 
-/** translateY px of each detent: up, and down by all but its handle, its head and the first row of its photos. */
+/** The strip's detent is at least this far below the top: laid out as the strip, the sheet may be no taller than the strip. */
+const PEEK_MIN_PX = 2;
+
+/**
+ * translateY px of each detent: up, and down by all but its handle, its head and the first row of its photos. With a photo
+ * there are always two: laid out as the strip (PHOTOS-PEEK-USE opens there) the sheet can be the strip and nothing more, and
+ * the strip's detent then sits just below the top (inside the sheet's bottom padding), so a drag still tells up from down.
+ */
 function photosDetents(sheet: HTMLElement): number[] {
   const tile = sheet.querySelector('.photos-sheet__tile');
   const body = sheet.querySelector('.photos-sheet__body');
   if (!tile || !body) return [0];
   const shown = tile.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top + body.scrollTop + PEEK_GAP_PX;
-  const down = Math.max(0, sheet.offsetHeight - shown);
-  return down > 1 ? [0, down] : [0];
+  return [0, Math.max(PEEK_MIN_PX, sheet.offsetHeight - shown)];
 }
 
 export function PhotosSheet({ figure, open, onClose, onAim }: PhotosSheetProps) {
@@ -73,9 +79,16 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
   const [picked, pick] = useState<string | undefined>(undefined);
   const sheetRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [detent, setDetent] = useState(ALL);
+  // PHOTOS-PEEK-USE (Ross 12-19): it opens at the strip, which leaves more of the picture to see; with no photo laid out yet
+  // there is no strip to measure, so it rests all up (its note) and settles at the strip once, when the photos arrive
+  const [detent, setDetent] = useState(PEEK);
+  const wantsStrip = useRef(true);
+  const settled = (i: number) => {
+    if (i === PEEK) wantsStrip.current = false;
+    setDetent(i);
+  };
   // dragged by its handle and head, handed off from its body (sheetDrag.ts); it rests at the strip, never closes
-  const { y, settleTo } = useSheetDrag({ open: true, sheetRef, contentRef: bodyRef, detents: photosDetents, initial: ALL, onSettle: setDetent });
+  const { y, settleTo } = useSheetDrag({ open: true, sheetRef, contentRef: bodyRef, detents: photosDetents, initial: PEEK, onSettle: settled });
   const peek = detent === PEEK;
   const slide = () => {
     const to = peek ? ALL : PEEK;
@@ -91,6 +104,13 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
   const inUse = list.find((p) => p.url === chosen) ?? byDefault;
   const aimed = list.find((p) => p.url === picked) ?? inUse;
   const copies = local?.copies?.length ?? 1;
+  const tiled = !photos.isLoading && list.length > 0;
+  // the photos laid out (the sheet's own opening settles first, where they were known): to the strip, once per opening
+  useLayoutEffect(() => {
+    if (tiled && wantsStrip.current) settleTo(PEEK);
+    // settleTo reads the latest detents itself
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tiled]);
   // OFFLINE-O8: a tile that failed (offline) is tried again when the network is confirmed back, the sheet still open
   const returns = useRetryOnReturn(
     list.filter((p) => images.broken(p.url)).map((p) => p.url),
@@ -115,6 +135,19 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
   useEffect(() => {
     if (picked !== undefined) tiles.current.get(picked)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [picked]);
+  // review S2: settled at the strip (or its photos laid out there), the photo pressed stands in view along it, at once and
+  // along the strip alone (no smooth scroll, and nothing behind the sheet moves)
+  useLayoutEffect(() => {
+    const tile = peek && aimed !== undefined ? tiles.current.get(aimed.url) : undefined;
+    const strip = tile?.parentElement;
+    if (!tile || !strip) return;
+    const t = tile.getBoundingClientRect();
+    const s = strip.getBoundingClientRect();
+    if (t.right > s.right) strip.scrollLeft += t.right - s.right;
+    else if (t.left < s.left) strip.scrollLeft -= s.left - t.left;
+    // only on settling at the strip, or its photos arriving there: a pick at the strip scrolls itself (above)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peek, tiled]);
   const at = aimed === undefined ? -1 : list.indexOf(aimed);
   const step = (by: 1 | -1) => {
     const to = list[at + by];
@@ -164,8 +197,15 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
           <span class="photos-sheet__grip" />
         </button>
         <header class="photos-sheet__head">
-          <h2 class="photos-sheet__title">Photos</h2>
-          {list.length > 0 && <span class="photos-sheet__count">{list.length === 1 ? '1 photo' : `${list.length} photos`}</span>}
+          <div class="photos-sheet__titles">
+            <h2 class="photos-sheet__title">Photos</h2>
+            {list.length > 0 && (
+              <span class="photos-sheet__sub">
+                <span class="photos-sheet__count">{list.length === 1 ? '1 photo' : `${list.length} photos`}</span>
+                {copies > 1 && <span class="photos-sheet__scope">{`For all ${copies} copies`}</span>}
+              </span>
+            )}
+          </div>
           {list.length > 1 && (
             <span class="photos-sheet__steps">
               <button type="button" class="photos-sheet__step" aria-label="Previous photo" disabled={at <= 0} onClick={() => step(-1)}>
@@ -179,6 +219,12 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
                 </svg>
               </button>
             </span>
+          )}
+          {/* in the head, so the strip has it on screen (Ross 12-19: the one row had no Use button at all) */}
+          {tiled && (
+            <button type="button" class="photos-sheet__use" disabled={aimed === undefined || aimed === inUse || sub === undefined || headId === undefined} onClick={keep}>
+              Use for me
+            </button>
           )}
           <button type="button" class="photos-sheet__close" aria-label="Close photos" onClick={onClose}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -260,12 +306,6 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
               })}
             </div>
             {aimed !== undefined && aimed.maskUrl === undefined && <p class="photos-sheet__note">No cut-out yet: the case shows this photo as it is.</p>}
-            <footer class="photos-sheet__foot">
-              {copies > 1 && <span class="photos-sheet__scope">{`For all ${copies} copies`}</span>}
-              <button type="button" class="photos-sheet__use" disabled={aimed === undefined || aimed === inUse || sub === undefined || headId === undefined} onClick={keep}>
-                Use for me
-              </button>
-            </footer>
           </>
         )}
         </div>
@@ -364,7 +404,7 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
           overscroll-behavior-x: contain;
         }
 
-        /* what follows the strip (its notes, Use for me) waits below the screen, never a cut line at its edge */
+        /* what follows the strip (its notes) waits below the screen, never a cut line at its edge; Use for me is in the head */
         .photos-sheet[data-detent='peek'] .photos-sheet__grid ~ * {
           visibility: hidden;
         }
@@ -382,12 +422,28 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
           color: var(--text-primary);
         }
 
-        .photos-sheet__count {
+        /* the title over its count (and, for several copies, whom a pick is for): one row with the buttons, at any width */
+        .photos-sheet__titles {
+          display: flex;
+          flex-direction: column;
+          flex: 1 1 auto;
+          min-width: 0;
+        }
+
+        .photos-sheet__sub {
+          overflow: hidden;
+          white-space: nowrap;
+          text-overflow: ellipsis;
           font-size: var(--font-xs);
           color: var(--text-tertiary);
         }
 
+        .photos-sheet__count + .photos-sheet__scope {
+          margin-left: var(--space-2);
+        }
+
         .photos-sheet__close {
+          flex-shrink: 0;
           margin-left: auto;
           align-self: center;
           display: flex;
@@ -494,20 +550,9 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
           color: var(--text-secondary);
         }
 
-        .photos-sheet__foot {
-          display: flex;
-          align-items: center;
-          justify-content: flex-end;
-          gap: var(--space-3);
-        }
-
-        .photos-sheet__scope {
-          margin-right: auto;
-          font-size: var(--font-xs);
-          color: var(--text-tertiary);
-        }
-
         .photos-sheet__use {
+          flex-shrink: 0;
+          white-space: nowrap;
           min-height: 44px;
           padding: 0 var(--space-4);
           border-radius: var(--radius-full);

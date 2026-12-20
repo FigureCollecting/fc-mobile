@@ -93,6 +93,10 @@ for (const size of FOLD8) {
     const sheet = page.getByRole('dialog', { name: 'Photos' });
     await expect(sheet).toBeVisible();
     await atRest(sheet);
+    // PHOTOS-PEEK-USE: it opens on its strip; raised, all of it (the note under the photos too) stands on the screen
+    await tap(page, sheet.getByRole('button', { name: 'Show all photos' }));
+    await atRest(sheet);
+    await expect(sheet).toHaveAttribute('data-detent', 'all');
     const box = (await sheet.boundingBox())!;
     expect(box.y, 'the sheet starts on screen').toBeGreaterThanOrEqual(0);
     expect(box.y + box.height, 'and ends inside the window').toBeLessThanOrEqual(size.height + 0.5);

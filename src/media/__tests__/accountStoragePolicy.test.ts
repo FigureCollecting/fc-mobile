@@ -49,6 +49,7 @@ describe('every place the app keeps something is known to the account policy', (
       'local/accountWrites.ts ACCOUNT_EPOCH_KEY', // the device's: moved on by every clear, sign-in and sign-out, never cleared
       'local/accountWrites.ts ACCOUNT_WRITES_KEY', // the account's: ACCOUNT_LOCAL_KEYS
       'media/photoChoice.ts PHOTO_CHOICES_KEY(sub)', // keyed by the account
+      'prices/priceClock.ts KEY', // the device's: the latest time seen and the Status it was set by, nothing of an account
       'pwa/InstallBanner.tsx DISMISSED_KEY', // the device's
       'pwa/storage.ts LAST_BUILD_KEY', // the device's
       'report/capture.ts DAY_KEY', // the device's: a day and a count of error-report drafts, nothing of an account

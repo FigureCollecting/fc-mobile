@@ -22,7 +22,7 @@ const load = (loading: Loading) => act(() => void (state.value = { loading }));
 const status = () => screen.getByRole('status');
 const strip = () => document.querySelector('.catalogue-strip');
 
-const DEFAULTS: ListFilters = { status: ['owned'], mfr: [], dist: [], scale: [], origin: [], cat: DEFAULT_CAT, type: DEFAULT_TYPE, tag: [] };
+const DEFAULTS: ListFilters = { status: ['owned'], mfr: [], dist: [], scale: [], origin: [], cat: DEFAULT_CAT, type: DEFAULT_TYPE, tag: [], price: [] };
 const FILTERED: ListFilters = { ...DEFAULTS, mfr: ['Good Smile Company'] };
 
 /** The collection's slot: the strip round its row of chips, standing (a filter applied) or not (nothing filtered). */

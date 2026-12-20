@@ -808,6 +808,7 @@ export class SyncEngine {
           // a placeholder head (IMPORT-FILL U6a) is being looked up, so it is asked like an unlabelled one, label or not
           if (labelled.has(h) && !isPlaceholderHead(h) ? now - said >= UNRESOLVED_TTL_MS : this.unknownDue(h, now)) reask.push({ head: h, at: said });
         } else if (at !== undefined) {
+          // an expired price (HL-APP) does not make its card due: the server recomputes hourly, so one runs out only when no store has shown it for weeks
           if (now - at >= cardTtlMs(h)) stale.push({ head: h, at });
         } else if (older.has(h)) {
           // a card stored under an older schema (CARD-REFRESH-1) is still drawn: first of the background batch

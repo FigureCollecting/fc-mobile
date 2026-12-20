@@ -7,6 +7,9 @@ import { StatusBadge } from '../ui/StatusBadge';
 import { Style } from '../../styles/Style';
 import { usePhotoFit, type PhotoFit } from './photoFit';
 import { describeSize } from './sizeBasis';
+import { priceOf } from '../../prices/headline';
+import { formatDay } from '../../prices/priceText';
+import { HeadlinePrice } from './HeadlinePrice';
 
 /** CARD-VIEW-1 part 3: the card's Go to, as its host offers it. */
 export interface GoToAction {
@@ -88,6 +91,7 @@ export function FigureDetailContent({ figure, index, total, onBeforeOpen, goTo }
   const local = (figure as Shown).local;
   const quantity = figure.quantity ?? 1;
   const fields = fieldsOf(figure as Shown, usePhotoFit(figure._id));
+  const price = priceOf(figure);
 
   return (
     <>
@@ -138,7 +142,7 @@ export function FigureDetailContent({ figure, index, total, onBeforeOpen, goTo }
       </div>
       </div>
 
-      {fields.length > 0 && (
+      {(fields.length > 0 || price !== undefined) && (
         <dl class="figure-viewer-sheet__more">
           {fields.map(([key, value], i) => (
             <div key={`${key}-${i}`} class="figure-viewer-sheet__row">
@@ -146,6 +150,16 @@ export function FigureDetailContent({ figure, index, total, onBeforeOpen, goTo }
               <dd class="figure-viewer-sheet__val">{value}</dd>
             </div>
           ))}
+          {/* HL-APP: last, so a price that comes or goes while the card is open moves no other row */}
+          {price !== undefined && (
+            <div key="price" class="figure-viewer-sheet__row">
+              <dt class="figure-viewer-sheet__key">Price</dt>
+              <dd class="figure-viewer-sheet__val">
+                <HeadlinePrice price={price} />
+                <span class="figure-viewer-sheet__seen">{`Seen ${formatDay(price.asOf)}`}</span>
+              </dd>
+            </div>
+          )}
         </dl>
       )}
 
@@ -277,6 +291,11 @@ export function FigureDetailContent({ figure, index, total, onBeforeOpen, goTo }
           font-size: var(--font-xs);
           color: var(--text-tertiary);
           flex-shrink: 0;
+        }
+
+        .figure-viewer-sheet__seen {
+          display: block;
+          color: var(--text-tertiary);
         }
 
         .figure-viewer-sheet__val {

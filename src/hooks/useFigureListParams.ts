@@ -2,7 +2,7 @@
  * Collection list state in URL search params — same names and pipe-separated
  * list encoding as fc-frontend's useFigureListState (status, sort, order,
  * mfr, dist, scale, origin, cat), so links stay meaningful across web and
- * mobile. Mobile adds: layout (case|rows), density, tag, type. The case's
+ * mobile. Mobile adds: layout (case|rows), density, tag, type, price. The case's
  * own look (cabinets, view, swipe) is kept per device in casePrefs.
  *
  * `status` is the holdings chosen in Refine (SHEETS-FB1: Owned, Ordered,
@@ -21,6 +21,7 @@ import { useCallback, useMemo } from 'preact/hooks';
 import { useSearchParams } from 'wouter';
 import { DEFAULT_DENSITY, isDensity } from '../components/display/density';
 import type { Density } from '../components/display/density';
+import { PRICE_BANDS } from '../prices/headline';
 
 export type LayoutMode = 'case' | 'rows';
 /** The collection's tabs over the default collections (GR 2026-09-26). */
@@ -36,6 +37,8 @@ export interface ListFilters {
   cat: string[];
   type: string[];
   tag: string[];
+  /** HL-APP: the chosen price bands (PRICE_BANDS), by the lowest price. */
+  price: string[];
 }
 
 export interface SortState {
@@ -139,6 +142,8 @@ export function useFigureListParams(options: ListParamOptions = {}) {
       cat: parseDefaultedList(params, 'cat', DEFAULT_CAT),
       type: parseDefaultedList(params, 'type', DEFAULT_TYPE),
       tag: parseList(params, 'tag'),
+      // only bands it knows: an odd link must not hide every figure behind a choice Refine cannot show
+      price: PRICE_BANDS.map((b) => b.value).filter((v) => parseList(params, 'price').includes(v)),
     }),
     // holdingsDefault by value: callers pass a fresh array each render
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -147,7 +152,7 @@ export function useFigureListParams(options: ListParamOptions = {}) {
 
   /** Every filter at its default: what Clear goes back to, and what counts as nothing filtered. */
   const defaults = useMemo(
-    (): ListFilters => ({ status: [...holdingsDefault], mfr: [], dist: [], scale: [], origin: [], cat: [...DEFAULT_CAT], type: [...DEFAULT_TYPE], tag: [] }),
+    (): ListFilters => ({ status: [...holdingsDefault], mfr: [], dist: [], scale: [], origin: [], cat: [...DEFAULT_CAT], type: [...DEFAULT_TYPE], tag: [], price: [] }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [holdingsKey],
   );
@@ -219,6 +224,7 @@ export function useFigureListParams(options: ListParamOptions = {}) {
         cat: defaulted(next.cat, DEFAULT_CAT),
         type: defaulted(next.type, DEFAULT_TYPE),
         tag: list(next.tag),
+        price: list(next.price),
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -253,6 +259,7 @@ export function useFigureListParams(options: ListParamOptions = {}) {
       cat: null,
       type: null,
       tag: null,
+      price: null,
     });
   }, [update]);
 

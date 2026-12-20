@@ -11,7 +11,7 @@ import { DEFAULT_CAT, DEFAULT_TYPE } from '../../../hooks/useFigureListParams';
 import type { ListFilters } from '../../../hooks/useFigureListParams';
 
 const BASE: ListFilters = {
-  status: [], mfr: [], dist: [], scale: [], origin: [], cat: DEFAULT_CAT, type: DEFAULT_TYPE, tag: [],
+  status: [], mfr: [], dist: [], scale: [], origin: [], cat: DEFAULT_CAT, type: DEFAULT_TYPE, tag: [], price: [],
 };
 const DEFAULTS: ListFilters = { ...BASE, status: ['owned'] };
 const HOLDINGS = { owned: 4, ordered: 1, wished: 2, former: 0 };
@@ -41,10 +41,10 @@ function mount(overrides: Partial<Parameters<typeof TabbedFilterSheet>[0]> = {})
 }
 
 describe('TabbedFilterSheet', () => {
-  it('puts the tab strip at the bottom with Maker, Scale and Tags groups', () => {
+  it('puts the tab strip at the bottom with Maker, Scale, Tags and Price groups', () => {
     mount();
     const tabs = screen.getAllByRole('tab').map((t) => t.textContent);
-    expect(tabs).toEqual(['Maker', 'Scale', 'Tags']);
+    expect(tabs).toEqual(['Maker', 'Scale', 'Tags', 'Price']);
     // Maker tab active by default: Manufacturer + Distributor facets visible
     expect(screen.getByText('Manufacturer')).toBeInTheDocument();
     expect(screen.getByText('Distributor')).toBeInTheDocument();
@@ -122,6 +122,43 @@ describe('TabbedFilterSheet', () => {
     await user.click(screen.getByRole('button', { name: 'Clear' }));
     expect(onApply).toHaveBeenCalledWith(DEFAULTS);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  describe('Price (HL-APP A3, A4)', () => {
+    const local = (price?: object) => ({ local: { kind: 'owned', ...(price === undefined ? {} : { price }) } });
+    const figures = [
+      { ...FIXTURE_FIGURES[0]!, ...local({ usdFrom: '85.33', freshUntil: 0, asOf: '' }) },
+      { ...FIXTURE_FIGURES[1]!, ...local() },
+    ] as unknown as typeof FIXTURE_FIGURES;
+
+    it('offers the bands in order of price with their counts; a tap applies one at once', async () => {
+      const user = userEvent.setup();
+      const { onApply } = mount({ figures });
+      await user.click(screen.getByRole('tab', { name: 'Price' }));
+      const bands = [...document.querySelectorAll('.facet-control__chip')];
+      expect(bands.map((b) => b.textContent)).toEqual(['Under $500', '$50 to $1001', '$100 to $2000', '$200 to $5000', '$500 and up0']);
+      expect(screen.getByText('US dollars, approximate')).toBeInTheDocument();
+      await user.click(bands[1]!);
+      expect(onApply).toHaveBeenCalledWith({ ...DEFAULTS, price: ['50-100'] });
+    });
+
+    it('says how many figures without a price it hides, in the singular too, and nothing while it is off', async () => {
+      const user = userEvent.setup();
+      mount({ figures, filters: { ...DEFAULTS, price: ['50-100'] } });
+      await user.click(screen.getByRole('tab', { name: 'Price' }));
+      expect(screen.getByText('1 figure without a price is hidden.')).toBeInTheDocument();
+      document.body.replaceChildren();
+      mount({ figures });
+      await user.click(screen.getByRole('tab', { name: 'Price' }));
+      expect(screen.queryByText(/without a price/)).toBeNull();
+    });
+
+    it('is one of the sorts', async () => {
+      const user = userEvent.setup();
+      const { onSort } = mount();
+      await user.click(within(screen.getByRole('group', { name: 'Sort' })).getByRole('button', { name: 'Price' }));
+      expect(onSort).toHaveBeenCalledWith('price', 'asc');
+    });
   });
 
   it('routes sort changes through onSort', async () => {

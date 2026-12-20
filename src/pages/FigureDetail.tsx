@@ -26,6 +26,10 @@ import { PhotosChip } from '../components/display/PhotosChip';
 import { GoToIcon } from '../components/display/FigureDetailContent';
 import { GO_TO_FORMER, GO_TO_NOT_SHELVED, requestGoTo } from '../components/display/goToRequest';
 import { splitForShelves } from '../components/display/shelved';
+import { HeadlinePrice } from '../components/display/HeadlinePrice';
+import { usePriceClock } from '../hooks/usePriceClock';
+import { shownHeadline } from '../prices/headline';
+import { formatDay } from '../prices/priceText';
 
 function SkeletonDetail() {
   return (
@@ -68,6 +72,8 @@ export function FigureDetail() {
   const phase = useAuthPhase();
   const { data: figure, isLoading, isError } = useFigure(params?.id);
   const image = useProductImage(figure?.local.headId);
+  const headline = figure?.local.price;
+  const price = shownHeadline(headline, usePriceClock(headline === undefined ? [] : [headline.freshUntil]));
   // An image that fails to load is drawn as the plate (ADDR-1), never a blank box.
   const images = useBrokenImages();
   const collections = useCollections();
@@ -247,6 +253,17 @@ export function FigureDetail() {
                 </span>
               ))}
             </div>
+          </section>
+        )}
+
+        {/* HL-APP: last, so a price that comes or goes moves nothing above it */}
+        {price !== undefined && (
+          <section class="figure-detail__section">
+            <h2 class="figure-detail__section-title">Price</h2>
+            <p class="figure-detail__notes">
+              <HeadlinePrice price={price} />
+            </p>
+            <p class="figure-detail__as-of">{`Seen ${formatDay(price.asOf)}`}</p>
           </section>
         )}
 

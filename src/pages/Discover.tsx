@@ -30,6 +30,10 @@ import { useAuthPhase } from '../local/useLocal';
 import { isFixtureMode } from '../dev-fixtures/fixtures';
 import type { LocalFigure } from '../local/figures';
 import { cardName } from '../local/cardName';
+import { HeadlinePrice } from '../components/display/HeadlinePrice';
+import { usePriceClock } from '../hooks/usePriceClock';
+import { readHeadline, shownHeadline } from '../prices/headline';
+import { headlineLabel } from '../prices/priceText';
 import { TAB_LABEL } from '../components/collection/holdings';
 import { showToast } from '../stores/toast';
 import { Style } from '../styles/Style';
@@ -148,13 +152,17 @@ function AddSheet({ adding, thumb, holding, onAdd, onClose }: { adding: Adding |
 function CatalogRow({ card, thumb, holding, onPick }: { card: ProductCard; thumb: Thumb | undefined; holding: string; onPick: (card: ProductCard) => void }) {
   const meta = cardMeta(card);
   const name = cardName(card);
+  // HL-APP: the line stays when the price runs out, so the rows below do not move under a finger
+  const headline = useMemo(() => readHeadline(card.priceHeadline), [card]);
+  const price = shownHeadline(headline, usePriceClock(headline === undefined ? [] : [headline.freshUntil]));
   return (
     <li class="discover-results__item">
-      <button type="button" class="discover-results__open" aria-label={name} onClick={() => onPick(card)}>
+      <button type="button" class="discover-results__open" aria-label={price === undefined ? name : `${name}, ${headlineLabel(price)}`} onClick={() => onPick(card)}>
         <SearchThumb thumb={thumb} />
         <span class="discover-results__text">
           <span class="discover-results__name">{name}</span>
           {meta !== '' && <span class="discover-results__meta">{meta}</span>}
+          {headline !== undefined && <span class="discover-results__price">{price !== undefined && <HeadlinePrice price={price} />}</span>}
           {holding !== '' && <span class="discover-results__held">{`In your collection: ${holding}`}</span>}
         </span>
       </button>
@@ -592,6 +600,13 @@ export function Discover() {
         .discover-results__meta {
           font-size: var(--font-xs);
           color: var(--text-tertiary);
+        }
+        .discover-results__price {
+          min-height: 1.5em;
+          font-size: var(--font-xs);
+          line-height: 1.5;
+          color: var(--text-primary);
+          font-variant-numeric: tabular-nums;
         }
         .discover-results__held {
           font-size: var(--font-xs);

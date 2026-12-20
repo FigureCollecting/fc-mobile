@@ -127,8 +127,12 @@ describe('the privacy text (src/content/privacy.md)', () => {
     expect(logs).toMatch(/kept for 14 days, or less if it reaches its size limit/);
   });
 
-  it('is the version of 16 December 2026', () => {
-    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 16 December 2026.' }]);
+  it('is the version of 19 December 2026', () => {
+    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 19 December 2026.' }]);
+  });
+
+  it('says the copy on the device holds each figure\'s lowest store price (HL-APP)', () => {
+    expect(section('What stays on your device')).toMatch(/a copy of your collection, with the catalogue's facts and lowest store price for each figure,/);
   });
 
   // LGMOB-2 U3b (U8t): the error-report paragraph extends the Q1 a wording (12-14) with the fields actually sent; Q2 a:

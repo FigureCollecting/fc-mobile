@@ -13,6 +13,10 @@ import { SyncBadge } from '../sync/SyncBadge';
 import { QueuedBadge } from '../sync/QueuedBadge';
 import type { LocalMeta } from '../../local/figures';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
+import { priceOf } from '../../prices/headline';
+import { headlineLabel, headlineText } from '../../prices/priceText';
+import { PriceParts } from './HeadlinePrice';
+import { useUnfitPrices } from './priceFit';
 
 const ROW_GAP_PX = 2;
 
@@ -43,6 +47,8 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
   // An image that fails to load is drawn as the placeholder plate (ADDR-1), never a blank tile.
   const images = useBrokenImages();
   const shownUrl = (f: Figure): string | undefined => (images.broken(f.imageUrl) ? undefined : f.imageUrl);
+  // HL-APP A8: the prices that did not fit their tile as laid out; measured again on any change of what sizes the tiles
+  const unfitPrices = useUnfitPrices(hostRef, `${width}|${density}|${labels === true}`);
 
   // Virtualize by ROW against the app's own page scroll container — not a
   // nested scrollbox — so collections of 1000+ figures stay smooth. Falls
@@ -76,6 +82,10 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
 
   return (
     <div class="jrows" ref={hostRef} style={{ height: `${totalHeightPx}px` }}>
+      {/* HL-APP: the tile price's font, never seen; its size tells priceFit the text size changed */}
+      <span class="jrows__font-probe" aria-hidden="true">
+        $0
+      </span>
       {virtualRows.map((vRow) => {
         const row = rows[vRow.index];
         if (!row) return null;
@@ -87,6 +97,16 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
           >
             {row.items.map((item) => {
               const local = localOf(item.figure);
+              // HL-APP: the lowest price, over the name: both stand on the tile's bottom edge, so a price that comes or goes moves neither
+              const price = priceOf(item.figure);
+              // drawn only where the whole of it fits the tile (priceFit.ts); spoken either way
+              const priceKey = price === undefined ? undefined : `${item.figure._id}|${Math.round(item.w)}|${headlineText(price)}`;
+              const unfit = priceKey !== undefined && unfitPrices.has(priceKey);
+              const priceLine = price !== undefined && !unfit && (
+                <span class="jrows__price">
+                  <PriceParts price={price} />
+                </span>
+              );
               const quantity = item.figure.quantity ?? 1;
               const badgeId = local === undefined ? undefined : `sync-${item.figure._id}-${local.kind}`;
               // IMPORT-FILL U6a: a placeholder has no card, so no image: its plate says it is queued for lookup
@@ -100,6 +120,8 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                   data-index={item.index}
                   data-sync={local?.sync}
                   data-quantity={local === undefined ? undefined : quantity}
+                  data-price-fit={unfit ? 'no' : undefined}
+                  data-price-key={priceLine ? priceKey : undefined}
                   aria-describedby={queuedId === undefined ? badgeId : `${badgeId} ${queuedId}`}
                   aria-pressed={isSelected === undefined ? undefined : isSelected(item.figure)}
                   onClick={onSelect ? () => onSelect(item.figure, item.index) : undefined}
@@ -110,14 +132,16 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                     // A placeholder plate (MG-2): no image anywhere, so the figure's name.
                     <span class="jrows__plate" aria-hidden="true">
                       {queuedId !== undefined && <QueuedBadge id={queuedId} />}
+                      {priceLine}
                       <span class="jrows__plate-name">{item.figure.name}</span>
                       {item.figure.manufacturer && <span class="jrows__plate-mfr">{item.figure.manufacturer}</span>}
                     </span>
                   )}
-                  {labels && shownUrl(item.figure) && (
+                  {(labels || priceLine) && shownUrl(item.figure) && (
                     <span class="jrows__caption" aria-hidden="true">
-                      <span class="jrows__caption-name">{item.figure.name}</span>
-                      {item.figure.manufacturer && (
+                      {priceLine}
+                      {labels && <span class="jrows__caption-name">{item.figure.name}</span>}
+                      {labels && item.figure.manufacturer && (
                         <span class="jrows__caption-mfr">{item.figure.manufacturer}</span>
                       )}
                     </span>
@@ -134,7 +158,7 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
                       )}
                     </span>
                   )}
-                  <span class="sr-only">{item.figure.name}</span>
+                  <span class="sr-only">{price === undefined ? item.figure.name : `${item.figure.name}, ${headlineLabel(price)}`}</span>
                 </button>
               );
             })}
@@ -214,6 +238,38 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
           align-self: flex-start;
         }
 
+        /* the price never gives up its room: a long name in large text loses a line first */
+        .jrows__price {
+          flex: none;
+          max-width: 100%;
+          font-size: var(--font-2xs);
+          font-weight: 600;
+          line-height: 1.25;
+          text-align: left;
+          color: var(--text-primary);
+        }
+
+        /* over any picture, a white one too, the price keeps its own dark backing: about 9:1 at the worst (S4) */
+        .jrows__caption .jrows__price {
+          align-self: flex-start;
+          padding: 0 3px;
+          border-radius: 3px;
+          background: rgba(0, 0, 0, 0.72);
+          color: #fff;
+        }
+
+        /* the tile price's font (.jrows__price), never seen */
+        .jrows__font-probe {
+          position: absolute;
+          top: 0;
+          left: 0;
+          visibility: hidden;
+          pointer-events: none;
+          font-size: var(--font-2xs);
+          font-weight: 600;
+          line-height: 1.25;
+        }
+
         .jrows__plate-name {
           font-size: var(--font-xs);
           font-weight: 600;
@@ -224,7 +280,9 @@ export function JustifiedRows({ figures, density, onSelect, labels, watermark, i
           overflow: hidden;
         }
 
+        /* the maker keeps its line: in a plate taller than its tile only the name gives up lines (to the price) */
         .jrows__plate-mfr {
+          flex: none;
           font-size: var(--font-2xs);
           color: var(--text-tertiary);
           white-space: nowrap;

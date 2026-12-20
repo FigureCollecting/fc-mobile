@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import type { CollectionTab, ListFilters } from '../../hooks/useFigureListParams';
+import { PRICE_BANDS } from '../../prices/headline';
 import { isDefaultFilters } from '../../utils/facets';
 import { TAB_LABEL } from './holdings';
 import { Style } from '../../styles/Style';
@@ -75,6 +76,7 @@ export function AppliedChips({ filters, defaults, shown, total, onChange }: Appl
   push('cat', filters.cat);
   push('type', filters.type);
   push('tag', filters.tag, 'Tag');
+  for (const { value, label } of PRICE_BANDS) if (filters.price.includes(value)) chips.push({ key: 'price', value, label });
 
   const remove = (chip: Chip) => {
     onChange({

@@ -32,6 +32,7 @@ import { useReachShown } from '../hooks/useReachShown';
 import { imagesComplete, setFetchOrder, useCollectionImages } from '../hooks/useCollectionImages';
 import { useElementWidth } from '../hooks/useElementWidth';
 import { useAuthPhase } from '../local/useLocal';
+import { usePricesShown } from '../hooks/usePriceClock';
 import { applyFilters, holdingOf } from '../utils/facets';
 import { sortFigures } from '../utils/sortFigures';
 import { getFixtureFigures, getFixtureImageRef, getFixtureSteady, isFixtureMode } from '../dev-fixtures/fixtures';
@@ -96,7 +97,7 @@ const EMPTY_TAB: Record<string, string> = {
 
 /** The fixtures hold no default: every holding shows until Refine picks some. */
 const NO_HOLDINGS: readonly CollectionTab[] = [];
-const NO_FILTERS: ListFilters = { status: [], mfr: [], dist: [], scale: [], origin: [], cat: [], type: [], tag: [] };
+const NO_FILTERS: ListFilters = { status: [], mfr: [], dist: [], scale: [], origin: [], cat: [], type: [], tag: [], price: [] };
 const NONE: ReadonlySet<string> = new Set();
 
 /** Each holding's count over a figure list (the fixtures, which the local store does not count). */
@@ -189,7 +190,8 @@ export function Collection() {
   );
   // FETCH-FIRST: the image sync fetches the pictures of what the case draws first, then the rest as the case stands them
   const fetchInCaseOrder = useCallback((shown: readonly Figure[]) => setFetchOrder(shown.map((f) => (f as LocalFigure).local.headId)), []);
-  const figures: Figure[] = fixtureMode ? (fixturesQuery.data ?? []) : withImages;
+  // HL-APP: a price past its fresh_until is off the figure here, ahead of the sort, the filter and every card
+  const figures = usePricesShown<Figure>(fixtureMode ? (fixturesQuery.data ?? []) : withImages);
   const isLoading = fixtureMode ? fixturesQuery.isLoading : phase === 'loading' || collectionQuery.isLoading;
   const isError = fixtureMode ? fixturesQuery.isError : collectionQuery.isError;
   const holdingCounts = useMemo(

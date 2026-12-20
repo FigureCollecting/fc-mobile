@@ -122,9 +122,9 @@ export interface SyncMeta {
  * next sync, whatever its age, so a card that gained fields reaches every device without waiting out the 24 h TTL. Bump it
  * when the card format gains fields the screens read. 1: the cards before this field existed (a record with none is 1);
  * 2: cards with height, width and depth (COORD-DIMS-1); 3: cards with the product kind and the source's category
- * (FIGURES-ONLY-1), so the case can leave goods off its shelves.
+ * (FIGURES-ONLY-1), so the case can leave goods off its shelves; 4: cards with the lowest price (HL-APP, price_headline).
  */
-export const CARD_SCHEMA_VERSION = 3;
+export const CARD_SCHEMA_VERSION = 4;
 
 export interface ProductRecord {
   sub: string;

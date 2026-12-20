@@ -1,7 +1,7 @@
 // Figures for the screen tests: copies another device wrote (on the fake coordinator) and their
 // product cards, pulled by one engine pass, so the store holds them as known (not pending).
 import { create } from '@bufbuild/protobuf';
-import { ProductCardSchema, SyncOp, occFacetKey, ufFacetKey, type OccurrenceStatus, type ProductKind } from '@figurecollecting/fc-api-contract';
+import { PriceHeadlineSchema, ProductCardSchema, SyncOp, occFacetKey, ufFacetKey, type OccurrenceStatus, type PriceHeadline, type ProductKind } from '@figurecollecting/fc-api-contract';
 import { T0 } from '../../sync/__tests__/harness';
 import { STAMP, headOf, serverVersion, uuid } from '../../sync/__tests__/engineSupport';
 import type { LocalRig } from './localHarness';
@@ -26,9 +26,30 @@ export interface SeedFigure {
   scale?: string;
   /** A figure the catalogue has no product for: no card is seeded, a uf/label facet is written. */
   label?: Record<string, unknown>;
+  /** The card's price headline (HL-APP: seedPrice); absent = the card carries none. */
+  price?: PriceHeadline;
 }
 
 const AS_OF = '2026-10-01T09:30:00.000000Z';
+
+/** An instant as the contract writes it: UTC, six fractional digits. */
+export const instant = (ms: number): string => new Date(ms).toISOString().replace('Z', '000Z');
+
+/** A well-formed headline, read an hour ago and fresh for a day (or `freshForMs`) from now; its offers are in yen. */
+export function seedPrice(usdFrom: string, { usdTo, freshForMs = 24 * 60 * 60 * 1000 }: { usdTo?: string; freshForMs?: number } = {}): PriceHeadline {
+  const now = Date.now();
+  return create(PriceHeadlineSchema, {
+    fromAmount: '12800',
+    fromCurrency: 'JPY',
+    fromStore: 'amiami',
+    ...(usdTo === undefined ? {} : { toAmount: '19800', toCurrency: 'JPY', toStore: 'solaris', approxUsdTo: usdTo }),
+    approxUsdFrom: usdFrom,
+    fxMonth: '2026-11',
+    asOf: instant(now - 60 * 60 * 1000),
+    freshUntil: instant(now + freshForMs),
+    storeCount: 2,
+  });
+}
 
 /** Seed `figs` (figure i is headOf(i)) and pull them; returns the heads and each figure's occ ids. */
 export async function seedFigures(r: LocalRig, figs: SeedFigure[]): Promise<{ heads: string[]; occs: string[][] }> {
@@ -68,6 +89,7 @@ export async function seedFigures(r: LocalRig, figs: SeedFigure[]): Promise<{ he
         ...(f.size ?? {}),
         ...(f.scale === undefined ? {} : { scale: { value: f.scale, asOf: AS_OF } }),
         gtin14s: f.gtin === undefined ? [] : [f.gtin],
+        ...(f.price === undefined ? {} : { priceHeadline: f.price }),
       }),
     );
   });

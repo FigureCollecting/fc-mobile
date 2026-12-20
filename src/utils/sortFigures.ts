@@ -1,4 +1,5 @@
 import type { Figure } from '@figurecollecting/fc-shared';
+import { compareAmounts, priceOf } from '../prices/headline';
 
 /**
  * Client-side sort over the loaded figure list (mirrors the server sort
@@ -7,6 +8,15 @@ import type { Figure } from '@figurecollecting/fc-shared';
  */
 export function sortFigures(figures: Figure[], sort: string, order: 'asc' | 'desc'): Figure[] {
   const dir = order === 'desc' ? -1 : 1;
+  // HL-APP: by the lowest price (approximate US dollars); a figure without one is last whichever way it runs
+  if (sort === 'price') {
+    return [...figures].sort((a, b) => {
+      const pa = priceOf(a)?.usdFrom;
+      const pb = priceOf(b)?.usdFrom;
+      if (pa === undefined || pb === undefined) return Number(pa === undefined) - Number(pb === undefined);
+      return dir * compareAmounts(pa, pb);
+    });
+  }
   const key = (f: Figure): string => {
     switch (sort) {
       case 'name':

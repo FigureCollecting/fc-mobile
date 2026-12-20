@@ -38,7 +38,7 @@ const tap = async (page: Page, l: Locator) => {
   await touchTap(page, b.x + b.width / 2, b.y + b.height / 2);
 };
 
-async function openCase(page: Page) {
+async function openCase(page: Page, photos = 5) {
   await page.addInitScript(() => {
     localStorage.setItem('onboarding_complete', '1');
     localStorage.setItem('fc-fixture-mode', 'on');
@@ -52,7 +52,7 @@ async function openCase(page: Page) {
       headers: { 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin' },
     }),
   );
-  await page.goto('/?layout=case&fxphotos=1&fxphotocount=5');
+  await page.goto(`/?layout=case&fxphotos=1&fxphotocount=${photos}`);
   await page.waitForSelector('button.cab-figure');
   await expect(page.locator('#pre-splash')).toHaveCount(0, { timeout: 15_000 });
 }
@@ -217,4 +217,62 @@ test('at the strip, "Use for me" keeps the photo tapped (the picture behind it f
   await atRest(sheet);
   await expect(tiles.nth(2)).toHaveAttribute('aria-label', /, in use$/);
   await expect(sheet.getByRole('button', { name: 'Use for me' })).toBeDisabled();
+});
+
+// review S1: at 130 % text "Use for me" grows; neither it nor the X gives up its width, and nothing overlaps
+test('at 130 % text the strip\'s head keeps the X 36 px wide beside a 44 px "Use for me"', async ({ page }, testInfo) => {
+  const v = shotViewport(testInfo.project.name);
+  test.skip(!v.mobile, 'the phone panels');
+  await openCase(page);
+  // a CSSOM write (the CSP refuses style attributes and inline style tags)
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '130%';
+  });
+  await openFigure(page);
+  if (v.width < DUAL_PANE_MIN_WIDTH) await atRest(page.locator('.figure-viewer-sheet'));
+  await tap(page, page.getByRole('button', { name: '5 photos', exact: true }));
+  const sheet = page.getByRole('dialog', { name: 'Photos' });
+  await atRest(sheet);
+  await expect(sheet).toHaveAttribute('data-detent', 'peek');
+  const x = await box(sheet.getByRole('button', { name: 'Close photos' }));
+  const use = await box(sheet.getByRole('button', { name: 'Use for me' }));
+  const next = await box(sheet.getByRole('button', { name: 'Next photo' }));
+  expect(x.width, 'the X keeps its width').toBeGreaterThanOrEqual(36);
+  expect(use.height, 'Use for me is a target a finger takes').toBeGreaterThanOrEqual(44);
+  expect(use.x + use.width, 'Use for me inside the width').toBeLessThanOrEqual(v.width + 0.5);
+  expect(x.x + x.width, 'the X inside the width').toBeLessThanOrEqual(v.width + 0.5);
+  expect(overlap(use, x), 'Use for me clear of the X').toBe(false);
+  expect(overlap(use, next), 'Use for me clear of Next').toBe(false);
+  await signoffShot(page, testInfo, 'photos-strip-text-130');
+});
+
+// review S2: fourteen photos, the twelfth kept; opened again, the strip stands on it, not on photos 1-5
+test('opened again with a later photo in use, the strip shows that photo', async ({ page }, testInfo) => {
+  const v = shotViewport(testInfo.project.name);
+  test.skip(!v.mobile, 'the phone panels');
+  await openCase(page, 14);
+  await openFigure(page);
+  if (v.width < DUAL_PANE_MIN_WIDTH) await atRest(page.locator('.figure-viewer-sheet'));
+  const chip = page.getByRole('button', { name: '14 photos', exact: true });
+  await tap(page, chip);
+  const sheet = page.getByRole('dialog', { name: 'Photos' });
+  await atRest(sheet);
+  const tiles = sheet.getByRole('button', { name: /^Photo \d/ });
+  // along the strip to photo 12, picked and kept
+  await tiles.nth(11).scrollIntoViewIfNeeded();
+  await tap(page, tiles.nth(11));
+  await expect(tiles.nth(11)).toHaveAttribute('aria-pressed', 'true');
+  await tap(page, sheet.getByRole('button', { name: 'Use for me' }));
+  await expect(sheet).toHaveCount(0);
+
+  await tap(page, chip);
+  await atRest(sheet);
+  await expect(sheet).toHaveAttribute('data-detent', 'peek');
+  await expect(tiles.nth(11)).toHaveAttribute('aria-label', /^Photo 12 of 14.*, in use$/);
+  const strip = await box(sheet.locator('.photos-sheet__grid'));
+  const t = await box(tiles.nth(11));
+  expect(t.x, 'photo 12 starts inside the strip').toBeGreaterThanOrEqual(strip.x - 0.5);
+  expect(t.x + t.width, 'and ends inside it').toBeLessThanOrEqual(strip.x + strip.width + 0.5);
+  expect(t.x + t.width, 'on the screen').toBeLessThanOrEqual(v.width + 0.5);
+  await signoffShot(page, testInfo, 'photos-strip-in-use-12');
 });

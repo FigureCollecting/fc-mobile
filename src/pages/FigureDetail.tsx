@@ -109,7 +109,10 @@ export function FigureDetail() {
         if (zoom) zoom.style.height = '';
         return;
       }
-      const room = Math.floor(window.innerHeight - (cover - CARD_OVERLAP_PX) - hero.getBoundingClientRect().top);
+      // the hero's top with the page scrolled home (where the picture is seen), whatever the scroll when the strip came
+      let top = hero.getBoundingClientRect().top + window.scrollY;
+      for (let p = hero.parentElement; p; p = p.parentElement) top += p.scrollTop;
+      const room = Math.floor(window.innerHeight - (cover - CARD_OVERLAP_PX) - top);
       hero.style.maxHeight = `${Math.min(HERO_MAX_PX, Math.max(0, room))}px`;
       if (zoom) zoom.style.height = `calc(100% - ${CARD_OVERLAP_PX}px)`;
     };

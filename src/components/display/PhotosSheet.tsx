@@ -123,7 +123,13 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
     tell();
     const again = () => requestAnimationFrame(tell);
     window.addEventListener('resize', again);
-    return () => window.removeEventListener('resize', again);
+    // the sheet's own height changing at the strip (a pick brings or takes away the note under it) moves the strip: told again
+    const sized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(tell);
+    sized?.observe(sheetRef.current!);
+    return () => {
+      window.removeEventListener('resize', again);
+      sized?.disconnect();
+    };
   }, [peek, tiled]);
   useEffect(() => () => coverRef.current?.(0), []);
   // the photos laid out (the sheet's own opening settles first, where they were known): to the strip, once per opening

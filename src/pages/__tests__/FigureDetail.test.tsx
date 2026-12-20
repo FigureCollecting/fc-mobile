@@ -579,6 +579,63 @@ describe('FigureDetail: its photos', () => {
     }
   });
 
+  /** The strip covers 182 px (its first tile ends 170 px down a 500 px sheet); the hero stands `heroTop` px down the screen now. */
+  function stripAndHero(heroTop: number) {
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? 500 : 0;
+    });
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.classList.contains('figure-detail__hero')) return { top: heroTop, bottom: heroTop + 420 } as DOMRect;
+      return { top: 0, bottom: this.classList.contains('photos-sheet__tile') ? 170 : 0 } as DOMRect;
+    });
+    return () => {
+      height.mockRestore();
+      rect.mockRestore();
+    };
+  }
+
+  // review B1: the sheet opened from the page's own Photos with the page scrolled down (the hero 476 px above the screen): the
+  // room is the room the hero has with the page at its top, where the picture is, not where the hero stands at that moment
+  it('U3 B1: opened with the page scrolled down, the hero is capped for the page at its top, not for that scroll', async () => {
+    await openWith(4);
+    const user = userEvent.setup();
+    const hero = document.querySelector<HTMLElement>('.figure-detail__hero')!;
+    // scrolled 476 px: the hero, 200.4 px down the page, stands at -275.6 on the screen
+    const scroller = hero.parentElement!;
+    scroller.scrollTop = 476;
+    const restore = stripAndHero(200.4 - 476);
+    try {
+      const bar = document.querySelector('.figure-detail__action-bar') as HTMLElement;
+      await user.click(within(bar).getByRole('button', { name: 'Photos' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Photos' });
+      await waitFor(() => expect(within(sheet).getAllByRole('button', { name: /^Photo \d/ })).toHaveLength(4));
+      // as at the top: 768 - (182 - 24) - 200.4 = 409.6, rounded down
+      await waitFor(() => expect(hero.style.maxHeight).toBe('409px'));
+    } finally {
+      restore();
+      scroller.scrollTop = 0;
+    }
+  });
+
+  // review S1 (d04): the hero's own 420 px is still its tallest when the room above the strip is larger (a tall window)
+  it('U3: with more room above the strip than the hero\'s own 420 px, it stays at 420', async () => {
+    await openWith(4);
+    const user = userEvent.setup();
+    const tall = vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
+    const restore = stripAndHero(56);
+    try {
+      const hero = document.querySelector<HTMLElement>('.figure-detail__hero')!;
+      await user.click(await screen.findByRole('button', { name: '4 photos' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Photos' });
+      await waitFor(() => expect(within(sheet).getAllByRole('button', { name: /^Photo \d/ })).toHaveLength(4));
+      // 1100 - 158 - 56 = 886 of room: the hero's own 420 holds
+      await waitFor(() => expect(hero.style.maxHeight).toBe('420px'));
+    } finally {
+      restore();
+      tall.mockRestore();
+    }
+  });
+
   // DESK1: the sheet tries a failed tile again when it is picked; the page's picture of it is tried again with it
   it('a photo the page failed to draw is tried again when it is picked again; one it drew is left as it is', async () => {
     await openWith(4);

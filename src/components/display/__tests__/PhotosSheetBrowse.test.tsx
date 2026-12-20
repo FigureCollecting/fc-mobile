@@ -205,6 +205,75 @@ describe('PhotosSheet: the strip\'s cover, for the host to fit its picture above
     expect(onCover).toHaveBeenLastCalledWith(182);
   });
 
+  // review S1 (p02): rounded UP, never to the nearest: 181.2 is 182 (rounding to the nearest would say 181, a fraction under it)
+  it('a cover of 181.2 is told as 182, not rounded to the nearest', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? 500 : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { top: 0, bottom: this.classList.contains('photos-sheet__tile') ? 169.2 : 0 } as DOMRect;
+    });
+    const onCover = vi.fn();
+    render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+    expect(onCover).toHaveBeenLastCalledWith(182);
+  });
+
+  // review B2: a pick that brings or takes away the "No cut-out yet" note under the strip changes the sheet's height (the
+  // strip rises or falls with it) though no detent changes: the cover is told again, from the sheet's own size; all up, never
+  it('the sheet growing or shrinking at the strip (the note under it comes or goes) tells the cover again; all up it does not', () => {
+    const observers: { cb: ResizeObserverCallback; targets: Element[] }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        private readonly entry: { cb: ResizeObserverCallback; targets: Element[] };
+        constructor(cb: ResizeObserverCallback) {
+          this.entry = { cb, targets: [] };
+          observers.push(this.entry);
+        }
+        observe(el: Element) {
+          this.entry.targets.push(el);
+        }
+        unobserve() {}
+        disconnect() {
+          this.entry.targets = [];
+        }
+      },
+    );
+    const resized = () =>
+      act(() => {
+        for (const o of observers) if (o.targets.includes(sheet())) o.cb([], o as unknown as ResizeObserver);
+      });
+    // the strip alone (no note): the sheet is 183 px and stands 2 px down (its detent's floor), 181 of it on the screen
+    let height = 183;
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? height : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { top: 0, bottom: this.classList.contains('photos-sheet__tile') ? 170 : 0 } as DOMRect;
+    });
+    try {
+      const onCover = vi.fn();
+      render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+      expect(onCover).toHaveBeenLastCalledWith(181);
+      // the note comes: the sheet is 200 px, its strip detent 18 down, 182 of it on the screen
+      height = 200;
+      resized();
+      expect(onCover).toHaveBeenLastCalledWith(182);
+      // and goes again
+      height = 183;
+      resized();
+      expect(onCover).toHaveBeenLastCalledWith(181);
+      // all up: the sheet's size changes tell nothing (the picture keeps its strip fit behind the dimmed sheet)
+      fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+      const told = onCover.mock.calls.length;
+      height = 400;
+      resized();
+      expect(onCover).toHaveBeenCalledTimes(told);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('with no photo to strip (still loading, or none), it tells nothing until there is a strip', () => {
     laidOut();
     photosOf.data = undefined;

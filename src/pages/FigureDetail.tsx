@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'preact/hooks';
+import { useState, useCallback, useRef } from 'preact/hooks';
 import { useRoute, useLocation } from 'wouter';
 import type { OccurrenceStatus } from '@figurecollecting/fc-api-contract';
 import { useFigure } from '../hooks/useFigure';
@@ -84,6 +84,8 @@ export function FigureDetail() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   // PHOTOS-FIND-1: the figure's photos, over the page
   const [photosOpen, setPhotosOpen] = useState(false);
+  // PHOTOS-ZOOM U2: with the sheet open, a swipe across the picture steps its photos (the sheet knows which is next)
+  const stepper = useRef<((by: 1 | -1) => void) | null>(null);
   // PHOTOS-FIND-1 item 6: the photo picked there is the page's picture until the sheet closes
   const [aimed, setAimed] = useState<string | undefined>(undefined);
   const picture = aimed ?? image.data?.url;
@@ -179,7 +181,14 @@ export function FigureDetail() {
           </svg>
         </button>
         {picture !== undefined && !images.broken(picture) ? (
-          <ZoomableImage frameClass="figure-detail__zoom" imgClass="figure-detail__image" src={picture} alt={figure.name} onError={() => images.failed(picture)}>
+          <ZoomableImage
+            frameClass="figure-detail__zoom"
+            imgClass="figure-detail__image"
+            src={picture}
+            alt={figure.name}
+            onError={() => images.failed(picture)}
+            onSwipe={photosOpen ? (by) => stepper.current?.(by) : undefined}
+          >
             {/* PHOTOS-FIND-1: how many photos the figure has, when more than this one */}
             <PhotosChip headId={local.headId} onOpen={() => setPhotosOpen(true)} class="figure-detail__photos" />
           </ZoomableImage>
@@ -303,7 +312,7 @@ export function FigureDetail() {
         </button>
       </div>
 
-      <PhotosSheet figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} />
+      <PhotosSheet figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} stepper={stepper} />
 
       <EditFigureSheet open={editOpen} onClose={() => setEditOpen(false)} figure={figure} onSave={handleEditSave} isSaving={updateMutation.isPending} />
 

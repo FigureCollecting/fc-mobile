@@ -177,6 +177,107 @@ describe('ZoomableImage (CARD-VIEW-1: a card picture that zooms)', () => {
     expect(zoomOf(frame)).toEqual({ k: 1, x: 0, y: 0 });
   });
 
+  // PHOTOS-ZOOM U2 item 12: with the Photos sheet at its strip, a swipe across the whole picture steps the photo (onSwipe);
+  // a pinch, a zoomed pan, an upright drag (the page's scroll), a short move or the zoom control never does
+  describe('U2 item 12: onSwipe', () => {
+    const swipe = (frame: Element, id: number, dx: number, dy = 0) => {
+      pointer(frame, 'pointerdown', id, 200, 200);
+      pointer(frame, 'pointermove', id, 200 + dx / 2, 200 + dy / 2);
+      pointer(frame, 'pointermove', id, 200 + dx, 200 + dy);
+      pointer(frame, 'pointerup', id, 200 + dx, 200 + dy);
+    };
+
+    it('whole, a one-finger move across of 40 px or more steps: to the left the next, to the right the previous', () => {
+      const onSwipe = vi.fn();
+      render(<ZoomableImage src="/a.png" alt="Rem" onSwipe={onSwipe} />);
+      const { frame } = laidOut();
+      swipe(frame, 1, -40);
+      expect(onSwipe).toHaveBeenLastCalledWith(1);
+      swipe(frame, 2, 80, 20);
+      expect(onSwipe).toHaveBeenLastCalledWith(-1);
+      expect(onSwipe).toHaveBeenCalledTimes(2);
+      // and it is no tap: no double-tap after it
+      expect(zoomOf(frame).k).toBe(1);
+    });
+
+    it('none for a 39 px move, an upright drag, a cancelled one (the page took it), a zoomed pan, or a pinch', () => {
+      const onSwipe = vi.fn();
+      render(<ZoomableImage src="/a.png" alt="Rem" onSwipe={onSwipe} />);
+      const { frame } = laidOut();
+      swipe(frame, 1, -39);
+      swipe(frame, 2, -50, 60);
+      pointer(frame, 'pointerdown', 3, 200, 200);
+      pointer(frame, 'pointermove', 3, 120, 200);
+      pointer(frame, 'pointercancel', 3, 120, 200);
+      expect(onSwipe).not.toHaveBeenCalled();
+      // zoomed: one finger pans
+      fireEvent.keyDown(frame, { key: 'z' });
+      expect(frame.dataset.zoomed).toBe('1');
+      swipe(frame, 6, -120);
+      expect(onSwipe).not.toHaveBeenCalled();
+      fireEvent.keyDown(frame, { key: 'z' });
+      expect(frame.dataset.zoomed).toBe('0');
+      // a pinch, then the finger left down lifts far across: still the pinch's, never a swipe
+      pointer(frame, 'pointerdown', 4, 150, 200);
+      pointer(frame, 'pointerdown', 5, 250, 200);
+      pointer(frame, 'pointermove', 4, 140, 200);
+      pointer(frame, 'pointermove', 5, 260, 200);
+      pointer(frame, 'pointerup', 5, 260, 200);
+      pointer(frame, 'pointermove', 4, 40, 200);
+      pointer(frame, 'pointerup', 4, 40, 200);
+      expect(onSwipe).not.toHaveBeenCalled();
+    });
+
+    // review S2: across equal to down is no swipe; just more across is
+    it('S2: a move as far down as across is no swipe; just more across than down is one', () => {
+      const onSwipe = vi.fn();
+      render(<ZoomableImage src="/a.png" alt="Rem" onSwipe={onSwipe} />);
+      const { frame } = laidOut();
+      swipe(frame, 1, -50, 50);
+      swipe(frame, 2, 60, -60);
+      expect(onSwipe).not.toHaveBeenCalled();
+      swipe(frame, 3, -51, 50);
+      expect(onSwipe).toHaveBeenCalledTimes(1);
+      expect(onSwipe).toHaveBeenLastCalledWith(1);
+    });
+
+    // review S3: a pinch that ends whole (settles back at 1x): the finger left down is still the pinch's, never a swipe
+    it('S3: after a pinch that ends whole, the finger left down moving far across does not step', () => {
+      const onSwipe = vi.fn();
+      render(<ZoomableImage src="/a.png" alt="Rem" onSwipe={onSwipe} />);
+      const { frame } = laidOut();
+      pointer(frame, 'pointerdown', 1, 150, 200);
+      pointer(frame, 'pointerdown', 2, 250, 200);
+      pointer(frame, 'pointermove', 1, 148, 200);
+      pointer(frame, 'pointermove', 2, 252, 200);
+      pointer(frame, 'pointerup', 2, 252, 200);
+      // the pinch settled whole: it is no zoom the swipe could be kept from
+      expect(frame.dataset.zoomed).toBe('0');
+      pointer(frame, 'pointermove', 1, 100, 200);
+      pointer(frame, 'pointermove', 1, 40, 200);
+      pointer(frame, 'pointerup', 1, 40, 200);
+      expect(onSwipe).not.toHaveBeenCalled();
+    });
+
+    it('none for the zoom control', () => {
+      const onSwipe = vi.fn();
+      render(<ZoomableImage src="/a.png" alt="Rem" onSwipe={onSwipe} />);
+      laidOut();
+      const button = screen.getByRole('button', { name: 'Zoom in' });
+      pointer(button, 'pointerdown', 1, 380, 380);
+      pointer(button, 'pointermove', 1, 300, 380);
+      pointer(button, 'pointerup', 1, 300, 380);
+      expect(onSwipe).not.toHaveBeenCalled();
+    });
+
+    it('with no onSwipe (the sheet closed), a swipe is nothing, as before', () => {
+      render(<ZoomableImage src="/a.png" alt="Rem" />);
+      const { frame } = laidOut();
+      swipe(frame, 1, -80);
+      expect(zoomOf(frame)).toEqual({ k: 1, x: 0, y: 0 });
+    });
+  });
+
   it('reports a picture that fails to load', () => {
     const onError = vi.fn();
     render(<ZoomableImage src="/a.png" alt="Rem" onError={onError} />);

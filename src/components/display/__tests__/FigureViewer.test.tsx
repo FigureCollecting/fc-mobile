@@ -926,6 +926,72 @@ describe('FigureViewer: the photos chip', () => {
     });
   });
 
+  // PHOTOS-FIT U3 (point 4: the whole picture above the strip): the gallery reserves the larger of the Info summary and
+  // what the Photos strip covers, and lays the picture out again whenever that changes
+  describe('U3: the picture fits above the Photos strip', () => {
+    /** jsdom lays nothing out: Info's summary ends `summary` px down a 400 px sheet; the strip's first tile ends 170 px down its sheet (it covers 182). */
+    function laidOut(summary = 120) {
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('figure-viewer-sheet') || this.classList.contains('photos-sheet') ? 400 : 0;
+      });
+      const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const bottom = this.classList.contains('figure-viewer-sheet__summary') ? summary : this.classList.contains('photos-sheet__tile') ? 170 : 0;
+        return { top: 0, bottom } as DOMRect;
+      });
+      onTestFinished(() => {
+        height.mockRestore();
+        rect.mockRestore();
+      });
+    }
+
+    it('item 1: open, the strip\'s 182 px is reserved and the picture laid out again; closed, the summary\'s 120 again', async () => {
+      laidOut();
+      fixturePhotos(5);
+      const user = userEvent.setup();
+      renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={() => {}} />);
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      const pswp = instances[0]!;
+      expect(pswp.options.paddingFn().bottom).toBe(120);
+      pswp.updateSize.mockClear();
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      await screen.findByRole('dialog', { name: 'Photos' });
+      await waitFor(() => expect(pswp.options.paddingFn().bottom).toBe(182));
+      expect(pswp.updateSize).toHaveBeenCalledWith(true);
+      pswp.updateSize.mockClear();
+      await user.click(screen.getByRole('button', { name: 'Close photos' }));
+      expect(pswp.options.paddingFn().bottom).toBe(120);
+      expect(pswp.updateSize).toHaveBeenCalledWith(true);
+    });
+
+    it('item 1: an Info summary taller than the strip is what is reserved (the larger of the two)', async () => {
+      laidOut(200);
+      fixturePhotos(5);
+      const user = userEvent.setup();
+      renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={() => {}} />);
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      await screen.findByRole('dialog', { name: 'Photos' });
+      await act(flushAll);
+      expect(instances[0]!.options.paddingFn().bottom).toBe(200);
+    });
+
+    it('item 2: a cover told before the gallery is made is in its first layout; once the viewer is closed, the sheet\'s 0 changes nothing', async () => {
+      laidOut();
+      fixturePhotos(5);
+      renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={() => {}} />);
+      expect(instances).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Photos' }));
+      await screen.findByRole('dialog', { name: 'Photos' });
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      await waitFor(() => expect(within(screen.getByRole('dialog', { name: 'Photos' })).getAllByRole('button', { name: /^Photo \d/ })).toHaveLength(5));
+      expect(instances[0]!.options.paddingFn().bottom).toBe(182);
+      // the viewer's X takes the gallery down; the sheet closing after it tells 0 to no gallery
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(instances[0]!.destroyed).toBe(true);
+      expect(() => fireEvent.click(screen.getByRole('button', { name: 'Close photos' }))).not.toThrow();
+    });
+  });
+
   it('says nothing for a figure with one photo, nor for one with no local item', async () => {
     fixturePhotos(1);
     const one = renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={() => {}} />);

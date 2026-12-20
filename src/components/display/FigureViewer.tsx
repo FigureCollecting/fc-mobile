@@ -195,6 +195,14 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
   onCloseRef.current = onClose;
   // PHOTOS-ZOOM U2: whether the Photos sheet is open, for the gallery's handlers (made once); the sheet's own step, for a swipe
   const sheetOpenRef = useRef(false);
+  // PHOTOS-FIT U3 (point 4): what the Photos strip covers of the screen's bottom; the gallery reserves the larger of it and
+  // Info's summary. A ref, read by the gallery's paddingFn: a cover told before PhotoSwipe's chunk arrives is in its first layout.
+  const photosCover = useRef(0);
+  const onPhotosCover = (px: number) => {
+    photosCover.current = px;
+    // the gallery may be gone already (the viewer closed before the sheet unmounted)
+    pswpRef.current?.updateSize(true);
+  };
   const stepper = useRef<((by: 1 | -1) => void) | null>(null);
   // what PhotoSwipe had for pan-to-next (it turns it off itself on a device with no touch) while the sheet holds it off
   const panToNextBefore = useRef<boolean | null>(null);
@@ -255,7 +263,8 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
         maxZoomLevel: 4,
         // the photo stands whole above the Info sheet (STRETCH-FIX), never under it
         // and left of the section rail: its width, its inset from the edge and a little air (SIDE-RAIL-1)
-        paddingFn: () => ({ top: 0, left: 0, right: RAIL_INSET_PX + RAIL_WIDTH_PX + 8, bottom: sheetPeekPx(sheetRef.current) }),
+        // and above the Photos strip while that covers more (PHOTOS-FIT U3)
+        paddingFn: () => ({ top: 0, left: 0, right: RAIL_INSET_PX + RAIL_WIDTH_PX + 8, bottom: Math.max(sheetPeekPx(sheetRef.current), photosCover.current) }),
         // our own X, always shown (SHEETS-FB1 6c), not PhotoSwipe's, which a tap hides
         close: false,
         // a tap off the figure closes; on it, it shows or hides the zoom and arrows as before. PHOTOS-ZOOM U2: with the Photos
@@ -565,7 +574,7 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
         }
       `} />
     </motion.div>
-    <PhotosSheet key={figure._id} figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} stepper={stepper} />
+    <PhotosSheet key={figure._id} figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} stepper={stepper} onCover={onPhotosCover} />
     <StoresSheet key={`stores-${figure._id}`} figure={figure} open={storesOpen} onClose={() => setStoresOpen(false)} />
     </>,
     document.body,

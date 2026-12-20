@@ -154,6 +154,67 @@ describe('PhotosSheet: next and previous', () => {
   });
 });
 
+// PHOTOS-FIT U3 item 3: the sheet tells its host how much of the screen's bottom the strip covers, measured once the strip is
+// laid out (never in the settle callback, where the all-up grid's taller first tile still stands: 220, not 182)
+describe('PhotosSheet: the strip\'s cover, for the host to fit its picture above', () => {
+  /** A 500 px sheet; its first tile ends 170 px down as the strip (it covers 182) and 208 px down all up (the grid's taller tile). */
+  function laidOut() {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? 500 : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (!this.classList.contains('photos-sheet__tile')) return { top: 0, bottom: 0 } as DOMRect;
+      const strip = this.closest('.photos-sheet')?.getAttribute('data-detent') === 'peek';
+      return { top: 0, bottom: strip ? 170 : 208 } as DOMRect;
+    });
+  }
+
+  it('at the strip it tells 182; all up it tells nothing new; back at the strip 182 again, never the all-up 220; a resize tells again; closed, 0', async () => {
+    laidOut();
+    const onCover = vi.fn();
+    const { rerender } = render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+    expect(sheet().dataset.detent).toBe('peek');
+    expect(onCover).toHaveBeenLastCalledWith(182);
+    const told = onCover.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+    expect(sheet().dataset.detent).toBe('all');
+    expect(onCover).toHaveBeenCalledTimes(told);
+    fireEvent.click(screen.getByRole('button', { name: 'Show the large picture' }));
+    expect(sheet().dataset.detent).toBe('peek');
+    expect(onCover.mock.calls.slice(told).map((c) => c[0])).toEqual([182]);
+    const before = onCover.mock.calls.length;
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    await waitFor(() => expect(onCover.mock.calls.length).toBeGreaterThan(before));
+    expect(onCover).toHaveBeenLastCalledWith(182);
+    expect(onCover.mock.calls.flat()).not.toContain(220);
+    rerender(<PhotosSheet figure={figure} open={false} onClose={vi.fn()} onCover={onCover} />);
+    expect(onCover).toHaveBeenLastCalledWith(0);
+  });
+
+  it('a strip covering a fractional height is told rounded up, so the picture above never reaches under it', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? 500 : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { top: 0, bottom: this.classList.contains('photos-sheet__tile') ? 169.8 : 0 } as DOMRect;
+    });
+    const onCover = vi.fn();
+    render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+    expect(onCover).toHaveBeenLastCalledWith(182);
+  });
+
+  it('with no photo to strip (still loading, or none), it tells nothing until there is a strip', () => {
+    laidOut();
+    photosOf.data = undefined;
+    photosOf.isLoading = true;
+    const onCover = vi.fn();
+    render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+    expect(onCover).not.toHaveBeenCalled();
+  });
+});
+
 describe('PhotosSheet: it slides down to a peek strip and back up', () => {
   /** jsdom lays nothing out: the sheet is 500 px tall and its first row of photos ends 200 px down it. */
   function laidOut() {

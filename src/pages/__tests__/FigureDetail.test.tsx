@@ -547,6 +547,38 @@ describe('FigureDetail: its photos', () => {
     expect(img().getAttribute('src')).toBe(`${D}/${'a'.repeat(64)}`);
   });
 
+  // PHOTOS-FIT U3 item 4: with the sheet at its strip the hero stops at the strip's top (its card rises 24 px over the hero, so
+  // the picture's frame stops 24 px short of the hero's bottom: the card's top); closed, both are the page's own again
+  it('U3: at the strip the hero is capped to the room above it and the picture stops at the card\'s top; closed, both cleared', async () => {
+    await openWith(4);
+    const user = userEvent.setup();
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? 500 : 0;
+    });
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.classList.contains('figure-detail__hero')) return { top: 200.4, bottom: 620.4 } as DOMRect;
+      return { top: 0, bottom: this.classList.contains('photos-sheet__tile') ? 170 : 0 } as DOMRect;
+    });
+    try {
+      const hero = document.querySelector<HTMLElement>('.figure-detail__hero')!;
+      const zoom = () => document.querySelector<HTMLElement>('.figure-detail__zoom')!;
+      expect(hero.style.maxHeight).toBe('');
+      await user.click(await screen.findByRole('button', { name: '4 photos' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Photos' });
+      await waitFor(() => expect(within(sheet).getAllByRole('button', { name: /^Photo \d/ })).toHaveLength(4));
+      // 768 px tall; the strip covers 182, the card rises 24 over the hero, the hero starts 200.4 down: 409.6, rounded down
+      // (under the hero's own 420)
+      await waitFor(() => expect(hero.style.maxHeight).toBe('409px'));
+      expect(zoom().style.height).toBe('calc(100% - 24px)');
+      await user.click(within(sheet).getByRole('button', { name: 'Close photos' }));
+      expect(hero.style.maxHeight).toBe('');
+      expect(zoom().style.height).toBe('');
+    } finally {
+      height.mockRestore();
+      rect.mockRestore();
+    }
+  });
+
   // DESK1: the sheet tries a failed tile again when it is picked; the page's picture of it is tried again with it
   it('a photo the page failed to draw is tried again when it is picked again; one it drew is left as it is', async () => {
     await openWith(4);

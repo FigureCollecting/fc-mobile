@@ -34,6 +34,8 @@ interface PhotosSheetProps {
   onAim?: (url: string | undefined) => void;
   /** PHOTOS-ZOOM U2: set while the sheet is open to step its photos (1 the next, -1 the previous), for the host's swipe; null once closed. */
   stepper?: { current: ((by: 1 | -1) => void) | null };
+  /** PHOTOS-FIT U3: how much of the screen's bottom the strip covers (px, rounded up), for the host to fit its picture above; 0 once closed. */
+  onCover?: (px: number) => void;
 }
 
 /** The sheet's two detents: all of it up, or down to its handle, its head and a strip of its photos. */
@@ -62,12 +64,12 @@ function photosDetents(sheet: HTMLElement): number[] {
   return [0, Math.max(PEEK_MIN_PX, sheet.offsetHeight - shown)];
 }
 
-export function PhotosSheet({ figure, open, onClose, onAim, stepper }: PhotosSheetProps) {
+export function PhotosSheet({ figure, open, onClose, onAim, stepper, onCover }: PhotosSheetProps) {
   if (!open) return null;
-  return createPortal(<Sheet figure={figure} onClose={onClose} onAim={onAim} stepper={stepper} />, document.body);
+  return createPortal(<Sheet figure={figure} onClose={onClose} onAim={onAim} stepper={stepper} onCover={onCover} />, document.body);
 }
 
-function Sheet({ figure, onClose, onAim, stepper }: Omit<PhotosSheetProps, 'open'>) {
+function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetProps, 'open'>) {
   const local = (figure as Partial<LocalFigure>).local;
   const headId = local?.headId;
   // the fixtures (?fxphotos=1) have no session: their choices are kept for a user of their own
@@ -107,6 +109,23 @@ function Sheet({ figure, onClose, onAim, stepper }: Omit<PhotosSheetProps, 'open
   const aimed = list.find((p) => p.url === picked) ?? inUse;
   const copies = local?.copies?.length ?? 1;
   const tiled = !photos.isLoading && list.length > 0;
+  // PHOTOS-FIT U3: the strip's cover, told to the host once the strip is laid out (and again on a resize there). Measured
+  // here, after the strip renders, never in the settle callback: there the all-up grid's taller first tile still stands.
+  // All up, the host keeps the strip's fit (the picture stands behind the dimmed sheet). Rounded up: the picture never under it.
+  const coverRef = useRef(onCover);
+  coverRef.current = onCover;
+  useLayoutEffect(() => {
+    if (!peek || !tiled) return;
+    const tell = () => {
+      const el = sheetRef.current;
+      if (el && coverRef.current) coverRef.current(Math.ceil(el.offsetHeight - photosDetents(el)[PEEK]!));
+    };
+    tell();
+    const again = () => requestAnimationFrame(tell);
+    window.addEventListener('resize', again);
+    return () => window.removeEventListener('resize', again);
+  }, [peek, tiled]);
+  useEffect(() => () => coverRef.current?.(0), []);
   // the photos laid out (the sheet's own opening settles first, where they were known): to the strip, once per opening
   useLayoutEffect(() => {
     if (tiled && wantsStrip.current) settleTo(PEEK);

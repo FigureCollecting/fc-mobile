@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'preact/hooks';
+import { useState, useCallback, useLayoutEffect, useRef } from 'preact/hooks';
 import { useRoute, useLocation } from 'wouter';
 import type { OccurrenceStatus } from '@figurecollecting/fc-api-contract';
 import { useFigure } from '../hooks/useFigure';
@@ -56,6 +56,11 @@ function formatRelease(ym: string): string {
 const copiesLabel = (n: number): string => (n === 1 ? '1 copy' : `${n} copies`);
 const failed = (what: string) => (err: unknown) => showToast(`Could not ${what}: ${(err as Error).message}`, 'error');
 
+/** The hero's tallest (`.figure-detail__hero` max-height). */
+const HERO_MAX_PX = 420;
+/** How far the content card rises over the hero (`.figure-detail__card` margin-top), covering its bottom. */
+const CARD_OVERLAP_PX = 24;
+
 function BackIcon() {
   return (
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -86,9 +91,32 @@ export function FigureDetail() {
   const [photosOpen, setPhotosOpen] = useState(false);
   // PHOTOS-ZOOM U2: with the sheet open, a swipe across the picture steps its photos (the sheet knows which is next)
   const stepper = useRef<((by: 1 | -1) => void) | null>(null);
+  // PHOTOS-FIT U3 (point 4): while the Photos strip covers the screen's bottom, the hero stops at the strip's top (its room,
+  // rounded down) and the picture inside stops where the card rises over the hero, so the whole picture shows above both
+  const [cover, setCover] = useState(0);
+  const heroRef = useRef<HTMLDivElement>(null);
   // PHOTOS-FIND-1 item 6: the photo picked there is the page's picture until the sheet closes
   const [aimed, setAimed] = useState<string | undefined>(undefined);
   const picture = aimed ?? image.data?.url;
+  // again when the picture comes or goes (its frame is made anew), and on a resize (a turn of the phone)
+  useLayoutEffect(() => {
+    const hero = heroRef.current;
+    if (!hero) return;
+    const fit = () => {
+      const zoom = hero.querySelector<HTMLElement>('.figure-detail__zoom');
+      if (cover <= 0) {
+        hero.style.maxHeight = '';
+        if (zoom) zoom.style.height = '';
+        return;
+      }
+      const room = Math.floor(window.innerHeight - (cover - CARD_OVERLAP_PX) - hero.getBoundingClientRect().top);
+      hero.style.maxHeight = `${Math.min(HERO_MAX_PX, Math.max(0, room))}px`;
+      if (zoom) zoom.style.height = `calc(100% - ${CARD_OVERLAP_PX}px)`;
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [cover, picture]);
   // DESK1: a photo picked again after the page failed to draw it is tried again, as its tile in the sheet is
   const aim = (url: string | undefined) => {
     if (url !== undefined) images.retry(url);
@@ -169,7 +197,7 @@ export function FigureDetail() {
 
   return (
     <div class="figure-detail">
-      <div class="figure-detail__hero">
+      <div class="figure-detail__hero" ref={heroRef}>
         <button class="figure-detail__back-btn figure-detail__back-btn--floating" onClick={handleBack} aria-label="Go back" type="button">
           <BackIcon />
         </button>
@@ -312,7 +340,7 @@ export function FigureDetail() {
         </button>
       </div>
 
-      <PhotosSheet figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} stepper={stepper} />
+      <PhotosSheet figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} stepper={stepper} onCover={setCover} />
 
       <EditFigureSheet open={editOpen} onClose={() => setEditOpen(false)} figure={figure} onSave={handleEditSave} isSaving={updateMutation.isPending} />
 
@@ -359,7 +387,7 @@ const styles = `
     position: relative;
     width: 100%;
     aspect-ratio: 1;
-    max-height: 420px;
+    max-height: ${HERO_MAX_PX}px;
     background: var(--surface-tertiary);
     overflow: hidden;
   }
@@ -482,7 +510,7 @@ const styles = `
   /* Content card */
   .figure-detail__card {
     position: relative;
-    margin-top: -24px;
+    margin-top: -${CARD_OVERLAP_PX}px;
     background: var(--surface-primary);
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     padding: var(--space-6) var(--space-4);

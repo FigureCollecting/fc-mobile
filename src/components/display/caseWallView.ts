@@ -8,9 +8,9 @@
  */
 import { sideOverhangMm } from './cabinetProfile';
 import { castRay, rayHitPlane, type Camera } from './caseCamera';
-import { frontShown, trimFace } from './caseCull';
-import { PITCH, withPose, type PitchCap, type Pose } from './casePose';
-import type { WallLayout } from './packCabinets';
+import { trimFace } from './caseCull';
+import { EYE_MARGIN_MM, PITCH, withPose, type PitchCap, type Pose } from './casePose';
+import type { WallLayout, WallSlot } from './packCabinets';
 
 /**
  * A frame holds the wall well when a cabinet front reaches this share of the frame's width and height in from its
@@ -29,23 +29,35 @@ export const PITCH_CAP_STEP = (0.25 * Math.PI) / 180;
 export const TOP_BAND_MM = 0;
 
 /**
+ * NEAR-STOP: the cabinet the eye moves toward: the one whose span holds the eye's x, else the one its heading meets on
+ * the fronts' plane (the frame's centre column there); undefined between or past them all.
+ */
+function approached(camera: Camera, wall: WallLayout): WallSlot | undefined {
+  const holding = (x: number) => wall.cabinets.find((slot) => x >= slot.leftMm && x <= slot.rightMm);
+  return holding(camera.x) ?? holding(camera.x + Math.tan(camera.yaw ?? 0) * camera.z);
+}
+
+/**
  * Some cabinet shows in this camera's frame, `inset` of the frame's width and height in from each edge (0: anywhere in
- * the frame): its front (frontShown: feet to top, on the fronts' plane; `bandMm` higher) or its top board, the surface
- * the top's figures stand on (NEAR-STOP, Ross 12-19: above a top the rail stopped where the front left the frame's
- * middle, far short of the margin every other shelf gets).
+ * the frame): its front (feet to top, on the fronts' plane; `bandMm` higher: frontShown's face at 0), or (NEAR-STOP,
+ * Ross 12-19: above a top the rail stopped where the front left the frame's middle, far short of the margin every other
+ * shelf gets) the top board, the surface the top's figures stand on, of the cabinet the eye moves toward (approached)
+ * alone, and only while the eye stands at least that cabinet's furniture margin in front of it: so a neighbour's board
+ * never carries the eye over a shorter cabinet's top, and no board carries it to or past the fronts' plane.
  */
 export function wallShown(camera: Camera, wall: WallLayout, inset = 0, bandMm = TOP_BAND_MM): boolean {
   const { width, height } = camera.frame;
   const middle = { x0: width * inset, x1: width * (1 - inset), y0: height * inset, y1: height * (1 - inset) };
   const view = { camera, panPx: 0 };
-  return wall.cabinets.some((slot) => {
-    const { depthMm, heightMm } = slot.profile.outer;
-    if (bandMm > 0) {
-      const feet = sideOverhangMm(slot.profile);
-      if (trimFace(view, [slot.leftMm - feet, 0, 0], [slot.rightMm - slot.leftMm + 2 * feet, 0, 0], [0, heightMm + bandMm, 0], middle)) return true;
-    } else if (frontShown(view, slot, middle)) return true;
-    return trimFace(view, [slot.leftMm, heightMm, 0], [slot.rightMm - slot.leftMm, 0, 0], [0, 0, -depthMm], middle) !== null;
-  });
+  const front = (slot: WallSlot) => {
+    const feet = sideOverhangMm(slot.profile);
+    return trimFace(view, [slot.leftMm - feet, 0, 0], [slot.rightMm - slot.leftMm + 2 * feet, 0, 0], [0, slot.profile.outer.heightMm + bandMm, 0], middle) !== null;
+  };
+  if (wall.cabinets.some(front)) return true;
+  const slot = approached(camera, wall);
+  if (slot === undefined || camera.z < (slot.profile.footprint?.frontOverhangMm ?? 0) + EYE_MARGIN_MM) return false;
+  const { depthMm, heightMm } = slot.profile.outer;
+  return trimFace(view, [slot.leftMm, heightMm, 0], [slot.rightMm - slot.leftMm, 0, 0], [0, 0, -depthMm], middle) !== null;
 }
 
 /**

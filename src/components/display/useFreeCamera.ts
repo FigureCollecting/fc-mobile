@@ -276,9 +276,10 @@ function capOf(s: FreeScene, pose: Pose, span: number): ((p: readonly number[]) 
  * NAV-EMPTY: nor to a place where the frame holds the wall less well than it does from `pose` (wallKept, wallShown):
  * the rail never carries an eye at the room's top over the cabinets, and neither drive leaves a frame of bare room
  * behind. A frame that shows no front already (a swipe's, a fold's) moves anywhere, so it is never trapped.
- * `held`: set where the wall check (NAV-EMPTY's) refused a place, so data-dolly-held can tell it from the furniture.
+ * `held`: set where the wall check (NAV-EMPTY's) refused a place, so data-dolly-held can tell it from the furniture: only
+ * where the wall's ends and the Classic cap let the place by (they read "room"). Exported for its tests.
  */
-function jogOk(s: FreeScene, pose: Pose, span: number, held?: { wall: boolean }): (p: readonly number[]) => boolean {
+export function jogOk(s: FreeScene, pose: Pose, span: number, held?: { wall: boolean }): (p: readonly number[]) => boolean {
   const cap = capOf(s, pose, span);
   const past = (x: number) => Math.max(0, s.wall.leftMm - x, x - s.wall.rightMm);
   const limit = past(pose.x);

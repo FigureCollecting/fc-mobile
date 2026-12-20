@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/preact';
-import { frontShown, trimFace } from '../caseCull';
 import { JOG_FULL_PX, PITCH, SPRING_MS, poseOf, withPose, type Pose } from '../casePose';
-import { pitchCap, wallAway } from '../caseWallView';
+import { WALL_KEEP_FRAME, pitchCap, wallAway, wallShown } from '../caseWallView';
+import { figuresSeen } from './figuresSeen';
 import { IKEA_DETOLF, IKEA_KLINGSBO } from '../cabinetPresets';
 import { wallLayout } from '../packCabinets';
 import { lookCone, useFreeCamera, type FreeScene } from '../useFreeCamera';
@@ -33,25 +33,21 @@ function mount(scene: FreeScene) {
   const fc = () => hook.result.current;
   const pose = (): Pose => poseOf(hook.result.current.camera(ref.current.base));
   /**
-   * Some cabinet is in `rect` of the frame with the eye at `p`: its front, or (NEAR-STOP) its top board, the surface the
-   * top's figures stand on.
+   * NEAR-STOP R1 (S2): the invariant, independent of the wall check: the frame with the eye at `p` shows some figure
+   * (figuresSeen: the reference figures on every surface), and the eye is never over a cabinet (z <= 0 within the
+   * wall's span). Never a copy of the rule.
    */
-  const cabinetIn = (p: Pose, rect?: { x0: number; x1: number; y0: number; y1: number }): boolean => {
-    const view = { camera: withPose(scene.base, p), panPx: 0 };
-    const { width, height } = scene.base.frame;
-    const r = rect ?? { x0: 0, x1: width, y0: 0, y1: height };
-    return scene.wall.cabinets.some((slot) => {
-      const { depthMm, heightMm } = slot.profile.outer;
-      return frontShown(view, slot, r) || trimFace(view, [slot.leftMm, heightMm, 0], [slot.rightMm - slot.leftMm, 0, 0], [0, 0, -depthMm], r) !== null;
-    });
-  };
-  /** Some cabinet is in the frame at all with the eye at `p`, were it only at the frame's edge. */
-  const atEdge = (p: Pose = pose()): boolean => cabinetIn(p);
-  /** The frame holds the wall with the eye at `p`: some cabinet reaches an eighth of the frame in (WALL_KEEP_FRAME). */
-  const shows = (p: Pose = pose()): boolean => {
-    const { width, height } = scene.base.frame;
-    return cabinetIn(p, { x0: width / 8, x1: (width * 7) / 8, y0: height / 8, y1: (height * 7) / 8 });
-  };
+  const holds = (p: Pose = pose()): boolean =>
+    figuresSeen(withPose(scene.base, p), scene.wall) > 0 && !(p.z <= 0 && p.x >= scene.wall.leftMm && p.x <= scene.wall.rightMm);
+  /** No figure at all in the frame with the eye at `p`: the 11-22 "empty room". */
+  const bare = (p: Pose = pose()): boolean => figuresSeen(withPose(scene.base, p), scene.wall) === 0;
+  /**
+   * The rule's own boundary (the code's wallShown, `inset` in from the frame's edges): only to say a drive or a Look
+   * stopped exactly where the rule refuses, never as the oracle for the invariant.
+   */
+  const rule = (p: Pose, inset: number): boolean => wallShown(withPose(scene.base, p), scene.wall, inset);
+  const shows = (p: Pose = pose()): boolean => rule(p, WALL_KEEP_FRAME);
+  const atEdge = (p: Pose = pose()): boolean => rule(p, 0);
   const run = (n: number, each?: () => void) => {
     for (let i = 0; i < n; i++) {
       frames.tick(16);
@@ -70,7 +66,7 @@ function mount(scene: FreeScene) {
     });
     return left;
   };
-  return { scene, dom, frames, fc, pose, shows, atEdge, run, at, stop, unmount: hook.unmount };
+  return { scene, dom, frames, fc, pose, holds, bare, shows, atEdge, run, at, stop, unmount: hook.unmount };
 }
 
 /** 4 s of frames: longer than any drive here takes to reach where it stops. */
@@ -83,16 +79,16 @@ describe.each([
   it('from the room\'s top (y 2388.4, z 3639.8, level) pushed forward 4 s: a front shows every frame, and the eye stops at the last place one does', () => {
     const m = mount(freeSceneOf({ frame }));
     const start = m.at(TOP);
-    expect(m.shows()).toBe(true);
+    expect(m.holds()).toBe(true);
     // what the rail did before: over the cabinets' tops, where the frame holds the back wall and the ceiling alone
-    expect(m.shows({ ...start, z: 0 })).toBe(false);
+    expect(m.bare({ ...start, z: 0 })).toBe(true);
     expect(m.fc().depthStart(1)).toBe(true);
-    m.run(HELD, () => expect(m.shows()).toBe(true));
+    m.run(HELD, () => expect(m.holds()).toBe(true));
     const end = m.stop('depthStop')!;
     expect(end.z).toBeLessThan(start.z - 1000);
     expect(end.z).toBeGreaterThan(0);
     expect([end.x, end.y, end.yaw, end.pitch]).toEqual([start.x, start.y, 0, 0]);
-    // the last place: a few millimetres on, no front shows
+    // the last place: a few millimetres on, the rule refuses
     expect(m.shows({ ...end, z: end.z - 5 })).toBe(false);
     m.unmount();
   });
@@ -104,11 +100,11 @@ describe.each([
     m.run(HELD);
     const stopped = m.stop('depthStop')!;
     m.fc().depthStart(-1);
-    m.run(60, () => expect(m.shows()).toBe(true));
+    m.run(60, () => expect(m.holds()).toBe(true));
     const back = m.stop('depthStop')!;
     expect(back.z).toBeGreaterThan(stopped.z + 300);
     m.fc().depthStart(1);
-    m.run(HELD, () => expect(m.shows()).toBe(true));
+    m.run(HELD, () => expect(m.holds()).toBe(true));
     expect(m.stop('depthStop')!.z).toBeCloseTo(stopped.z, -1);
     m.unmount();
   });
@@ -117,6 +113,7 @@ describe.each([
     const m = mount(freeSceneOf({ frame }));
     const start = m.at({ ...TOP, z: 300 });
     expect(m.atEdge()).toBe(false);
+    expect(m.bare()).toBe(true);
     m.fc().depthStart(1);
     m.run(30);
     const nearer = m.stop('depthStop')!;
@@ -124,7 +121,7 @@ describe.each([
     m.fc().depthStart(-1);
     m.run(HELD);
     expect(m.stop('depthStop')!.z).toBeGreaterThan(start.z + 1000);
-    expect(m.shows()).toBe(true);
+    expect(m.holds()).toBe(true);
     m.unmount();
   });
 
@@ -136,14 +133,14 @@ describe.each([
     const start = m.at({ ...TOP, z: z - 100 });
     expect([m.shows(), m.atEdge()]).toEqual([false, true]);
     m.fc().depthStart(1);
-    m.run(HELD, () => expect(m.atEdge()).toBe(true));
+    m.run(HELD, () => expect(m.holds()).toBe(true));
     const end = m.stop('depthStop')!;
     expect(end.z).toBeLessThan(start.z - 50);
     expect(m.atEdge({ ...end, z: end.z - 5 })).toBe(false);
     m.fc().depthStart(-1);
     m.run(HELD);
     expect(m.stop('depthStop')!.z).toBeGreaterThan(start.z + 1000);
-    expect(m.shows()).toBe(true);
+    expect(m.holds()).toBe(true);
     m.unmount();
   });
 });
@@ -176,12 +173,12 @@ describe.each([
   it('close to the cabinets, the hat held up 4 s raises the eye only as far as a front still shows', () => {
     const m = mount(freeSceneOf({ frame }));
     const start = m.at({ y: 1000, z: 600 });
-    expect(m.shows()).toBe(true);
+    expect(m.holds()).toBe(true);
     // the room's top from here looks over the cabinets
     expect(m.shows({ ...start, y: m.scene.space.y1 })).toBe(false);
     expect(m.fc().jogStart()).toBe(true);
     m.fc().jogAim(0, -JOG_FULL_PX);
-    m.run(HELD, () => expect(m.shows()).toBe(true));
+    m.run(HELD, () => expect(m.holds()).toBe(true));
     const end = m.stop('jogStop')!;
     expect(end.y).toBeGreaterThan(start.y + 300);
     expect(end.y).toBeLessThan(m.scene.space.y1);
@@ -197,7 +194,7 @@ describe.each([
     m.run(HELD);
     const end = m.stop('jogStop')!;
     expect(end.y).toBeLessThan(start.y - 300);
-    expect(m.shows()).toBe(true);
+    expect(m.holds()).toBe(true);
     m.unmount();
   });
 });
@@ -220,12 +217,12 @@ describe.each([
   it('at the room\'s top a Look up rests where a front still shows, short of the 30 degrees that showed the ceiling alone', () => {
     const m = mount(freeSceneOf({ frame }));
     const start = m.at(TOP);
-    expect(m.shows({ ...start, pitch: -PITCH.upSoft })).toBe(false);
+    expect(m.bare({ ...start, pitch: -PITCH.upSoft })).toBe(true);
     const rest = lookTo(m, -JOG_FULL_PX);
     expect(rest.pitch).toBeLessThan(-5 * DEG);
     expect(rest.pitch).toBeGreaterThan(-PITCH.upSoft);
-    expect(m.shows(rest)).toBe(true);
-    // the furthest: half a degree more and none shows
+    expect(m.holds(rest)).toBe(true);
+    // the furthest: half a degree more and the rule refuses
     expect(m.shows({ ...rest, pitch: rest.pitch - 0.5 * DEG })).toBe(false);
     m.unmount();
   });
@@ -233,11 +230,11 @@ describe.each([
   it('at the room\'s bottom a Look down rests where a front still shows, short of the 45 degrees that showed the floor alone', () => {
     const m = mount(freeSceneOf({ frame }));
     const start = m.at({ y: 300, z: TOP.z });
-    expect(m.shows({ ...start, pitch: PITCH.downSoft })).toBe(false);
+    expect(m.bare({ ...start, pitch: PITCH.downSoft })).toBe(true);
     const rest = lookTo(m, JOG_FULL_PX);
     expect(rest.pitch).toBeGreaterThan(5 * DEG);
     expect(rest.pitch).toBeLessThan(PITCH.downSoft);
-    expect(m.shows(rest)).toBe(true);
+    expect(m.holds(rest)).toBe(true);
     expect(m.shows({ ...rest, pitch: rest.pitch + 0.5 * DEG })).toBe(false);
     m.unmount();
   });
@@ -255,7 +252,7 @@ describe.each([
     m.frames.tick(SPRING_MS);
     expect(m.pose().pitch).toBeLessThan(-5 * DEG);
     expect(m.pose().pitch).toBeGreaterThan(-PITCH.upSoft);
-    expect(m.shows()).toBe(true);
+    expect(m.holds()).toBe(true);
     m.unmount();
   });
 
@@ -264,13 +261,13 @@ describe.each([
     m.at(TOP);
     lookTo(m, -JOG_FULL_PX);
     m.fc().depthStart(-1);
-    m.run(HELD, () => expect(m.shows()).toBe(true));
+    m.run(HELD, () => expect(m.holds()).toBe(true));
     m.unmount();
   });
 
   it('at the framing, where 30 degrees up still shows the wall, a Look up rests at the 30 degrees it always did', () => {
     const m = mount(freeSceneOf({ frame }));
-    expect(m.shows({ ...poseOf(m.scene.base), pitch: -PITCH.upSoft })).toBe(true);
+    expect(m.holds({ ...poseOf(m.scene.base), pitch: -PITCH.upSoft })).toBe(true);
     expect(lookTo(m, -JOG_FULL_PX).pitch).toBe(-PITCH.upSoft);
     m.unmount();
   });
@@ -310,7 +307,8 @@ describe.each([
         const rest = m.stop('lookStop')!;
         m.frames.tick(SPRING_MS);
         expect(m.pose()).toEqual(rest);
-        expect(m.shows(), `let go ${k + 1}`).toBe(true);
+        expect(m.holds(), `let go ${k + 1}`).toBe(true);
+        expect(m.shows(), `let go ${k + 1}: the rule's eighth in`).toBe(true);
       }
       expect(Math.abs(m.pose().yaw)).toBeGreaterThan(5 * DEG);
       m.unmount();
@@ -322,6 +320,7 @@ describe.each([
     m.at(TOP);
     const rest = sceneLook(m, 1, -0.45 * frame.width, 0.45 * frame.height);
     expect(rest.pitch).toBeLessThan(0);
+    expect(m.holds()).toBe(true);
     expect(m.shows()).toBe(true);
     m.unmount();
   });
@@ -424,6 +423,7 @@ describe.each([
     steps.forEach(([dx, dy], k) => {
       sceneLook(m, k + 1, dx, dy);
       expect(m.atEdge(), `after Look ${k + 1} (${dx}, ${dy})`).toBe(true);
+      expect(m.holds(), `after Look ${k + 1} (${dx}, ${dy}): figures in the frame`).toBe(true);
     });
     m.unmount();
   });

@@ -86,15 +86,15 @@ describe.each([
   ['443x474 (cover, installed app)', COVER_APP],
   ['870x475 (open, sideways)', FOLD_OPEN],
 ])('the Z rail held forward 10 s from each Go to level, at %s', (_name, frame) => {
-  // the mixed wall's neighbours stand taller or shorter: a neighbour's board reaching the frame's middle beside the one in
-  // focus holds the wall too, so there the stop is the focus cabinet's or nearer, never short of the margin
-  const walls: [string, WallLayout, number, boolean][] = [
-    ...PROFILES.map(([n, p]): [string, WallLayout, number, boolean] => [`seven ${n}s`, sevenOf(p), 3, true]),
-    ['the mixed wall, on its KLINGSBO', ROSS_WALL, 3, false],
-    ['the mixed wall, on its DETOLF', ROSS_WALL, 4, false],
-    ['the mixed wall, on its rack', ROSS_WALL, 5, false],
+  // NEAR-STOP R1 (a): only the board of the cabinet the eye stands over counts, so on the mixed wall too the stop is that
+  // cabinet's own (a neighbour's board never brings it nearer)
+  const walls: [string, WallLayout, number][] = [
+    ...PROFILES.map(([n, p]): [string, WallLayout, number] => [`seven ${n}s`, sevenOf(p), 3]),
+    ['the mixed wall, on its KLINGSBO', ROSS_WALL, 3],
+    ['the mixed wall, on its DETOLF', ROSS_WALL, 4],
+    ['the mixed wall, on its rack', ROSS_WALL, 5],
   ];
-  describe.each(walls)('%s', (_w, wall, focus, exact) => {
+  describe.each(walls)('%s', (_w, wall, focus) => {
     const profile = wall.cabinets[focus].profile;
     const H = profile.outer.heightMm;
     const steps = goTo(wall, frame, focus, 0).steps;
@@ -102,10 +102,14 @@ describe.each([
       const { camera } = goTo(wall, frame, focus, level);
       const end = push(wall, frame, poseOf(camera));
       const expected = expectedStop(profile, frame, camera.focalPx, camera.y - H);
-      if (exact) expect(Math.abs(end.z - expected)).toBeLessThanOrEqual(1);
-      else {
+      if (Math.abs(end.z - expected) > 1) {
+        // nearer only where a taller neighbour's FRONT (it counted on develop too) still reaches the frame's middle
+        const { width, height } = frame;
+        const middle = { x0: width / 8, x1: (width * 7) / 8, y0: height / 8, y1: (height * 7) / 8 };
+        const view = { camera: withPose(camera, end), panPx: 0 };
+        expect(wall.cabinets.some((slot, i) => i !== focus && frontShown(view, slot, middle))).toBe(true);
         expect(end.z).toBeGreaterThanOrEqual(marginOf(profile));
-        expect(end.z).toBeLessThanOrEqual(expected + 1);
+        expect(end.z).toBeLessThan(expected);
       }
       if (camera.y <= H) expect(end.z).toBe(marginOf(profile));
       expect([end.x, end.y]).toEqual([camera.x, camera.y]);

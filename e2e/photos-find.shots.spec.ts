@@ -127,27 +127,34 @@ test('a photo tapped is the large picture; the sheet slides to its strip and bac
   await atRest(sheet);
   const tiles = sheet.getByRole('button', { name: /^Photo \d/ });
 
-  // the third of five, tapped: the large picture behind is that photo
-  await tap(page, tiles.nth(2));
-  await expect(tiles.nth(2)).toHaveAttribute('aria-pressed', 'true');
-  await expect(picture).toHaveAttribute('src', photoUrl('c'));
-  await signoffShot(page, testInfo, 'photos-browse-picked');
-
-  // a drag down on its handle: the sheet rests on its strip, the picture in view above it, and it is still open
-  const handle = sheet.getByRole('button', { name: 'Show the large picture' });
-  const h = await box(handle);
-  const finger = await touchDown(page, h.x + h.width / 2, h.y + h.height / 2);
-  await finger.to(h.x + h.width / 2, h.y + h.height / 2 + 400, 12, 16);
-  await finger.end();
-  await atRest(sheet);
+  // PHOTOS-PEEK-USE (Ross 12-19: "default to single row view"): it opens on its strip, the picture in view above it
   await expect(sheet).toHaveAttribute('data-detent', 'peek');
   const strip = await box(sheet);
   const pic = await box(picture);
   expect(strip.y, 'the strip stands below the middle of the picture').toBeGreaterThan(pic.y + pic.height / 2);
-  // the rest of the sheet (its notes and Use for me) is below the screen; the strip of photos is on it, one row
+  // the notes under the strip are below the screen; the strip of photos is on it, one row
   const shown = await Promise.all((await tiles.all()).map(box));
   for (const t of shown) expect(t.y + t.height, 'every photo on the strip on the screen').toBeLessThanOrEqual(v.height + 0.5);
   expect(new Set(shown.map((t) => Math.round(t.y))).size, 'one row').toBe(1);
+  // ("the 1 row of images doesn't have the Use this image button at all"): it is in the strip's head, whole, a finger's
+  // target, clear of the title, the steps, the X and the photos
+  const use = sheet.getByRole('button', { name: 'Use for me' });
+  const u = await box(use);
+  expect(u.x, 'Use for me on the screen').toBeGreaterThanOrEqual(0);
+  expect(u.y, 'Use for me on the screen').toBeGreaterThanOrEqual(0);
+  expect(u.x + u.width, 'Use for me inside the width').toBeLessThanOrEqual(v.width + 0.5);
+  expect(u.y + u.height, 'Use for me above the bottom').toBeLessThanOrEqual(v.height + 0.5);
+  expect(u.height, 'Use for me is a target a finger takes').toBeGreaterThanOrEqual(44);
+  const neighbours = [sheet.locator('.photos-sheet__titles'), sheet.getByRole('button', { name: 'Next photo' }), sheet.getByRole('button', { name: 'Close photos' }), ...(await tiles.all())];
+  for (const n of neighbours) expect(overlap(u, await box(n)), 'Use for me overlaps nothing').toBe(false);
+  await signoffShot(page, testInfo, 'photos-strip-open');
+
+  // the third of five, tapped: the large picture behind is that photo
+  await tap(page, tiles.nth(2));
+  await expect(tiles.nth(2)).toHaveAttribute('aria-pressed', 'true');
+  await expect(picture).toHaveAttribute('src', photoUrl('c'));
+  await expect(sheet).toHaveAttribute('data-detent', 'peek');
+  await signoffShot(page, testInfo, 'photos-browse-picked');
 
   // a swipe to the left on the picture: the next photo, the fourth, there and pressed on the strip
   await touchSwipe(page, pic.x + pic.width / 2, pic.y + pic.height / 3, -160, 0);
@@ -164,7 +171,48 @@ test('a photo tapped is the large picture; the sheet slides to its strip and bac
   await up.end();
   await atRest(sheet);
   await expect(sheet).toHaveAttribute('data-detent', 'all');
+  // a drag down on its handle: back on its strip, still open
+  const handle = sheet.getByRole('button', { name: 'Show the large picture' });
+  const h = await box(handle);
+  const finger = await touchDown(page, h.x + h.width / 2, h.y + h.height / 2);
+  await finger.to(h.x + h.width / 2, h.y + h.height / 2 + 400, 12, 16);
+  await finger.end();
+  await atRest(sheet);
+  await expect(sheet).toHaveAttribute('data-detent', 'peek');
   await tap(page, sheet.getByRole('button', { name: 'Close photos' }));
   await expect(sheet).toHaveCount(0);
   await expect(picture).not.toHaveAttribute('src', photoUrl('0'));
+});
+
+test('at the strip, "Use for me" keeps the photo tapped: the sheet closes, the picture is that photo, and a reload keeps it', async ({ page }, testInfo) => {
+  const v = shotViewport(testInfo.project.name);
+  test.skip(!v.mobile, 'the phone panels');
+  await openCase(page);
+  await openFigure(page);
+  const narrow = v.width < DUAL_PANE_MIN_WIDTH;
+  if (narrow) await atRest(page.locator('.figure-viewer-sheet'));
+  const picture = narrow ? page.locator('.pswp__item[aria-hidden="false"] img.pswp__img') : page.locator('.detail-pane__image');
+  await tap(page, page.getByRole('button', { name: '5 photos', exact: true }));
+  const sheet = page.getByRole('dialog', { name: 'Photos' });
+  await expect(sheet).toBeVisible();
+  await atRest(sheet);
+  await expect(sheet).toHaveAttribute('data-detent', 'peek');
+  const tiles = sheet.getByRole('button', { name: /^Photo \d/ });
+  await tap(page, tiles.nth(2));
+  await expect(picture).toHaveAttribute('src', photoUrl('c'));
+  await tap(page, sheet.getByRole('button', { name: 'Use for me' }));
+  await expect(sheet).toHaveCount(0);
+  // the sheet gone, the figure's own picture is the one kept
+  await expect(picture).toHaveAttribute('src', photoUrl('c'));
+
+  await page.reload();
+  await page.waitForSelector('button.cab-figure');
+  await expect(page.locator('#pre-splash')).toHaveCount(0, { timeout: 15_000 });
+  await openFigure(page);
+  if (narrow) await atRest(page.locator('.figure-viewer-sheet'));
+  await expect(picture).toHaveAttribute('src', photoUrl('c'));
+  await tap(page, page.getByRole('button', { name: '5 photos', exact: true }));
+  await atRest(sheet);
+  await expect(tiles.nth(2)).toHaveAttribute('aria-label', /, in use$/);
+  await expect(sheet.getByRole('button', { name: 'Use for me' })).toBeDisabled();
 });

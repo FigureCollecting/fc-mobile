@@ -8,9 +8,9 @@
  */
 import { sideOverhangMm } from './cabinetProfile';
 import { castRay, rayHitPlane, type Camera } from './caseCamera';
-import { frontShown } from './caseCull';
-import { PITCH, type PitchCap, type Pose } from './casePose';
-import type { WallLayout } from './packCabinets';
+import { trimFace } from './caseCull';
+import { EYE_MARGIN_MM, PITCH, withPose, type PitchCap, type Pose } from './casePose';
+import type { WallLayout, WallSlot } from './packCabinets';
 
 /**
  * A frame holds the wall well when a cabinet front reaches this share of the frame's width and height in from its
@@ -23,14 +23,41 @@ export const WALL_KEEP_FRAME = 1 / 8;
 export const PITCH_CAP_STEP = (0.25 * Math.PI) / 180;
 
 /**
- * Some cabinet's front (frontShown: feet to top, on the fronts' plane) shows in this camera's frame, `inset` of the
- * frame's width and height in from each edge (0: anywhere in the frame).
+ * NEAR-STOP: how far above a cabinet's top board the wall counts the cabinet's front as going on (mm), so a frame of
+ * what stands on the top holds the wall. 0: the board alone (a band as tall as the top's tallest figure may come later).
  */
-export function wallShown(camera: Camera, wall: WallLayout, inset = 0): boolean {
+export const TOP_BAND_MM = 0;
+
+/**
+ * NEAR-STOP: the cabinet the eye moves toward: the one whose span holds the eye's x, else the one its heading meets on
+ * the fronts' plane (the frame's centre column there); undefined between or past them all.
+ */
+function approached(camera: Camera, wall: WallLayout): WallSlot | undefined {
+  const holding = (x: number) => wall.cabinets.find((slot) => x >= slot.leftMm && x <= slot.rightMm);
+  return holding(camera.x) ?? holding(camera.x + Math.tan(camera.yaw ?? 0) * camera.z);
+}
+
+/**
+ * Some cabinet shows in this camera's frame, `inset` of the frame's width and height in from each edge (0: anywhere in
+ * the frame): its front (feet to top, on the fronts' plane; `bandMm` higher: frontShown's face at 0), or (NEAR-STOP,
+ * Ross 12-19: above a top the rail stopped where the front left the frame's middle, far short of the margin every other
+ * shelf gets) the top board, the surface the top's figures stand on, of the cabinet the eye moves toward (approached)
+ * alone, and only while the eye stands at least that cabinet's furniture margin in front of it: so a neighbour's board
+ * never carries the eye over a shorter cabinet's top, and no board carries it to or past the fronts' plane.
+ */
+export function wallShown(camera: Camera, wall: WallLayout, inset = 0, bandMm = TOP_BAND_MM): boolean {
   const { width, height } = camera.frame;
   const middle = { x0: width * inset, x1: width * (1 - inset), y0: height * inset, y1: height * (1 - inset) };
   const view = { camera, panPx: 0 };
-  return wall.cabinets.some((slot) => frontShown(view, slot, middle));
+  const front = (slot: WallSlot) => {
+    const feet = sideOverhangMm(slot.profile);
+    return trimFace(view, [slot.leftMm - feet, 0, 0], [slot.rightMm - slot.leftMm + 2 * feet, 0, 0], [0, slot.profile.outer.heightMm + bandMm, 0], middle) !== null;
+  };
+  if (wall.cabinets.some(front)) return true;
+  const slot = approached(camera, wall);
+  if (slot === undefined || camera.z < (slot.profile.footprint?.frontOverhangMm ?? 0) + EYE_MARGIN_MM) return false;
+  const { depthMm, heightMm } = slot.profile.outer;
+  return trimFace(view, [slot.leftMm, heightMm, 0], [slot.rightMm - slot.leftMm, 0, 0], [0, 0, -depthMm], middle) !== null;
 }
 
 /**
@@ -41,6 +68,15 @@ export function wallShown(camera: Camera, wall: WallLayout, inset = 0): boolean 
 export function wallKept(camera: Camera, wall: WallLayout): number | undefined {
   if (wallShown(camera, wall, WALL_KEEP_FRAME)) return WALL_KEEP_FRAME;
   return wallShown(camera, wall) ? 0 : undefined;
+}
+
+/**
+ * NAV-EMPTY, the drives' rule (useFreeCamera's jogOk): where the eye, moved from `pose` (its place only, the turn kept),
+ * holds the wall as well as `pose` does (wallKept, wallShown). Anywhere where `pose` shows none, so it is never trapped.
+ */
+export function wallHeld(base: Camera, pose: Pose, wall: WallLayout): (p: readonly number[]) => boolean {
+  const kept = wallKept(withPose(base, pose), wall);
+  return (p) => kept === undefined || wallShown(withPose(base, { ...pose, x: p[0], y: p[1], z: p[2] }), wall, kept);
 }
 
 /**

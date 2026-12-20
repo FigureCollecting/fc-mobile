@@ -15,7 +15,7 @@ import { DEPTH_STOP_MM, aheadMm, depthSpeed, dollyStep } from './caseDepth';
 import { heldAtFar } from './caseWallDist';
 import { capSpanMm, frameSpanMm, yawCapRad, type Box, type RoomSpan } from './caseFraming';
 import { DRAWN_CABINETS_LIMIT, figureTexelScale, stickyWhole, type CullView } from './caseCull';
-import { keepsWall, pitchCap, pitchKept, turnKept, wallKept, wallShown } from './caseWallView';
+import { keepsWall, pitchCap, pitchKept, turnKept, wallHeld } from './caseWallView';
 import {
   DRAG_WALK_GAIN_X,
   DRAG_WALK_GAIN_Y,
@@ -276,14 +276,20 @@ function capOf(s: FreeScene, pose: Pose, span: number): ((p: readonly number[]) 
  * NAV-EMPTY: nor to a place where the frame holds the wall less well than it does from `pose` (wallKept, wallShown):
  * the rail never carries an eye at the room's top over the cabinets, and neither drive leaves a frame of bare room
  * behind. A frame that shows no front already (a swipe's, a fold's) moves anywhere, so it is never trapped.
+ * `held`: set where the wall check (NAV-EMPTY's) refused a place, so data-dolly-held can tell it from the furniture: only
+ * where the wall's ends and the Classic cap let the place by (they read "room"). Exported for its tests.
  */
-function jogOk(s: FreeScene, pose: Pose, span: number): (p: readonly number[]) => boolean {
+export function jogOk(s: FreeScene, pose: Pose, span: number, held?: { wall: boolean }): (p: readonly number[]) => boolean {
   const cap = capOf(s, pose, span);
   const past = (x: number) => Math.max(0, s.wall.leftMm - x, x - s.wall.rightMm);
   const limit = past(pose.x);
-  const kept = wallKept(withPose(s.base, pose), s.wall);
-  const shows = (p: readonly number[]) => kept === undefined || wallShown(withPose(s.base, { ...pose, x: p[0], y: p[1], z: p[2] }), s.wall, kept);
-  return (p) => past(p[0]) <= limit && (cap === undefined || cap(p)) && shows(p);
+  const shows = wallHeld(s.base, pose, s.wall);
+  return (p) => {
+    if (!(past(p[0]) <= limit && (cap === undefined || cap(p)))) return false;
+    if (shows(p)) return true;
+    if (held) held.wall = true;
+    return false;
+  };
 }
 
 /** NAV-EMPTY: keepsWall from a pose of the scene's camera, asked of a pose. */
@@ -540,7 +546,8 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
     const vp = (p: Vec3) => project(withPose(s.base, { ...pose, x: p[0], y: p[1], z: p[2] }), held).vp;
     // NAV-LOOKDRIVE: the same pose, its aim too: the cost is another once the hat's Look has turned the eye
     const v0 = d.at !== null && d.at.scene === s && samePose(d.at.pose, pose) ? d.v0 : undefined;
-    const step = dollyStep(pose, d.r, dtMs, { space: s.space, boxes: s.boxes, ok: jogOk(s, pose, d.span), vp }, v0);
+    const refused = { wall: false };
+    const step = dollyStep(pose, d.r, dtMs, { space: s.space, boxes: s.boxes, ok: jogOk(s, pose, d.span, refused), vp }, v0);
     d.v0 = step.vp;
     d.at = { scene: s, pose: step.pose };
     // held: it asked for a millimetre or more (as dollyStep works it out) and the eye stayed
@@ -554,9 +561,11 @@ export function useFreeCamera(scene: { current: FreeScene }, dom: FreeDom, culle
         st.dts.push(dt);
       } else d.stuck = { scene: s, pose, r: d.r, unturned: unturned.current, dts: [dt] };
     }
-    // NAV-DOLLY: what this frame met, for diagnosis: the budget (the safety net cut its step), the room (held still by
-    // the furniture, the room or the jog's rules) or neither
-    if (dom.host.current) dom.host.current.dataset.dollyHeld = step.cut === 'budget' ? 'budget' : d.stuck !== null ? 'room' : 'ok';
+    // NAV-DOLLY: what this frame met, for diagnosis: the budget (the safety net cut its step), the wall check (NEAR-STOP:
+    // held still where the frame would hold the wall less well), the room (held still by the furniture, the room, the
+    // Classic cap or a wall's end) or neither
+    const met = refused.wall ? 'wall' : 'room';
+    if (dom.host.current) dom.host.current.dataset.dollyHeld = step.cut === 'budget' ? 'budget' : d.stuck !== null ? met : 'ok';
     // NAV-1218-W: a back drive held against the furthest back (or past it) says so (the far cue), until it lets go or turns
     farCue(heldAtFar(d.r, step.pose.z, s.space.z1));
     return step.pose;

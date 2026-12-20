@@ -184,7 +184,7 @@ test('a photo tapped is the large picture; the sheet slides to its strip and bac
   await expect(picture).not.toHaveAttribute('src', photoUrl('0'));
 });
 
-test('at the strip, "Use for me" keeps the photo tapped: the sheet closes, the picture is that photo, and a reload keeps it', async ({ page }, testInfo) => {
+test('at the strip, "Use for me" keeps the photo tapped (the picture behind it first): the sheet closes, and a reload keeps the pick', async ({ page }, testInfo) => {
   const v = shotViewport(testInfo.project.name);
   test.skip(!v.mobile, 'the phone panels');
   await openCase(page);
@@ -202,15 +202,17 @@ test('at the strip, "Use for me" keeps the photo tapped: the sheet closes, the p
   await expect(picture).toHaveAttribute('src', photoUrl('c'));
   await tap(page, sheet.getByRole('button', { name: 'Use for me' }));
   await expect(sheet).toHaveCount(0);
-  // the sheet gone, the figure's own picture is the one kept
-  await expect(picture).toHaveAttribute('src', photoUrl('c'));
+  // kept for the fixtures' user (no session here, so the host's picture is the fixture's own; signed in, the case and
+  // Info take the pick up: PICK-CASE-1, e2e/screens/case-photo-pick.spec.ts)
+  const kept = () => page.evaluate(() => JSON.parse(localStorage.getItem('fc-photo-choices-v1:fixture-user') ?? '{}') as Record<string, string>);
+  expect(Object.values(await kept())).toEqual([photoUrl('c')]);
 
   await page.reload();
   await page.waitForSelector('button.cab-figure');
   await expect(page.locator('#pre-splash')).toHaveCount(0, { timeout: 15_000 });
+  expect(Object.values(await kept()), 'a reload keeps it').toEqual([photoUrl('c')]);
   await openFigure(page);
   if (narrow) await atRest(page.locator('.figure-viewer-sheet'));
-  await expect(picture).toHaveAttribute('src', photoUrl('c'));
   await tap(page, page.getByRole('button', { name: '5 photos', exact: true }));
   await atRest(sheet);
   await expect(tiles.nth(2)).toHaveAttribute('aria-label', /, in use$/);

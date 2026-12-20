@@ -44,14 +44,20 @@ const TILE_COLOUR = /^#[0-9a-f]{6}$/;
 /** A move on the picture behind this far across, and more across than down, steps to the next or previous photo. */
 const SWIPE_PX = 40;
 
-/** translateY px of each detent: up, and down by all but its handle, its head and the first row of its photos. */
+/** The strip's detent is at least this far below the top: laid out as the strip, the sheet may be no taller than the strip. */
+const PEEK_MIN_PX = 2;
+
+/**
+ * translateY px of each detent: up, and down by all but its handle, its head and the first row of its photos. With a photo
+ * there are always two: laid out as the strip (PHOTOS-PEEK-USE opens there) the sheet can be the strip and nothing more, and
+ * the strip's detent then sits just below the top (inside the sheet's bottom padding), so a drag still tells up from down.
+ */
 function photosDetents(sheet: HTMLElement): number[] {
   const tile = sheet.querySelector('.photos-sheet__tile');
   const body = sheet.querySelector('.photos-sheet__body');
   if (!tile || !body) return [0];
   const shown = tile.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top + body.scrollTop + PEEK_GAP_PX;
-  const down = Math.max(0, sheet.offsetHeight - shown);
-  return down > 1 ? [0, down] : [0];
+  return [0, Math.max(PEEK_MIN_PX, sheet.offsetHeight - shown)];
 }
 
 export function PhotosSheet({ figure, open, onClose, onAim }: PhotosSheetProps) {

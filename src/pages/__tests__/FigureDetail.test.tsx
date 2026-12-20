@@ -524,6 +524,29 @@ describe('FigureDetail: its photos', () => {
     expect(shown()).toBe(`${D}/${'a'.repeat(64)}`);
   });
 
+  // PHOTOS-ZOOM U2: with the sheet at its strip, a swipe across the page's picture steps the photos; closed, it does nothing
+  it('U2: with the sheet open, a swipe across the picture steps the photos; closed, a swipe changes nothing', async () => {
+    await openWith(4);
+    const user = userEvent.setup();
+    const img = () => screen.getByRole('img', { name: 'Hatsune Miku: Deep Sea Girl' });
+    const frame = () => img().closest('.zoomable') as HTMLElement;
+    const swipe = (dx: number) => {
+      fireEvent.pointerDown(frame(), { pointerId: 1, clientX: 200, clientY: 200, button: 0 });
+      fireEvent.pointerMove(frame(), { pointerId: 1, clientX: 200 + dx, clientY: 200, button: 0 });
+      fireEvent.pointerUp(frame(), { pointerId: 1, clientX: 200 + dx, clientY: 200, button: 0 });
+    };
+    swipe(-80);
+    expect(img().getAttribute('src')).toBe(`${D}/${'a'.repeat(64)}`);
+    await user.click(await screen.findByRole('button', { name: '4 photos' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Photos' });
+    await waitFor(() => expect(within(sheet).getAllByRole('button', { name: /^Photo \d/ })).toHaveLength(4));
+    swipe(-80);
+    expect(img().getAttribute('src')).toBe(`${D}/${'b'.repeat(64)}`);
+    expect(within(sheet).getAllByRole('button', { name: /^Photo \d/ })[1]).toHaveAttribute('aria-pressed', 'true');
+    swipe(90);
+    expect(img().getAttribute('src')).toBe(`${D}/${'a'.repeat(64)}`);
+  });
+
   // DESK1: the sheet tries a failed tile again when it is picked; the page's picture of it is tried again with it
   it('a photo the page failed to draw is tried again when it is picked again; one it drew is left as it is', async () => {
     await openWith(4);

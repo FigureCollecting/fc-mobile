@@ -104,6 +104,9 @@ describe('PhotosSheet: next and previous', () => {
 
   it('a swipe on the picture behind steps too: to the left is the next, to the right the previous, and neither closes the sheet', () => {
     const { onAim, onClose } = open();
+    // re-pinned for PHOTOS-ZOOM U2: at the strip the picture is the host's (its swipe steps through the stepper, below); all
+    // up, the dimmed backdrop over it still steps
+    fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
     swipe(-80);
     expect(pressed()).toBe(1);
     swipe(-80);
@@ -116,6 +119,8 @@ describe('PhotosSheet: next and previous', () => {
 
   it('a swipe past either end steps nowhere', () => {
     const { onAim } = open();
+    // re-pinned for PHOTOS-ZOOM U2: the backdrop's swipe is all up only
+    fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
     swipe(90);
     expect(pressed()).toBe(0);
     expect(onAim).not.toHaveBeenCalled();
@@ -176,7 +181,8 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     await waitFor(() => expect(sheet().style.transform).toBe(`translateY(${PEEK_Y}px)`));
     const raise = screen.getByRole('button', { name: 'Show all photos' });
     expect(raise).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(backdrop());
+    // re-pinned for PHOTOS-ZOOM U2: at the strip nothing lies over the picture to tap (the host's own picture takes it)
+    expect(document.querySelector('.photos-sheet__backdrop')).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     // a strip: the photos stay, the next and previous with them
     expect(tiles()).toHaveLength(5);
@@ -436,13 +442,58 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     });
   });
 
+  // PHOTOS-ZOOM U2: at the strip nothing lies over the picture (it zooms, and its own gestures step); all up the dimmed backdrop
+  // stays, and a tap on it closes the sheet
+  describe('U2: at the strip the picture is the host\'s; the host steps the sheet', () => {
+    it('at the strip there is no backdrop over the picture; all up there is, and a tap on it closes the sheet', () => {
+      const { onClose } = open();
+      expect(sheet().dataset.detent).toBe('peek');
+      expect(document.querySelector('.photos-sheet__backdrop')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+      expect(backdrop()).not.toBeNull();
+      fireEvent.click(backdrop());
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('the host steps it: from the photo picked, handed on and scrolled into view; nothing past either end; gone once closed', () => {
+      const stepper: { current: ((by: 1 | -1) => void) | null } = { current: null };
+      const onAim = vi.fn();
+      const onClose = vi.fn();
+      const { rerender } = render(<PhotosSheet figure={figure} open onClose={onClose} onAim={onAim} stepper={stepper} />);
+      expect(stepper.current).toBeTypeOf('function');
+      act(() => stepper.current!(1));
+      expect(pressed()).toBe(1);
+      expect(onAim).toHaveBeenLastCalledWith(url('b'));
+      expect(scrolled.at(-1)).toBe(tiles()[1]);
+      act(() => stepper.current!(-1));
+      act(() => stepper.current!(-1));
+      expect(pressed()).toBe(0);
+      expect(onAim).toHaveBeenCalledTimes(2);
+      rerender(<PhotosSheet figure={figure} open={false} onClose={onClose} onAim={onAim} stepper={stepper} />);
+      expect(stepper.current).toBeNull();
+    });
+
+    it('with a chosen photo in use and nothing picked, the host steps from the one in use', async () => {
+      const { setPhotoChoice } = await import('../../../media/photoChoice');
+      setPhotoChoice('user-a', HEAD, url('c'));
+      const stepper: { current: ((by: 1 | -1) => void) | null } = { current: null };
+      const onAim = vi.fn();
+      render(<PhotosSheet figure={figure} open onClose={vi.fn()} onAim={onAim} stepper={stepper} />);
+      act(() => stepper.current!(1));
+      expect(onAim).toHaveBeenLastCalledWith(url('d'));
+    });
+  });
+
   it('a photo picked at the strip is still handed on, and scrolled into view along it', async () => {
     laidOut();
-    const { onAim } = open();
+    const stepper: { current: ((by: 1 | -1) => void) | null } = { current: null };
+    const onAim = vi.fn();
+    render(<PhotosSheet figure={figure} open onClose={vi.fn()} onAim={onAim} stepper={stepper} />);
     // re-pinned for PHOTOS-PEEK-USE: it opens at the strip; no handle tap to get there
     expect(sheet().dataset.detent).toBe('peek');
+    // re-pinned for PHOTOS-ZOOM U2: at the strip a swipe on the picture is the host's, which steps the sheet
     await act(async () => {
-      swipe(-80);
+      stepper.current!(1);
     });
     expect(onAim).toHaveBeenLastCalledWith(url('b'));
     expect(scrolled.at(-1)).toBe(tiles()[1]);

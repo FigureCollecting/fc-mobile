@@ -32,6 +32,8 @@ interface PhotosSheetProps {
   onClose: () => void;
   /** The photo picked in the sheet, for the host's large picture behind it; undefined once the sheet closes. */
   onAim?: (url: string | undefined) => void;
+  /** PHOTOS-ZOOM U2: set while the sheet is open to step its photos (1 the next, -1 the previous), for the host's swipe; null once closed. */
+  stepper?: { current: ((by: 1 | -1) => void) | null };
 }
 
 /** The sheet's two detents: all of it up, or down to its handle, its head and a strip of its photos. */
@@ -60,12 +62,12 @@ function photosDetents(sheet: HTMLElement): number[] {
   return [0, Math.max(PEEK_MIN_PX, sheet.offsetHeight - shown)];
 }
 
-export function PhotosSheet({ figure, open, onClose, onAim }: PhotosSheetProps) {
+export function PhotosSheet({ figure, open, onClose, onAim, stepper }: PhotosSheetProps) {
   if (!open) return null;
-  return createPortal(<Sheet figure={figure} onClose={onClose} onAim={onAim} />, document.body);
+  return createPortal(<Sheet figure={figure} onClose={onClose} onAim={onAim} stepper={stepper} />, document.body);
 }
 
-function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void; onAim?: (url: string | undefined) => void }) {
+function Sheet({ figure, onClose, onAim, stepper }: Omit<PhotosSheetProps, 'open'>) {
   const local = (figure as Partial<LocalFigure>).local;
   const headId = local?.headId;
   // the fixtures (?fxphotos=1) have no session: their choices are kept for a user of their own
@@ -153,8 +155,19 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
     const to = list[at + by];
     if (to !== undefined) aimAt(to.url);
   };
+  // PHOTOS-ZOOM U2: at the strip the picture is the host's (it zooms there), and the host's swipe steps the photos through
+  // here: only the sheet knows the photo picked and the one in use. Taken back when the sheet closes.
+  const stepperRef = useRef(stepper);
+  stepperRef.current = stepper;
+  if (stepper) stepper.current = step;
+  useEffect(
+    () => () => {
+      if (stepperRef.current) stepperRef.current.current = null;
+    },
+    [],
+  );
 
-  // a swipe across the picture behind steps; its click is no tap, and at the strip a tap leaves the sheet where it is
+  // all up, a swipe across the dimmed picture behind steps, and its click is no tap
   const swipeFrom = useRef<{ id: number; x: number; y: number } | null>(null);
   const swiped = useRef(false);
   const onBackdropUp = (e: PointerEvent) => {
@@ -176,22 +189,24 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
 
   return (
     <>
-      <div
-        class="photos-sheet__backdrop"
-        data-detent={peek ? 'peek' : 'all'}
-        onPointerDown={(e) => {
-          swiped.current = false;
-          swipeFrom.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
-        }}
-        onPointerUp={onBackdropUp}
-        onPointerCancel={() => {
-          swipeFrom.current = null;
-        }}
-        onClick={() => {
-          if (swiped.current) swiped.current = false;
-          else if (!peek) onClose();
-        }}
-      />
+      {/* PHOTOS-ZOOM U2: only all up; at the strip nothing lies over the picture, which zooms and steps by its own gestures */}
+      {!peek && (
+        <div
+          class="photos-sheet__backdrop"
+          onPointerDown={(e) => {
+            swiped.current = false;
+            swipeFrom.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+          }}
+          onPointerUp={onBackdropUp}
+          onPointerCancel={() => {
+            swipeFrom.current = null;
+          }}
+          onClick={() => {
+            if (swiped.current) swiped.current = false;
+            else onClose();
+          }}
+        />
+      )}
       <motion.section class="photos-sheet" ref={sheetRef} style={{ y }} data-detent={peek ? 'peek' : 'all'} role="dialog" aria-label="Photos">
         <button class="photos-sheet__handle" type="button" aria-label={peek ? 'Show all photos' : 'Show the large picture'} aria-expanded={!peek} onClick={slide}>
           <span class="photos-sheet__grip" />
@@ -319,11 +334,6 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
           background: var(--overlay);
           /* a swipe across it steps through the photos: every finger is the page's */
           touch-action: none;
-        }
-
-        /* at the strip, the picture behind is there to look at, undimmed */
-        .photos-sheet__backdrop[data-detent='peek'] {
-          background: transparent;
         }
 
         .photos-sheet {

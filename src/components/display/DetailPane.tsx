@@ -48,6 +48,8 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
   const openCopies = useCopiesAction(figure);
   // GALLERY-1: the figure's photos, over the pane
   const [photosOpen, setPhotosOpen] = useState(false);
+  // PHOTOS-ZOOM U2: with the sheet open, a swipe across the picture steps its photos (the sheet knows which is next)
+  const stepper = useRef<((by: 1 | -1) => void) | null>(null);
   // PRC-1: the figure's store prices, over the pane
   const [storesOpen, setStoresOpen] = useState(false);
   return (
@@ -72,7 +74,14 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
       </div>
 
       {imageUrl ? (
-        <ZoomableImage frameClass="detail-pane__frame" imgClass="detail-pane__image" src={imageUrl} alt={figure.name} onError={() => images.failed(imageUrl)}>
+        <ZoomableImage
+          frameClass="detail-pane__frame"
+          imgClass="detail-pane__image"
+          src={imageUrl}
+          alt={figure.name}
+          onError={() => images.failed(imageUrl)}
+          onSwipe={photosOpen ? (by) => stepper.current?.(by) : undefined}
+        >
           {/* PHOTOS-FIND-1: how many photos the figure has, when more than this one */}
           <PhotosChip headId={(figure as Partial<LocalFigure>).local?.headId} onOpen={() => setPhotosOpen(true)} class="detail-pane__photos" />
         </ZoomableImage>
@@ -84,7 +93,7 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
         <FigureDetailContent figure={figure} index={index} total={total} goTo={goTo && { go: () => goTo(figure), blocked: goToBlocked?.(figure) ?? null }} />
       </div>
 
-      <PhotosSheet key={figure._id} figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} />
+      <PhotosSheet key={figure._id} figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} stepper={stepper} />
       <StoresSheet key={`stores-${figure._id}`} figure={figure} open={storesOpen} onClose={() => setStoresOpen(false)} />
 
       <Style css={`

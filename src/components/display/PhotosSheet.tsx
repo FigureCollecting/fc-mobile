@@ -135,6 +135,19 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
   useEffect(() => {
     if (picked !== undefined) tiles.current.get(picked)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [picked]);
+  // review S2: settled at the strip (or its photos laid out there), the photo pressed stands in view along it, at once and
+  // along the strip alone (no smooth scroll, and nothing behind the sheet moves)
+  useLayoutEffect(() => {
+    const tile = peek && aimed !== undefined ? tiles.current.get(aimed.url) : undefined;
+    const strip = tile?.parentElement;
+    if (!tile || !strip) return;
+    const t = tile.getBoundingClientRect();
+    const s = strip.getBoundingClientRect();
+    if (t.right > s.right) strip.scrollLeft += t.right - s.right;
+    else if (t.left < s.left) strip.scrollLeft -= s.left - t.left;
+    // only on settling at the strip, or its photos arriving there: a pick at the strip scrolls itself (above)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peek, tiled]);
   const at = aimed === undefined ? -1 : list.indexOf(aimed);
   const step = (by: 1 | -1) => {
     const to = list[at + by];
@@ -430,6 +443,7 @@ function Sheet({ figure, onClose, onAim }: { figure: Figure; onClose: () => void
         }
 
         .photos-sheet__close {
+          flex-shrink: 0;
           margin-left: auto;
           align-self: center;
           display: flex;

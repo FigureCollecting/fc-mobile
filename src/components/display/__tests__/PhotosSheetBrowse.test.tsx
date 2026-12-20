@@ -242,6 +242,106 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
       expect(sheet().dataset.detent).toBe('peek');
     });
 
+    // review S3: at the strip the sheet can be the strip and nothing more; a drag down there must not tie with all up
+    it('a drag down on its handle at the strip leaves it at the strip, short or long; a drag up raises it', async () => {
+      laidOutByDetent();
+      open();
+      expect(sheet().dataset.detent).toBe('peek');
+      // opened, it comes to rest near the top (it rises from below the screen)
+      await waitFor(() => expect(sheet().style.transform).toMatch(/^(none|translateY\([0-2]px\))$/));
+      const handle = sheet().querySelector<HTMLElement>('.photos-sheet__handle')!;
+      const pointer = (type: string, clientY: number) => new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: 'touch', button: 0, clientY });
+      const drag = (from: number, to: number) => {
+        act(() => {
+          handle.dispatchEvent(pointer('pointerdown', from));
+          window.dispatchEvent(pointer('pointermove', from + Math.sign(to - from) * 10));
+          window.dispatchEvent(pointer('pointermove', to));
+          window.dispatchEvent(pointer('pointerup', to));
+        });
+      };
+      // from that rest a drag up raises it
+      drag(100, 20);
+      expect(sheet().dataset.detent).toBe('all');
+      // lowered again by its handle; from there a drag down, short or long, leaves it at the strip (wherever it stands, the
+      // strip's detent is the nearer: with the two detents tied at 0, as without the 2 px, it would rise all up)
+      fireEvent.click(handle);
+      expect(sheet().dataset.detent).toBe('peek');
+      drag(100, 130);
+      expect(sheet().dataset.detent).toBe('peek');
+      drag(100, 400);
+      expect(sheet().dataset.detent).toBe('peek');
+      // and rests on the strip's own detent, 2 px down (nothing below the strip to slide away)
+      await waitFor(() => expect(sheet().style.transform).toBe('translateY(2px)'));
+    });
+
+    // review S4: the guard matters only when the photos go and come back within one opening (a refresh, another head)
+    it('raised by the member, it stays up when its photos go (loading again) and come back', () => {
+      laidOutByDetent();
+      const { rerender, onClose, onAim } = open();
+      expect(sheet().dataset.detent).toBe('peek');
+      fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+      expect(sheet().dataset.detent).toBe('all');
+      photosOf.data = undefined;
+      photosOf.isLoading = true;
+      act(() => rerender(<PhotosSheet figure={{ ...figure }} open onClose={onClose} onAim={onAim} />));
+      expect(screen.getByText('Loading photos')).toBeInTheDocument();
+      photosOf.data = { photos: FIVE, refreshFailed: false };
+      photosOf.isLoading = false;
+      act(() => rerender(<PhotosSheet figure={{ ...figure }} open onClose={onClose} onAim={onAim} />));
+      expect(tiles()).toHaveLength(5);
+      expect(sheet().dataset.detent).toBe('all');
+    });
+
+    // review S2: fourteen photos, the twelfth in use; the strip opens on it, not on photos 1-5 (instant, no smooth scroll)
+    it('the strip opens with the photo in use in view along it', async () => {
+      // a photo's address names its bytes' hex digest: fourteen hex characters
+      const FOURTEEN = [...'0123456789abcd'].map((c, i) => photo(c, i === 0));
+      photosOf.data = { photos: FOURTEEN, refreshFailed: false };
+      const { setPhotoChoice } = await import('../../../media/photoChoice');
+      setPhotoChoice('user-a', HEAD, url('b'));
+      // a strip 420 px wide; tile i stands at 80 i along it, less what the strip has scrolled
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        if (!this.classList.contains('photos-sheet')) return 0;
+        return this.dataset.detent === 'peek' ? 212 : 500;
+      });
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const grid = document.querySelector('.photos-sheet__grid');
+        if (this === grid) return { top: 100, bottom: 200, left: 0, right: 420 } as DOMRect;
+        if (this.classList.contains('photos-sheet__tile')) {
+          const left = [...grid!.children].indexOf(this) * 80 - grid!.scrollLeft;
+          return { top: 100, bottom: 200, left, right: left + 72 } as DOMRect;
+        }
+        return { top: 0, bottom: 0, left: 0, right: 0 } as DOMRect;
+      });
+      open();
+      await waitFor(() => expect(sheet().dataset.detent).toBe('peek'));
+      const inUse = tiles()[11]!;
+      expect(inUse).toHaveAttribute('aria-label', 'Photo 12 of 14, in use');
+      expect(inUse).toHaveAttribute('aria-pressed', 'true');
+      const t = inUse.getBoundingClientRect();
+      expect(t.left, 'its left edge in the strip').toBeGreaterThanOrEqual(0);
+      expect(t.right, 'its right edge in the strip').toBeLessThanOrEqual(420);
+      // no smooth scroll on open: the strip is set, not animated
+      expect(scrolled).toEqual([]);
+      // scrolled on past it, then raised and lowered again: back in view from the other side
+      const strip = document.querySelector<HTMLElement>('.photos-sheet__grid')!;
+      strip.scrollLeft = 1000;
+      fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Show the large picture' }));
+      expect(sheet().dataset.detent).toBe('peek');
+      const back = inUse.getBoundingClientRect();
+      expect(back.left, 'its left edge in the strip again').toBe(0);
+      expect(back.right).toBeLessThanOrEqual(420);
+    });
+
+    // review S1: at 130 % text the X kept its 36 px only if it may not shrink beside Use for me (which may not either)
+    it('neither the X nor Use for me gives up its width in the head', () => {
+      open();
+      const rules = [...document.querySelectorAll('style')].map((s) => s.textContent ?? '').join('\n');
+      expect(rules).toMatch(/\.photos-sheet__close \{[^}]*flex-shrink: 0;/);
+      expect(rules).toMatch(/\.photos-sheet__use \{[^}]*flex-shrink: 0;/);
+    });
+
     it('opened while loading, as a browser lays it out, it still settles at the strip once the photos arrive', async () => {
       laidOutByDetent();
       photosOf.data = undefined;

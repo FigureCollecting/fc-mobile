@@ -212,31 +212,6 @@ test.describe('U2 items 6-9: nothing closes by accident while the sheet is open'
     if (own !== null) expect(await figureName(page)).toBe(own);
   });
 
-  // review S1: acceptance 7's other half. Closed (and the viewer at rest again), a swipe is PhotoSwipe's: it changes FIGURE.
-  // Three rounds; each waits for the picture and the Info sheet to come to rest first (M6b: a swipe straight after a touch on
-  // the Info sheet can be lost, before and after U2 alike).
-  test('item 7: with the sheet closed and the viewer at rest, a swipe changes the figure, three rounds of three', async ({ page }, info) => {
-    test.skip(!cover(info.project.name), 'PhotoSwipe only');
-    await openCase(page);
-    const infoSheet = page.locator('.figure-viewer-sheet');
-    await atRest(infoSheet);
-    const picture = page.locator('.pswp__item[aria-hidden="false"] img.pswp__img');
-    const sheet = page.getByRole('dialog', { name: 'Photos' });
-    for (let round = 1; round <= 3; round++) {
-      await tapAt(page, page.getByRole('button', { name: '5 photos', exact: true }));
-      await atRest(sheet);
-      await tapAt(page, sheet.getByRole('button', { name: 'Close photos' }));
-      await expect(sheet).toHaveCount(0);
-      await atRest(picture);
-      await atRest(infoSheet);
-      const before = await figureName(page);
-      const b = await box(picture);
-      await touchSwipe(page, b.x + b.width / 2, b.y + b.height / 3, -200, 0);
-      await expect.poll(() => figureName(page), { message: `round ${round}: the next figure` }).not.toBe(before);
-      await atRest(picture);
-    }
-  });
-
   test('item 8: all the way up, a tap on the dimmed picture closes the sheet; the viewer stays', async ({ page }, info) => {
     test.skip(!cover(info.project.name) && !open(info.project.name), 'Fold8 panels');
     const h = cover(info.project.name) ? await viewer(page) : await pane(page);

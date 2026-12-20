@@ -30,6 +30,7 @@ beforeEach(() => {
     typeof localSession.value
   >;
   photosOf.data = { photos: FIVE, refreshFailed: false };
+  photosOf.isLoading = false;
   scrolled = [];
   Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
     scrolled.push(this);
@@ -158,13 +159,16 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
   }
   const PEEK_Y = 500 - 200 - 12;
 
-  it('its handle lowers it to the strip and raises it again, by tap and by key; at the strip a tap on the picture does not close it', async () => {
+  // re-pinned for PHOTOS-PEEK-USE: it opens at the strip now, so the handle raises it first, then lowers it again
+  it('its handle raises it from the strip and lowers it again, by tap and by key; at the strip a tap on the picture does not close it', async () => {
     laidOut();
     const user = userEvent.setup();
     const { onClose } = open();
+    await user.click(screen.getByRole('button', { name: 'Show all photos' }));
     const handle = screen.getByRole('button', { name: 'Show the large picture' });
     expect(handle).toHaveAttribute('aria-expanded', 'true');
     expect(sheet().dataset.detent).toBe('all');
+    await waitFor(() => expect(['none', 'translateY(0px)']).toContain(sheet().style.transform));
     await user.click(handle);
     expect(sheet().dataset.detent).toBe('peek');
     await waitFor(() => expect(sheet().style.transform).toBe(`translateY(${PEEK_Y}px)`));
@@ -190,6 +194,8 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     const grid = document.querySelector<HTMLElement>('.photos-sheet__grid')!;
     const heard = vi.fn();
     body.addEventListener('touchmove', heard);
+    // re-pinned for PHOTOS-PEEK-USE: it opens at the strip, so it is raised first
+    await user.click(screen.getByRole('button', { name: 'Show all photos' }));
     // all up, the grid scrolls with the body: its moves reach the sheet whichever way they go
     fireEvent.touchStart(grid, { touches: [{ clientX: 100, clientY: 50 }] });
     fireEvent.touchMove(grid, { touches: [{ clientX: 60, clientY: 48 }] });
@@ -206,11 +212,98 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     expect(heard).toHaveBeenCalledTimes(3);
   });
 
+  // PHOTOS-PEEK-USE (Ross 12-19: "image card should default to single row view vs multi, since that covers more of the image ...
+  // Also the 1 row of images doesn't have the Use this image button at all"): it opens at the strip, Use for me in its head
+  describe('it opens at the strip, "Use for me" in its head', () => {
+    const head = () => document.querySelector<HTMLElement>('.photos-sheet__head')!;
+
+    it('with its photos known, it opens at the strip, not all up', async () => {
+      laidOut();
+      open();
+      expect(sheet().dataset.detent).toBe('peek');
+      expect(screen.getByRole('button', { name: 'Show all photos' })).toHaveAttribute('aria-expanded', 'false');
+      await waitFor(() => expect(sheet().style.transform).toBe(`translateY(${PEEK_Y}px)`));
+    });
+
+    it('opened while its photos load, it rests all up with its note, then settles at the strip once they arrive', async () => {
+      laidOut();
+      photosOf.data = undefined;
+      photosOf.isLoading = true;
+      const { rerender, onClose, onAim } = open();
+      expect(screen.getByText('Loading photos')).toBeInTheDocument();
+      expect(sheet().dataset.detent).toBe('all');
+      photosOf.data = { photos: FIVE, refreshFailed: false };
+      photosOf.isLoading = false;
+      // the photos hook's own update, as the app sees it: the portaled sheet draws again (a copy of the figure, as props)
+      act(() => rerender(<PhotosSheet figure={{ ...figure }} open onClose={onClose} onAim={onAim} />));
+      expect(screen.queryByText('Loading photos')).toBeNull();
+      await waitFor(() => expect(sheet().dataset.detent).toBe('peek'));
+      await waitFor(() => expect(sheet().style.transform).toBe(`translateY(${PEEK_Y}px)`));
+    });
+
+    it('with no photo to strip (none, or none kept and the ask failed), it rests all up with its note', () => {
+      laidOut();
+      photosOf.data = { photos: [], refreshFailed: false };
+      open();
+      expect(screen.getByText('No photos of this figure yet.')).toBeInTheDocument();
+      expect(sheet().dataset.detent).toBe('all');
+      cleanup();
+      photosOf.data = { photos: [], refreshFailed: true };
+      open();
+      expect(screen.getByText("No photos saved on this phone; couldn't refresh.")).toBeInTheDocument();
+      expect(sheet().dataset.detent).toBe('all');
+    });
+
+    it('raised by the member, it stays up when the list changes later (it settles at the strip once per opening)', async () => {
+      laidOut();
+      const user = userEvent.setup();
+      const { rerender, onClose, onAim } = open();
+      await user.click(screen.getByRole('button', { name: 'Show all photos' }));
+      expect(sheet().dataset.detent).toBe('all');
+      photosOf.data = { photos: [...FIVE, photo('f')], refreshFailed: false };
+      act(() => rerender(<PhotosSheet figure={{ ...figure }} open onClose={onClose} onAim={onAim} />));
+      expect(tiles()).toHaveLength(6);
+      expect(sheet().dataset.detent).toBe('all');
+    });
+
+    it('"Use for me" stands in the head, beside Next and the X, and keeps the photo picked at the strip', async () => {
+      laidOut();
+      const user = userEvent.setup();
+      const { onClose } = open();
+      const use = screen.getByRole('button', { name: 'Use for me' });
+      expect(head().contains(use)).toBe(true);
+      expect(sheet().dataset.detent).toBe('peek');
+      expect(use).toBeDisabled();
+      await user.click(tiles()[2]!);
+      expect(use).toBeEnabled();
+      await user.click(use);
+      const { readPhotoChoices } = await import('../../../media/photoChoice');
+      expect(readPhotoChoices('user-a').get(HEAD)).toBe(url('c'));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('"For all N copies" stands in the head with it; nothing of copies for one', () => {
+      const three = { ...figure, local: { headId: HEAD, kind: 'owned', copies: [{ occ_id: 'o0' }, { occ_id: 'o1' }, { occ_id: 'o2' }] } } as unknown as Figure;
+      render(<PhotosSheet figure={three} open onClose={vi.fn()} />);
+      expect(head().contains(screen.getByText('For all 3 copies'))).toBe(true);
+      cleanup();
+      open();
+      expect(screen.queryByText(/For all/)).toBeNull();
+    });
+
+    it('the strip hides only the note below the grid, never the head\'s "Use for me"', () => {
+      open();
+      const rules = [...document.querySelectorAll('style')].map((s) => s.textContent ?? '').join('\n');
+      expect(rules).toMatch(/\.photos-sheet\[data-detent='peek'\] \.photos-sheet__grid ~ \*\s*\{\s*visibility: hidden;/);
+      expect(document.querySelector('.photos-sheet__grid ~ .photos-sheet__foot')).toBeNull();
+    });
+  });
+
   it('a photo picked at the strip is still handed on, and scrolled into view along it', async () => {
     laidOut();
-    const user = userEvent.setup();
     const { onAim } = open();
-    await user.click(screen.getByRole('button', { name: 'Show the large picture' }));
+    // re-pinned for PHOTOS-PEEK-USE: it opens at the strip; no handle tap to get there
+    expect(sheet().dataset.detent).toBe('peek');
     await act(async () => {
       swipe(-80);
     });

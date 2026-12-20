@@ -61,10 +61,16 @@ async function openFigure(page: Page) {
 
 const top = async (sheet: Locator) => (await sheet.boundingBox())!.y;
 
+/** The card is drawn a frame after it moves: wait for that, however long the machine's frames are. */
+const drawn = (page: Page) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
+/** A finger held still longer than sheetDrag's VELOCITY_WINDOW_MS lifts with no speed: the card rests by where it stands. */
+const STILL_MS = 150;
+
 /**
  * How far apart the Info card's two detents stand (FigureViewer's infoDetents): a drag past half of it crosses to the other.
  * The rail's room above the sheet grows with its sections (GALLERY-1: three on the short panel), so on a short panel the
- * card's detents stand close, and a drag meant to settle back must be short against them.
+ * card's detents stand close (about 2 px on the sideways cover): no drag up there settles back.
  */
 const infoDetentSpacing = (page: Page) =>
   page.evaluate(() => {
@@ -126,8 +132,9 @@ for (const size of FOLD8) {
       await openCase(page, size);
       const sheet = await openCard(page, card);
       const rest = await top(sheet);
-      // a drag that should settle back stays under a third of the way to the other detent (40 px where they stand far apart)
-      const handleDy = card.name === 'Info' ? Math.sign(card.handleDy) * Math.min(Math.abs(card.handleDy), Math.max(6, Math.floor((await infoDetentSpacing(page)) / 3))) : card.handleDy;
+      // a drag up that should settle back stays under a third of the way to the other detent. Where Info's detents stand closer
+      // than that, drag down: below its lowest detent the card follows freely (past the top one it resists) and has one way back
+      const handleDy = card.name === 'Info' && (await infoDetentSpacing(page)) / 3 < Math.abs(card.handleDy) ? Math.abs(card.handleDy) : card.handleDy;
       await swipeContents(page, card);
       // no wait: the handle takes the card wherever the settle has it, then the card moves with the finger
       const grip = await centre(page.locator(card.handle));
@@ -136,11 +143,11 @@ for (const size of FOLD8) {
       // past Chromium's touch slop (it holds back a finger's first moves on a scroller), so the card is taken by now
       // whether the finger landed on the handle or, the card still settling, just below it on the contents
       await finger.to(grip.x, grip.y + way * 20, 3, 16);
-      // the card is drawn a frame after it moves: read it with the finger still
-      await page.waitForTimeout(50);
+      await drawn(page);
       const taken = await top(sheet);
       await finger.to(grip.x, grip.y + handleDy, 4, 16);
-      await page.waitForTimeout(50);
+      await page.waitForTimeout(STILL_MS);
+      await drawn(page);
       const held = await top(sheet);
       await finger.end();
       const travel = handleDy - way * 20;

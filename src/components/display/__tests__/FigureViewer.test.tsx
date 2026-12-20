@@ -827,6 +827,47 @@ describe('FigureViewer: the photos chip', () => {
       expect(pswp.currIndex).toBe(0);
     });
 
+    // review S1: closed, a swipe is PhotoSwipe's again (it changes FIGURE): nothing of it is prevented
+    it('S1: with the sheet closed, a one-finger swipe at fit is PhotoSwipe\'s: neither its move nor its lift is prevented', async () => {
+      const { user, pswp } = await openWithSheet();
+      await user.click(screen.getByRole('button', { name: 'Close photos' }));
+      expect(screen.queryByRole('dialog', { name: 'Photos' })).toBeNull();
+      const before = pswp.options.dataSource[0].src;
+      let moved = true;
+      let lifted = true;
+      act(() => {
+        down(pswp, 1, 300);
+        moved = move(pswp, 1, 220).defaultPrevented;
+        lifted = up(pswp, 1, 220).defaultPrevented;
+      });
+      expect(moved, 'its move').toBe(false);
+      expect(lifted, 'its lift').toBe(false);
+      expect(pswp.options.dataSource[0].src, 'no photo stepped').toBe(before);
+    });
+
+    // review S2: the thresholds at their edges: 39 px no step, 40 px a step; across equal to down is no swipe
+    it('S2: a 39 px swipe does not step, a 40 px one does; a move as far down as across does not', async () => {
+      const { pswp, sheet } = await openWithSheet();
+      const pressed = () => within(sheet).getAllByRole('button', { name: /^Photo \d/ }).findIndex((t) => t.getAttribute('aria-pressed') === 'true');
+      const swipe = (id: number, dx: number, dy = 0) => {
+        let prevented = false;
+        act(() => {
+          down(pswp, id, 300, 300);
+          prevented = up(pswp, id, 300 + dx, 300 + dy).defaultPrevented;
+        });
+        return prevented;
+      };
+      expect(swipe(1, -39)).toBe(false);
+      expect(pressed()).toBe(0);
+      expect(swipe(2, -40)).toBe(true);
+      expect(pressed()).toBe(1);
+      expect(swipe(3, -50, 50), 'across equal to down').toBe(false);
+      expect(swipe(4, -50, -50)).toBe(false);
+      expect(pressed()).toBe(1);
+      expect(swipe(5, -51, 50), 'across just more than down').toBe(true);
+      expect(pressed()).toBe(2);
+    });
+
     it('item 9: a tap off the figure closes neither the viewer nor the sheet; on the figure it still shows or hides the controls', async () => {
       const { pswp, onClose } = await openWithSheet();
       (pswp as FakePswp & { element: HTMLElement }).element = document.createElement('div');

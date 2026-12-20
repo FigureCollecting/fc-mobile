@@ -4,8 +4,9 @@ import { IKEA_DETOLF, IKEA_KLINGSBO, OPEN_STEEL_RACK } from '../cabinetPresets';
 import type { CabinetProfile } from '../cabinetProfile';
 import { type Frame } from '../caseCamera';
 import { dollyStep } from '../caseDepth';
+import { frontShown, trimFace } from '../caseCull';
 import { frameCase, roomBox } from '../caseFraming';
-import { eyeSpace, poseOf, withPose, type Pose } from '../casePose';
+import { EYE_MARGIN_MM, eyeSpace, poseOf, withPose, type Pose } from '../casePose';
 import { WALL_KEEP_FRAME, wallHeld, wallKept, wallShown } from '../caseWallView';
 import { wallLayout, type WallLayout } from '../packCabinets';
 import { jogOk, useFreeCamera, type FreeScene } from '../useFreeCamera';
@@ -217,5 +218,95 @@ describe('S1: data-dolly-held\'s priority: a place the wall\'s ends or the Class
     const held = { wall: false };
     expect(jogOk(s, pose, Infinity, held)([pose.x, pose.y, pose.z - 10])).toBe(true);
     expect(held.wall).toBe(false);
+  });
+});
+
+/** A cabinet's furniture margin in front of the fronts' plane: 100 mm off its box (its feet's overhang in front). */
+const marginOf = (p: CabinetProfile) => (p.footprint?.frontOverhangMm ?? 0) + EYE_MARGIN_MM;
+
+describe('S3: above the box, the rail stops no nearer than the margin of the cabinet the eye stands over', () => {
+  // KLINGSBO 150 (its feet's 50 mm overhang + 100), DETOLF and rack 100. Level, the board leaves the frame's middle before
+  // the margin; with a Look held down it stays in, so there the board's gate (the margin) is what stops the eye
+  const walls: [string, WallLayout, number][] = [
+    ['seven KLINGSBOs', sevenOf(IKEA_KLINGSBO), 3],
+    ['seven DETOLFs', sevenOf(IKEA_DETOLF), 3],
+    ['seven open racks', sevenOf(OPEN_STEEL_RACK), 3],
+    ['the mixed wall, on its KLINGSBO', ROSS_WALL, 3],
+    ['the mixed wall, on its DETOLF', ROSS_WALL, 4],
+    ['the mixed wall, on its rack', ROSS_WALL, 5],
+  ];
+  describe.each(FRAMES.slice(0, 3))('%s', (_f, frame) => {
+    it.each(walls)('%s: level, and with a Look held 35 degrees down, from the room\'s top', (_w, wall, focus) => {
+      const slot = wall.cabinets[focus];
+      const margin = marginOf(slot.profile);
+      for (const deg of [0, 35]) {
+        const m = mount(freeSceneOf({ frame, wall, focus }));
+        const y1 = eyeSpace(roomBox(wall, CEILING_MM), CEILING_MM).y1;
+        m.at({ x: slot.centerMm, y: y1, z: 1500 });
+        if (deg > 0) {
+          expect(m.fc().lookStart()).toBe(true);
+          m.fc().lookAim(0, 30);
+          for (let i = 0; i < 2000 && (m.pose().pitch * 180) / Math.PI < deg; i++) m.run(1);
+          m.fc().lookAim(0, 0);
+        }
+        expect(m.fc().depthStart(1)).toBe(true);
+        m.run(500);
+        const end = m.pose();
+        m.stop('depthStop');
+        if (deg > 0) m.stop('lookStop');
+        m.unmount();
+        expect(end.y, `${deg} deg: above the box`).toBeGreaterThan(slot.profile.outer.heightMm + 300 + EYE_MARGIN_MM);
+        expect(end.z, `${deg} deg: no nearer than ${margin}`).toBeGreaterThanOrEqual(margin);
+      }
+    });
+  });
+});
+
+describe('N1: the cabinet the eye moves toward, where its x is over none: the one its heading meets on the fronts\' plane', () => {
+  // the mixed wall: KLINGSBO #3 (1902.1..2352.1, margin 150), DETOLF #4 (2399.6..2829.6, margin 100), rack #5
+  // (2842.3..3756.7, margin 100), KLINGSBO #6 (3804.2..4254.2, the wall's right end 4301.7)
+  const wall = ROSS_WALL;
+  const frame = COVER_APP;
+  const base = frameCase({ frame, wall, headroomMm: wall.cabinets.map(() => 300), view: 'shelf', focus: 4, shelf: 0, level: true, ceilingMm: CEILING_MM }).camera;
+  const middle = { x0: frame.width / 8, x1: (frame.width * 7) / 8, y0: frame.height / 8, y1: (frame.height * 7) / 8 };
+  const DEG = Math.PI / 180;
+  const at = (x: number, y: number, z: number, yaw?: number) => ({ ...withPose(base, { ...poseOf(base), x, y, z, yaw: yaw ?? 0, pitch: 0 }), yaw });
+  /** No cabinet's front reaches the frame's middle: only a board can hold the wall there. */
+  const noFront = (c: ReturnType<typeof at>) => !wall.cabinets.some((slot) => frontShown({ camera: c, panPx: 0 }, slot, middle));
+  /** Cabinet i's top board reaches the frame's middle. */
+  const board = (c: ReturnType<typeof at>, i: number) => {
+    const slot = wall.cabinets[i];
+    const { depthMm, heightMm } = slot.profile.outer;
+    return trimFace({ camera: c, panPx: 0 }, [slot.leftMm, heightMm, 0], [slot.rightMm - slot.leftMm, 0, 0], [0, 0, -depthMm], middle) !== null;
+  };
+
+  it('in the gap between the KLINGSBO and the DETOLF, a Look turned 20 degrees toward the DETOLF, 125 mm out: the DETOLF\'s board holds the wall', () => {
+    const gap = (wall.cabinets[3].rightMm + wall.cabinets[4].leftMm) / 2;
+    const c = at(gap, 1900, 125, 20 * DEG);
+    expect([noFront(c), board(c, 4)]).toEqual([true, true]);
+    // the heading meets the DETOLF (margin 100, passed at 125), not the KLINGSBO behind the turn (margin 150, not passed)
+    expect(wallShown(c, wall, WALL_KEEP_FRAME)).toBe(true);
+    // the gate is the DETOLF's margin itself: on it (100 mm out) the board counts, a tenth of a millimetre nearer not
+    const on = at(gap, 1900, 100, 20 * DEG);
+    const past = at(gap, 1900, 99.9, 20 * DEG);
+    expect([noFront(on), board(on, 4), noFront(past), board(past, 4)]).toEqual([true, true, true, true]);
+    expect(wallShown(on, wall, WALL_KEEP_FRAME)).toBe(true);
+    expect(wallShown(past, wall, WALL_KEEP_FRAME)).toBe(false);
+    // unturned (no yaw at all, or none given) the heading meets the gap: no cabinet, no board
+    expect(wallShown(at(gap, 1900, 125, 0), wall, WALL_KEEP_FRAME)).toBe(false);
+    expect(noFront(at(gap, 1900, 125))).toBe(true);
+    expect(wallShown(at(gap, 1900, 125), wall, WALL_KEEP_FRAME)).toBe(false);
+  });
+
+  it('past the wall\'s right end, a Look turned 30 degrees back toward it, 400 mm out: the last KLINGSBO\'s board holds the wall', () => {
+    const c = at(wall.rightMm + 100, 2200, 400, -30 * DEG);
+    expect([noFront(c), board(c, 6)]).toEqual([true, true]);
+    expect(wallShown(c, wall, WALL_KEEP_FRAME)).toBe(true);
+  });
+
+  it('over the rack\'s left edge, turned 20 degrees toward the DETOLF: the rack under the eye counts, not the DETOLF its heading meets', () => {
+    const c = at(wall.cabinets[5].leftMm + 10, 2080, 300, -20 * DEG);
+    expect([noFront(c), board(c, 5), board(c, 4)]).toEqual([true, true, false]);
+    expect(wallShown(c, wall, WALL_KEEP_FRAME)).toBe(true);
   });
 });

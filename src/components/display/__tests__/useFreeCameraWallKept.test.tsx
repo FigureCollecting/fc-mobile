@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/preact';
-import { frontShown } from '../caseCull';
+import { frontShown, trimFace } from '../caseCull';
 import { JOG_FULL_PX, PITCH, SPRING_MS, poseOf, withPose, type Pose } from '../casePose';
 import { pitchCap, wallAway } from '../caseWallView';
 import { IKEA_DETOLF, IKEA_KLINGSBO } from '../cabinetPresets';
@@ -32,13 +32,25 @@ function mount(scene: FreeScene) {
   const hook = renderHook(() => useFreeCamera(ref, dom, { current: null }, () => {}));
   const fc = () => hook.result.current;
   const pose = (): Pose => poseOf(hook.result.current.camera(ref.current.base));
-  /** Some cabinet's front is in the frame at all with the eye at `p`, were it only at the frame's edge. */
-  const atEdge = (p: Pose = pose()): boolean => scene.wall.cabinets.some((slot) => frontShown({ camera: withPose(scene.base, p), panPx: 0 }, slot));
-  /** The frame holds the wall with the eye at `p`: some cabinet's front reaches an eighth of the frame in (WALL_KEEP_FRAME). */
+  /**
+   * Some cabinet is in `rect` of the frame with the eye at `p`: its front, or (NEAR-STOP) its top board, the surface the
+   * top's figures stand on.
+   */
+  const cabinetIn = (p: Pose, rect?: { x0: number; x1: number; y0: number; y1: number }): boolean => {
+    const view = { camera: withPose(scene.base, p), panPx: 0 };
+    const { width, height } = scene.base.frame;
+    const r = rect ?? { x0: 0, x1: width, y0: 0, y1: height };
+    return scene.wall.cabinets.some((slot) => {
+      const { depthMm, heightMm } = slot.profile.outer;
+      return frontShown(view, slot, r) || trimFace(view, [slot.leftMm, heightMm, 0], [slot.rightMm - slot.leftMm, 0, 0], [0, 0, -depthMm], r) !== null;
+    });
+  };
+  /** Some cabinet is in the frame at all with the eye at `p`, were it only at the frame's edge. */
+  const atEdge = (p: Pose = pose()): boolean => cabinetIn(p);
+  /** The frame holds the wall with the eye at `p`: some cabinet reaches an eighth of the frame in (WALL_KEEP_FRAME). */
   const shows = (p: Pose = pose()): boolean => {
     const { width, height } = scene.base.frame;
-    const middle = { x0: width / 8, x1: (width * 7) / 8, y0: height / 8, y1: (height * 7) / 8 };
-    return scene.wall.cabinets.some((slot) => frontShown({ camera: withPose(scene.base, p), panPx: 0 }, slot, middle));
+    return cabinetIn(p, { x0: width / 8, x1: (width * 7) / 8, y0: height / 8, y1: (height * 7) / 8 });
   };
   const run = (n: number, each?: () => void) => {
     for (let i = 0; i < n; i++) {
@@ -58,7 +70,7 @@ function mount(scene: FreeScene) {
     });
     return left;
   };
-  return { scene, frames, fc, pose, shows, atEdge, run, at, stop, unmount: hook.unmount };
+  return { scene, dom, frames, fc, pose, shows, atEdge, run, at, stop, unmount: hook.unmount };
 }
 
 /** 4 s of frames: longer than any drive here takes to reach where it stops. */
@@ -132,6 +144,27 @@ describe.each([
     m.run(HELD);
     expect(m.stop('depthStop')!.z).toBeGreaterThan(start.z + 1000);
     expect(m.shows()).toBe(true);
+    m.unmount();
+  });
+});
+
+describe.each([
+  ['1536x730', DESKTOP],
+  ['870x475', FOLD_OPEN],
+])('NEAR-STOP at %s: data-dolly-held tells the wall check from the furniture', (_name, frame) => {
+  it('held by the wall check at the room\'s top it reads "wall"; held at a shelf by the furniture margin it reads "room"', () => {
+    const m = mount(freeSceneOf({ frame }));
+    m.at(TOP);
+    m.fc().depthStart(1);
+    m.run(HELD);
+    expect(m.dom.hostEl.dataset.dollyHeld).toBe('wall');
+    m.stop('depthStop');
+    m.at({ y: 1000, z: 600 });
+    m.fc().depthStart(1);
+    m.run(HELD);
+    expect(m.pose().z).toBeCloseTo(150, 6);
+    expect(m.dom.hostEl.dataset.dollyHeld).toBe('room');
+    m.stop('depthStop');
     m.unmount();
   });
 });

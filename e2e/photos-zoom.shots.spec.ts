@@ -247,7 +247,7 @@ test.describe('U2 items 6-9: nothing closes by accident while the sheet is open'
     await atRest(picture);
     const before = await figureName(page);
     const b = await box(picture);
-    // 120 px at about 0.3 px/ms: under half the slide and under PhotoSwipe's 0.5 px/ms, so it springs back
+    // 120 px in 8 moves 40 ms apart (0.375 px/ms): under half the slide and under PhotoSwipe's 0.5 px/ms, so it springs back
     await touchSwipe(page, b.x + b.width * 0.7, b.y + b.height / 3, -120, 0, 8, 40);
     await atRest(picture);
     expect(await figureName(page)).toBe(before);

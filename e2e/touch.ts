@@ -58,13 +58,20 @@ export async function touchSwipe(page: Page, x: number, y: number, dx: number, d
  * finger leaves faster than 0.5 px/ms toward it (MIN_NEXT_SLIDE_SPEED, a strict `<`) OR with more than half the slide
  * dragged; the first move only decides the axis and drags nothing. From the picture's right part (85 % across), 70 % of
  * the screen in 6 moves drags about 58 % of the slide at about 1 to 2 px/ms, clearing both rules. A shorter swipe (-200
- * px in 8 moves of 25 px: 39 % dragged) left the release velocity at exactly 0.5 px/ms in about one round of three, and
- * PhotoSwipe, by its own rule, kept the figure.
+ * px in 8 moves of 25 px: 39 % dragged) left the release velocity at exactly 0.5 px/ms in some rounds (7 of 36 at 1x, 5
+ * of 9 at CPU x4), and PhotoSwipe, by its own rule, kept the figure. The same 200 px sent as simulated finer input (16
+ * moves, like a phone's touch stream) changed the figure 18 of 18 times. Where 85 % across the picture is too far left
+ * for 70 % of the screen (a narrow, height-limited picture, as on the sideways cover), the finger starts further right,
+ * on the gallery, so the swipe keeps its length and ends on the screen (at x = 1 at the least).
  */
 export async function swipeToNextFigure(page: Page, picture: Locator): Promise<void> {
-  const b = (await picture.boundingBox())!;
+  await picture.waitFor({ state: 'visible' });
+  const b = await picture.boundingBox();
+  if (!b) throw new Error(`swipeToNextFigure: the picture has no box to swipe (${picture})`);
   const vw = page.viewportSize()!.width;
-  await touchSwipe(page, b.x + b.width * 0.85, b.y + b.height / 3, -Math.round(vw * 0.7), 0, 6, 16);
+  const dx = Math.round(vw * 0.7);
+  const x = Math.min(vw - 2, Math.max(b.x + b.width * 0.85, dx + 1));
+  await touchSwipe(page, x, b.y + b.height / 3, -dx, 0, 6, 16);
 }
 
 /** One finger tap at (x, y); with `at` (epoch ms), down at `at` and lifted TAP_MS later by the inputs' own times. */

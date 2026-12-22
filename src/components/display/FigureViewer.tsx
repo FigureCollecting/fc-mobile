@@ -123,6 +123,15 @@ export function zoomToFace(slide: ZoomSlide, duration?: number | false): void {
   slide.zoomTo(to, point, duration);
 }
 
+/** A one-finger move this far across, and more across than down, steps the photos while the Photos sheet is open. */
+const PHOTO_SWIPE_PX = 40;
+
+/** The slide in view stands at its fit (whole), not zoomed in; no slide yet counts as zoomed (nothing of it is held). */
+function atFit(pswp: PhotoSwipe): boolean {
+  const slide = pswp.currSlide;
+  return slide !== undefined && slide.currZoomLevel <= slide.zoomLevels.initial;
+}
+
 /**
  * PhotoSwipe's destroy() only closes a gallery whose opening animation has finished; one still
  * opening keeps its element and listeners. Take them down here either way.
@@ -184,6 +193,34 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
   const closingRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // PHOTOS-ZOOM U2: whether the Photos sheet is open, for the gallery's handlers (made once); the sheet's own step, for a swipe
+  const sheetOpenRef = useRef(false);
+  // PHOTOS-FIT U3 (point 4): what the Photos strip covers of the screen's bottom; the gallery reserves the larger of it and
+  // Info's summary. A ref, read by the gallery's paddingFn: a cover told before PhotoSwipe's chunk arrives is in its first layout.
+  const photosCover = useRef(0);
+  const onPhotosCover = (px: number) => {
+    photosCover.current = px;
+    // the gallery may be gone already (the viewer closed before the sheet unmounted)
+    pswpRef.current?.updateSize(true);
+  };
+  const stepper = useRef<((by: 1 | -1) => void) | null>(null);
+  // what PhotoSwipe had for pan-to-next (it turns it off itself on a device with no touch) while the sheet holds it off
+  const panToNextBefore = useRef<boolean | null>(null);
+  /**
+   * While the sheet is open, a pinch-in never closes the viewer (its zoom end calls close() whatever pinchClose's listeners
+   * do: the option is the one off switch) and a zoomed pan past the edge never brings the next figure. Both are read live.
+   */
+  const holdForSheet = (pswp: PhotoSwipe, open: boolean) => {
+    if (open && panToNextBefore.current === null) {
+      panToNextBefore.current = pswp.options.allowPanToNext;
+      pswp.options.allowPanToNext = false;
+      pswp.options.pinchToClose = false;
+    } else if (!open && panToNextBefore.current !== null) {
+      pswp.options.allowPanToNext = panToNextBefore.current;
+      panToNextBefore.current = null;
+      pswp.options.pinchToClose = true;
+    }
+  };
 
   /** Take the gallery down and report the close, once, whichever way it came (its X, Back, the full detail). */
   const closeViewer = () => {
@@ -226,13 +263,15 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
         maxZoomLevel: 4,
         // the photo stands whole above the Info sheet (STRETCH-FIX), never under it
         // and left of the section rail: its width, its inset from the edge and a little air (SIDE-RAIL-1)
-        paddingFn: () => ({ top: 0, left: 0, right: RAIL_INSET_PX + RAIL_WIDTH_PX + 8, bottom: sheetPeekPx(sheetRef.current) }),
+        // and above the Photos strip while that covers more (PHOTOS-FIT U3)
+        paddingFn: () => ({ top: 0, left: 0, right: RAIL_INSET_PX + RAIL_WIDTH_PX + 8, bottom: Math.max(sheetPeekPx(sheetRef.current), photosCover.current) }),
         // our own X, always shown (SHEETS-FB1 6c), not PhotoSwipe's, which a tap hides
         close: false,
-        // a tap off the figure closes; on it, it shows or hides the zoom and arrows as before
+        // a tap off the figure closes; on it, it shows or hides the zoom and arrows as before. PHOTOS-ZOOM U2: with the Photos
+        // sheet open (at its strip nothing covers the gallery now), a tap off the figure closes nothing
         tapAction(this: PhotoSwipe, _point, event) {
           if ((event.target as Element).closest(ON_THE_FIGURE)) this.element?.classList.toggle('pswp--ui-visible');
-          else this.close();
+          else if (!sheetOpenRef.current) this.close();
         },
       });
 
@@ -242,6 +281,41 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
         if (slide) zoomToFace(slide as unknown as ZoomSlide, pswp.options.zoomAnimationDuration);
       };
       pswp.on('change', () => setCurrent(pswp.currIndex));
+      // PHOTOS-ZOOM U2 (bug 6): with the Photos sheet open the gallery keeps to the figure's photos. At fit, one finger never
+      // moves PhotoSwipe's slides (those are the FIGURES): its move is kept from PhotoSwipe, and a swipe across steps the photo
+      // through the sheet. A pinch, and a zoomed picture's pan, stay PhotoSwipe's. Closed, every finger is PhotoSwipe's again.
+      const fingers = new Set<number>();
+      let swipeFrom: { id: number; x: number; y: number } | null = null;
+      pswp.on('pointerDown', ({ originalEvent: e }) => {
+        fingers.add(e.pointerId);
+        swipeFrom = fingers.size === 1 ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null;
+      });
+      pswp.on('pointerMove', (ev) => {
+        if (sheetOpenRef.current && fingers.size === 1 && atFit(pswp)) ev.preventDefault();
+      });
+      pswp.on('pointerUp', (ev) => {
+        const e = ev.originalEvent;
+        fingers.delete(e.pointerId);
+        const from = swipeFrom;
+        if (from?.id !== e.pointerId) return;
+        swipeFrom = null;
+        if (!sheetOpenRef.current || !atFit(pswp)) return;
+        const dx = e.clientX - from.x;
+        if (Math.abs(dx) < PHOTO_SWIPE_PX || Math.abs(dx) <= Math.abs(e.clientY - from.y)) return;
+        ev.preventDefault();
+        stepper.current?.(dx < 0 ? 1 : -1);
+      });
+      // a drag down never closes the viewer while the sheet is open (moves at fit are kept from PhotoSwipe already: a belt)
+      pswp.on('verticalDrag', (ev) => {
+        if (sheetOpenRef.current) ev.preventDefault();
+      });
+      // the arrow keys step the photos, not the figures, while the sheet is open
+      pswp.on('keydown', (ev) => {
+        const key = ev.originalEvent.key;
+        if (!sheetOpenRef.current || (key !== 'ArrowRight' && key !== 'ArrowLeft')) return;
+        ev.preventDefault();
+        stepper.current?.(key === 'ArrowRight' ? 1 : -1);
+      });
       pswp.on('loadComplete', ({ content, slide }) => fitSlideToPicture(content, slide));
       // STRETCH-2: a picture beside the open one (two ahead) loads before PhotoSwipe has a slide for it and says no loadComplete;
       // the slide made on the swipe took the guessed shape for good. Lay it out as it is set, picture loaded or not (a load still
@@ -256,6 +330,8 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
       });
       pswp.init();
       pswpRef.current = pswp;
+      // the sheet may have opened before the gallery's code arrived (its chip and rail come with the Info sheet)
+      holdForSheet(pswp, sheetOpenRef.current);
     })();
 
     return () => {
@@ -309,6 +385,12 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
   const openCopies = useCopiesAction(figure ?? ({} as Figure), closeViewer);
   // GALLERY-1: the figure's photos, over the viewer; another figure (a swipe) is another figure's photos
   const [photosOpen, setPhotosOpen] = useState(false);
+  sheetOpenRef.current = photosOpen;
+  useEffect(() => {
+    if (pswpRef.current) holdForSheet(pswpRef.current, photosOpen);
+    // holdForSheet reads refs only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photosOpen]);
   // PRC-1: the figure's store prices, over the viewer
   const [storesOpen, setStoresOpen] = useState(false);
   if (!figure) return null;
@@ -492,7 +574,7 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
         }
       `} />
     </motion.div>
-    <PhotosSheet key={figure._id} figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} />
+    <PhotosSheet key={figure._id} figure={figure} open={photosOpen} onClose={() => setPhotosOpen(false)} onAim={aim} stepper={stepper} onCover={onPhotosCover} />
     <StoresSheet key={`stores-${figure._id}`} figure={figure} open={storesOpen} onClose={() => setStoresOpen(false)} />
     </>,
     document.body,

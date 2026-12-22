@@ -4,38 +4,74 @@ import userEvent from '@testing-library/user-event';
 
 // Fake PhotoSwipe capturing options + event handlers, so we can assert the
 // dataSource and drive 'change' events without a real gesture engine.
+// U2 (failure class 8): as PhotoSwipe's own, every listener of an event hears it (a second never replaces the first), and
+// dispatch says whether one prevented it (PhotoSwipe's dispatch(...).defaultPrevented), so a "prevented" test asserts that.
+type Listener = (payload?: any) => void;
 const instances: FakePswp[] = [];
 class FakePswp {
   options: any;
-  handlers: Record<string, (payload?: any) => void> = {};
+  listeners: Record<string, Listener[]> = {};
   updateSize = vi.fn();
   refreshSlideContent = vi.fn();
   currIndex: number;
+  /** The slide in view (none until a test gives one): the viewer reads its currZoomLevel and zoomLevels.initial. */
+  currSlide: any = undefined;
   initialized = false;
   destroyed = false;
   constructor(options: any) {
-    this.options = options;
+    this.options = { allowPanToNext: true, ...options };
     this.currIndex = options.index ?? 0;
     instances.push(this);
   }
-  on(event: string, cb: (payload?: any) => void) {
-    this.handlers[event] = cb;
+  /** The first listener of each event, for tests that call one directly. */
+  get handlers(): Record<string, Listener> {
+    return Object.fromEntries(Object.entries(this.listeners).map(([k, v]) => [k, v[0]!]));
+  }
+  on(event: string, cb: Listener) {
+    (this.listeners[event] ??= []).push(cb);
+  }
+  dispatch(event: string, payload: Record<string, unknown> = {}): { defaultPrevented: boolean } {
+    const e = {
+      ...payload,
+      defaultPrevented: false,
+      preventDefault() {
+        e.defaultPrevented = true;
+      },
+    };
+    for (const cb of this.listeners[event] ?? []) cb(e);
+    return e;
   }
   init() {
     this.initialized = true;
   }
   destroy() {
     this.destroyed = true;
-    this.handlers['destroy']?.();
+    this.dispatch('destroy');
   }
   close() {
     this.destroy();
   }
   swipeTo(i: number) {
     this.currIndex = i;
-    this.handlers['change']?.();
+    this.dispatch('change');
   }
 }
+
+describe('FakePswp (the test double itself)', () => {
+  it('every listener of an event hears it, and dispatch says whether one prevented it', () => {
+    const p = new FakePswp({});
+    instances.length = 0;
+    const heard: string[] = [];
+    p.on('pointerMove', () => heard.push('first'));
+    p.on('pointerMove', (e) => {
+      heard.push('second');
+      e.preventDefault();
+    });
+    expect(p.dispatch('pointerMove').defaultPrevented).toBe(true);
+    expect(heard).toEqual(['first', 'second']);
+    expect(p.dispatch('pointerUp').defaultPrevented).toBe(false);
+  });
+});
 
 vi.mock('photoswipe', () => ({ default: FakePswp }));
 vi.mock('photoswipe/style.css', () => ({}));
@@ -680,6 +716,280 @@ describe('FigureViewer: the photos chip', () => {
     // a different photo picked while the slide has failed is refreshed once, by the rewrite, not twice
     await user.click(within(sheet).getByRole('button', { name: 'Next photo' }));
     expect(pswp.refreshSlideContent).toHaveBeenCalledTimes(3);
+  });
+
+  // PHOTOS-ZOOM U2 (bug 6: only the photo in use zoomed): with the sheet open the gallery keeps to the figure's photos. At
+  // fit, one finger never moves PhotoSwipe's own slides (a swipe steps the PHOTO); a pinch-in or a pan past the edge never
+  // closes the viewer or changes the figure; a tap off the figure closes nothing. Closed, all of that is PhotoSwipe's again.
+  describe('U2: the gallery while the Photos sheet is open', () => {
+    const photoUrl = (c: string) => `https://images.figurecollecting.com/d/${c.repeat(64)}`;
+    const atFit = { currZoomLevel: 1, zoomLevels: { initial: 1 } };
+    const zoomedIn = { currZoomLevel: 2, zoomLevels: { initial: 1 } };
+    const down = (p: FakePswp, id: number, x: number, y = 300) => p.dispatch('pointerDown', { originalEvent: { pointerId: id, clientX: x, clientY: y } });
+    const move = (p: FakePswp, id: number, x: number, y = 300) => p.dispatch('pointerMove', { originalEvent: { pointerId: id, clientX: x, clientY: y } });
+    const up = (p: FakePswp, id: number, x: number, y = 300) => p.dispatch('pointerUp', { originalEvent: { pointerId: id, clientX: x, clientY: y } });
+    async function openWithSheet() {
+      fixturePhotos(5);
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={onClose} />);
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      const pswp = instances[0]!;
+      pswp.currSlide = { ...atFit };
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Photos' });
+      return { user, onClose, pswp, sheet };
+    }
+
+    it('item 6: open, pinch-to-close and pan-to-next are off and one finger at fit is kept from the slides; closed, all as before', async () => {
+      const { user, pswp } = await openWithSheet();
+      expect(pswp.options.pinchToClose).toBe(false);
+      expect(pswp.options.allowPanToNext).toBe(false);
+      down(pswp, 1, 200);
+      expect(move(pswp, 1, 150).defaultPrevented, 'one finger at fit').toBe(true);
+      expect(pswp.dispatch('verticalDrag', { panY: 40 }).defaultPrevented, 'a drag down closes nothing').toBe(true);
+      // zoomed in, the finger pans: PhotoSwipe's own
+      pswp.currSlide = { ...zoomedIn };
+      expect(move(pswp, 1, 120).defaultPrevented, 'zoomed, a pan').toBe(false);
+      up(pswp, 1, 120);
+      // two fingers at fit: a pinch, PhotoSwipe's own
+      pswp.currSlide = { ...atFit };
+      down(pswp, 2, 100);
+      down(pswp, 3, 300);
+      expect(move(pswp, 2, 80).defaultPrevented, 'a pinch').toBe(false);
+      up(pswp, 2, 80);
+      up(pswp, 3, 300);
+      await user.click(screen.getByRole('button', { name: 'Close photos' }));
+      expect(pswp.options.pinchToClose).toBe(true);
+      expect(pswp.options.allowPanToNext).toBe(true);
+      down(pswp, 4, 200);
+      expect(move(pswp, 4, 150).defaultPrevented).toBe(false);
+      expect(pswp.dispatch('verticalDrag', { panY: 40 }).defaultPrevented).toBe(false);
+      up(pswp, 4, 150);
+    });
+
+    it('item 6: on close, pan-to-next goes back to what PhotoSwipe chose (off without touch), never simply on', async () => {
+      fixturePhotos(5);
+      const user = userEvent.setup();
+      renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={() => {}} />);
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      const pswp = instances[0]!;
+      // PhotoSwipe turns it off at init on a device with no touch
+      act(() => {
+        pswp.options.allowPanToNext = false;
+      });
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      await screen.findByRole('dialog', { name: 'Photos' });
+      await user.click(screen.getByRole('button', { name: 'Close photos' }));
+      expect(pswp.options.allowPanToNext).toBe(false);
+      expect(pswp.options.pinchToClose).toBe(true);
+    });
+
+    it('item 4 (unit): a one-finger swipe at fit steps the PHOTO, never the figure; short, upright, zoomed or two-finger moves do not', async () => {
+      const { pswp, sheet } = await openWithSheet();
+      const pressed = () => within(sheet).getAllByRole('button', { name: /^Photo \d/ }).findIndex((t) => t.getAttribute('aria-pressed') === 'true');
+      const swipe = (id: number, dx: number, dy = 0) => {
+        let prevented = false;
+        act(() => {
+          down(pswp, id, 300, 300);
+          prevented = up(pswp, id, 300 + dx, 300 + dy).defaultPrevented;
+        });
+        return prevented;
+      };
+      expect(swipe(1, -80), 'a swipe left is the photos\'').toBe(true);
+      expect(pressed()).toBe(1);
+      expect(pswp.options.dataSource[0].src).toBe(photoUrl('b'));
+      expect(pswp.currIndex, 'the same figure').toBe(0);
+      swipe(2, 90);
+      expect(pressed()).toBe(0);
+      // at the first photo a swipe right goes nowhere: no wrap
+      swipe(3, 90);
+      expect(pressed()).toBe(0);
+      // 39 px, upright: no step
+      expect(swipe(4, -39)).toBe(false);
+      expect(swipe(5, -60, -80)).toBe(false);
+      expect(pressed()).toBe(0);
+      // zoomed: a pan, no step
+      pswp.currSlide = { ...zoomedIn };
+      expect(swipe(6, -120)).toBe(false);
+      pswp.currSlide = { ...atFit };
+      // two fingers: no step
+      act(() => {
+        down(pswp, 7, 300);
+        down(pswp, 8, 400);
+        up(pswp, 7, 100);
+        up(pswp, 8, 400);
+      });
+      expect(pressed()).toBe(0);
+      // the last photo: a swipe left changes nothing, and never the figure
+      for (let i = 0; i < 6; i++) swipe(10 + i, -80);
+      expect(pressed()).toBe(4);
+      expect(pswp.currIndex).toBe(0);
+    });
+
+    // review S1: closed, a swipe is PhotoSwipe's again (it changes FIGURE): nothing of it is prevented
+    it('S1: with the sheet closed, a one-finger swipe at fit is PhotoSwipe\'s: neither its move nor its lift is prevented', async () => {
+      const { user, pswp } = await openWithSheet();
+      await user.click(screen.getByRole('button', { name: 'Close photos' }));
+      expect(screen.queryByRole('dialog', { name: 'Photos' })).toBeNull();
+      const before = pswp.options.dataSource[0].src;
+      let moved = true;
+      let lifted = true;
+      act(() => {
+        down(pswp, 1, 300);
+        moved = move(pswp, 1, 220).defaultPrevented;
+        lifted = up(pswp, 1, 220).defaultPrevented;
+      });
+      expect(moved, 'its move').toBe(false);
+      expect(lifted, 'its lift').toBe(false);
+      expect(pswp.options.dataSource[0].src, 'no photo stepped').toBe(before);
+    });
+
+    // review S2: the thresholds at their edges: 39 px no step, 40 px a step; across equal to down is no swipe
+    it('S2: a 39 px swipe does not step, a 40 px one does; a move as far down as across does not', async () => {
+      const { pswp, sheet } = await openWithSheet();
+      const pressed = () => within(sheet).getAllByRole('button', { name: /^Photo \d/ }).findIndex((t) => t.getAttribute('aria-pressed') === 'true');
+      const swipe = (id: number, dx: number, dy = 0) => {
+        let prevented = false;
+        act(() => {
+          down(pswp, id, 300, 300);
+          prevented = up(pswp, id, 300 + dx, 300 + dy).defaultPrevented;
+        });
+        return prevented;
+      };
+      expect(swipe(1, -39)).toBe(false);
+      expect(pressed()).toBe(0);
+      expect(swipe(2, -40)).toBe(true);
+      expect(pressed()).toBe(1);
+      expect(swipe(3, -50, 50), 'across equal to down').toBe(false);
+      expect(swipe(4, -50, -50)).toBe(false);
+      expect(pressed()).toBe(1);
+      expect(swipe(5, -51, 50), 'across just more than down').toBe(true);
+      expect(pressed()).toBe(2);
+    });
+
+    it('item 9: a tap off the figure closes neither the viewer nor the sheet; on the figure it still shows or hides the controls', async () => {
+      const { pswp, onClose } = await openWithSheet();
+      (pswp as FakePswp & { element: HTMLElement }).element = document.createElement('div');
+      const tap = (el: Element) => act(() => pswp.options.tapAction.call(pswp, { x: 1, y: 1 }, { target: el }));
+      tap(document.createElement('div'));
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByRole('dialog', { name: 'Photos' })).toBeInTheDocument();
+      const img = document.createElement('img');
+      img.className = 'pswp__img';
+      tap(img);
+      expect((pswp as FakePswp & { element: HTMLElement }).element).toHaveClass('pswp--ui-visible');
+    });
+
+    it('item 10: the sheet opened before the gallery is made: the gallery is made with pinch-to-close and pan-to-next off', async () => {
+      fixturePhotos(5);
+      renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={() => {}} />);
+      // the rail's Photos, before PhotoSwipe's chunk has arrived
+      expect(instances).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Photos' }));
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      expect(screen.getByRole('dialog', { name: 'Photos' })).toBeInTheDocument();
+      expect(instances[0]!.options.pinchToClose).toBe(false);
+      expect(instances[0]!.options.allowPanToNext).toBe(false);
+    });
+
+    it('item 11: with a chosen photo in use and nothing picked, a swipe left shows the photo after the one in use', async () => {
+      const { setPhotoChoice } = await import('../../../media/photoChoice');
+      const { FIXTURE_SUB } = await import('../../../dev-fixtures/fixtures');
+      setPhotoChoice(FIXTURE_SUB, FIXTURE_FIGURES[0]!._id, photoUrl('c'));
+      onTestFinished(() => setPhotoChoice(FIXTURE_SUB, FIXTURE_FIGURES[0]!._id, null));
+      const { pswp } = await openWithSheet();
+      act(() => {
+        down(pswp, 1, 300);
+        up(pswp, 1, 200);
+      });
+      expect(pswp.options.dataSource[0].src).toBe(photoUrl('0'));
+    });
+
+    it('item 13 (SHOULD): open, the arrow keys step photos (kept from PhotoSwipe); closed, they are PhotoSwipe\'s (the figures)', async () => {
+      const { user, pswp } = await openWithSheet();
+      const key = (k: string) => {
+        let prevented = false;
+        act(() => {
+          prevented = pswp.dispatch('keydown', { originalEvent: new KeyboardEvent('keydown', { key: k }) }).defaultPrevented;
+        });
+        return prevented;
+      };
+      expect(key('ArrowRight')).toBe(true);
+      expect(pswp.options.dataSource[0].src).toBe(photoUrl('b'));
+      expect(key('ArrowLeft')).toBe(true);
+      expect(pswp.options.dataSource[0].src).toBe(photoUrl('a'));
+      // other keys stay PhotoSwipe's (z zooms, Escape is the viewer's own)
+      expect(key('z')).toBe(false);
+      await user.click(screen.getByRole('button', { name: 'Close photos' }));
+      expect(key('ArrowRight')).toBe(false);
+    });
+  });
+
+  // PHOTOS-FIT U3 (point 4: the whole picture above the strip): the gallery reserves the larger of the Info summary and
+  // what the Photos strip covers, and lays the picture out again whenever that changes
+  describe('U3: the picture fits above the Photos strip', () => {
+    /** jsdom lays nothing out: Info's summary ends `summary` px down a 400 px sheet; the strip's first tile ends 170 px down its sheet (it covers 182). */
+    function laidOut(summary = 120) {
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('figure-viewer-sheet') || this.classList.contains('photos-sheet') ? 400 : 0;
+      });
+      const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const bottom = this.classList.contains('figure-viewer-sheet__summary') ? summary : this.classList.contains('photos-sheet__tile') ? 170 : 0;
+        return { top: 0, bottom } as DOMRect;
+      });
+      onTestFinished(() => {
+        height.mockRestore();
+        rect.mockRestore();
+      });
+    }
+
+    it('item 1: open, the strip\'s 182 px is reserved and the picture laid out again; closed, the summary\'s 120 again', async () => {
+      laidOut();
+      fixturePhotos(5);
+      const user = userEvent.setup();
+      renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={() => {}} />);
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      const pswp = instances[0]!;
+      expect(pswp.options.paddingFn().bottom).toBe(120);
+      pswp.updateSize.mockClear();
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      await screen.findByRole('dialog', { name: 'Photos' });
+      await waitFor(() => expect(pswp.options.paddingFn().bottom).toBe(182));
+      expect(pswp.updateSize).toHaveBeenCalledWith(true);
+      pswp.updateSize.mockClear();
+      await user.click(screen.getByRole('button', { name: 'Close photos' }));
+      expect(pswp.options.paddingFn().bottom).toBe(120);
+      expect(pswp.updateSize).toHaveBeenCalledWith(true);
+    });
+
+    it('item 1: an Info summary taller than the strip is what is reserved (the larger of the two)', async () => {
+      laidOut(200);
+      fixturePhotos(5);
+      const user = userEvent.setup();
+      renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={() => {}} />);
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      await screen.findByRole('dialog', { name: 'Photos' });
+      await act(flushAll);
+      expect(instances[0]!.options.paddingFn().bottom).toBe(200);
+    });
+
+    it('item 2: a cover told before the gallery is made is in its first layout; once the viewer is closed, the sheet\'s 0 changes nothing', async () => {
+      laidOut();
+      fixturePhotos(5);
+      renderWithProviders(<FigureViewer figures={locals()} index={0} onClose={() => {}} />);
+      expect(instances).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Photos' }));
+      await screen.findByRole('dialog', { name: 'Photos' });
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      await waitFor(() => expect(within(screen.getByRole('dialog', { name: 'Photos' })).getAllByRole('button', { name: /^Photo \d/ })).toHaveLength(5));
+      expect(instances[0]!.options.paddingFn().bottom).toBe(182);
+      // the viewer's X takes the gallery down; the sheet closing after it tells 0 to no gallery
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(instances[0]!.destroyed).toBe(true);
+      expect(() => fireEvent.click(screen.getByRole('button', { name: 'Close photos' }))).not.toThrow();
+    });
   });
 
   it('says nothing for a figure with one photo, nor for one with no local item', async () => {

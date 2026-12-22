@@ -215,6 +215,31 @@ describe('DetailPane: the photos chip', () => {
     expect(shown()).toBe(rem.imageUrl);
   });
 
+  // PHOTOS-ZOOM U2 item 4 (pane): with the sheet at its strip, a swipe across the pane's picture steps the PHOTO; closed, a
+  // swipe does nothing (the pane has no figures to step)
+  it('U2: with the sheet open, a swipe across the picture steps the photos; closed, a swipe changes nothing', async () => {
+    fixturePhotos(5);
+    const user = userEvent.setup();
+    const { container } = renderWithProviders(<DetailPane figure={local} index={0} total={7} onClose={() => {}} />);
+    const shown = () => container.querySelector('.detail-pane__image')?.getAttribute('src');
+    const frame = () => container.querySelector('.detail-pane .zoomable') as HTMLElement;
+    const photoUrl = (c: string) => `https://images.figurecollecting.com/d/${c.repeat(64)}`;
+    const swipe = (dx: number) => {
+      fireEvent.pointerDown(frame(), { pointerId: 1, clientX: 200, clientY: 200, button: 0 });
+      fireEvent.pointerMove(frame(), { pointerId: 1, clientX: 200 + dx, clientY: 200, button: 0 });
+      fireEvent.pointerUp(frame(), { pointerId: 1, clientX: 200 + dx, clientY: 200, button: 0 });
+    };
+    swipe(-80);
+    expect(shown()).toBe(rem.imageUrl);
+    await user.click(await screen.findByRole('button', { name: '5 photos' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Photos' });
+    swipe(-80);
+    expect(shown()).toBe(photoUrl('b'));
+    expect(within(sheet).getAllByRole('button', { name: /^Photo \d/ })[1]).toHaveAttribute('aria-pressed', 'true');
+    swipe(90);
+    expect(shown()).toBe(photoUrl('a'));
+  });
+
   // DESK1: the sheet tries a failed tile again when it is picked; the pane's picture of it is tried again with it
   it('a photo the pane failed to draw is tried again when it is picked again; one it drew is left as it is', async () => {
     fixturePhotos(5);

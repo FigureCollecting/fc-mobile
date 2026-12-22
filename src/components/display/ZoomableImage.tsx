@@ -28,6 +28,8 @@ const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 24;
 /** A finger that moves this far is a pan (or the page's scroll), not a tap. */
 const PAN_START_PX = 6;
+/** PHOTOS-ZOOM U2: a whole picture's one-finger move this far across, and more across than down, is a swipe (the sheet's 40 px). */
+const SWIPE_PX = 40;
 
 const isZoomed = (z: ImageZoom): boolean => z.k > 1;
 const num = (v: number): number => Math.round(v * 1000) / 1000;
@@ -42,9 +44,14 @@ interface ZoomableImageProps {
   onError?: () => void;
   /** Laid over the picture, still as it zooms: the card's own controls (its photos chip, PHOTOS-FIND-1). A button there is its own, as the zoom control is. */
   children?: ComponentChildren;
+  /**
+   * PHOTOS-ZOOM U2: while the Photos sheet stands at its strip, a swipe across the whole picture steps its photos: 1 for the
+   * next (to the left), -1 for the previous. Never for a pinch, a zoomed pan, an upright drag (the page's) or the control.
+   */
+  onSwipe?: (by: 1 | -1) => void;
 }
 
-export function ZoomableImage({ src, alt, frameClass = '', imgClass = '', onError, children }: ZoomableImageProps) {
+export function ZoomableImage({ src, alt, frameClass = '', imgClass = '', onError, children, onSwipe }: ZoomableImageProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   // a new picture starts whole: the zoom belongs to the picture it was made on
@@ -79,7 +86,8 @@ export function ZoomableImage({ src, alt, frameClass = '', imgClass = '', onErro
   // the fingers down on the picture (client px); the pinch of the first two; one finger's press; the last tap
   const fingers = useRef(new Map<number, Point>());
   const pinch = useRef<{ a: number; b: number; a0: Point; b0: Point; from: ImageZoom } | null>(null);
-  const press = useRef<{ id: number; x0: number; y0: number; from: ImageZoom; moved: boolean } | null>(null);
+  // `pinched`: the finger left down after a pinch, which is the pinch's still (never a swipe)
+  const press = useRef<{ id: number; x0: number; y0: number; from: ImageZoom; moved: boolean; pinched?: boolean } | null>(null);
   const lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
 
   const onPointerDown = (e: PointerEvent) => {
@@ -140,13 +148,17 @@ export function ZoomableImage({ src, alt, frameClass = '', imgClass = '', onErro
       setZoom(settled);
       const other = e.pointerId === pin.a ? pin.b : pin.a;
       const at = fingers.current.get(other);
-      press.current = at ? { id: other, x0: at.x, y0: at.y, from: settled, moved: true } : null;
+      press.current = at ? { id: other, x0: at.x, y0: at.y, from: settled, moved: true, pinched: true } : null;
       return;
     }
     const p = press.current;
     if (!p || p.id !== e.pointerId) return;
     press.current = null;
     setLive(false);
+    if (p.moved && commit && !p.pinched && !isZoomed(p.from)) {
+      const dx = e.clientX - p.x0;
+      if (Math.abs(dx) >= SWIPE_PX && Math.abs(dx) > Math.abs(e.clientY - p.y0)) onSwipe?.(dx < 0 ? 1 : -1);
+    }
     if (p.moved || !commit) return;
     // a tap: the second of two quick ones close together is a double-tap, in at the point (or back out to whole)
     const t = Date.now();

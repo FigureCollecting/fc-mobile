@@ -104,6 +104,9 @@ describe('PhotosSheet: next and previous', () => {
 
   it('a swipe on the picture behind steps too: to the left is the next, to the right the previous, and neither closes the sheet', () => {
     const { onAim, onClose } = open();
+    // re-pinned for PHOTOS-ZOOM U2: at the strip the picture is the host's (its swipe steps through the stepper, below); all
+    // up, the dimmed backdrop over it still steps
+    fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
     swipe(-80);
     expect(pressed()).toBe(1);
     swipe(-80);
@@ -116,6 +119,8 @@ describe('PhotosSheet: next and previous', () => {
 
   it('a swipe past either end steps nowhere', () => {
     const { onAim } = open();
+    // re-pinned for PHOTOS-ZOOM U2: the backdrop's swipe is all up only
+    fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
     swipe(90);
     expect(pressed()).toBe(0);
     expect(onAim).not.toHaveBeenCalled();
@@ -149,6 +154,136 @@ describe('PhotosSheet: next and previous', () => {
   });
 });
 
+// PHOTOS-FIT U3 item 3: the sheet tells its host how much of the screen's bottom the strip covers, measured once the strip is
+// laid out (never in the settle callback, where the all-up grid's taller first tile still stands: 220, not 182)
+describe('PhotosSheet: the strip\'s cover, for the host to fit its picture above', () => {
+  /** A 500 px sheet; its first tile ends 170 px down as the strip (it covers 182) and 208 px down all up (the grid's taller tile). */
+  function laidOut() {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? 500 : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (!this.classList.contains('photos-sheet__tile')) return { top: 0, bottom: 0 } as DOMRect;
+      const strip = this.closest('.photos-sheet')?.getAttribute('data-detent') === 'peek';
+      return { top: 0, bottom: strip ? 170 : 208 } as DOMRect;
+    });
+  }
+
+  it('at the strip it tells 182; all up it tells nothing new; back at the strip 182 again, never the all-up 220; a resize tells again; closed, 0', async () => {
+    laidOut();
+    const onCover = vi.fn();
+    const { rerender } = render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+    expect(sheet().dataset.detent).toBe('peek');
+    expect(onCover).toHaveBeenLastCalledWith(182);
+    const told = onCover.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+    expect(sheet().dataset.detent).toBe('all');
+    expect(onCover).toHaveBeenCalledTimes(told);
+    fireEvent.click(screen.getByRole('button', { name: 'Show the large picture' }));
+    expect(sheet().dataset.detent).toBe('peek');
+    expect(onCover.mock.calls.slice(told).map((c) => c[0])).toEqual([182]);
+    const before = onCover.mock.calls.length;
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    await waitFor(() => expect(onCover.mock.calls.length).toBeGreaterThan(before));
+    expect(onCover).toHaveBeenLastCalledWith(182);
+    expect(onCover.mock.calls.flat()).not.toContain(220);
+    rerender(<PhotosSheet figure={figure} open={false} onClose={vi.fn()} onCover={onCover} />);
+    expect(onCover).toHaveBeenLastCalledWith(0);
+  });
+
+  it('a strip covering a fractional height is told rounded up, so the picture above never reaches under it', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? 500 : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { top: 0, bottom: this.classList.contains('photos-sheet__tile') ? 169.8 : 0 } as DOMRect;
+    });
+    const onCover = vi.fn();
+    render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+    expect(onCover).toHaveBeenLastCalledWith(182);
+  });
+
+  // review S1 (p02): rounded UP, never to the nearest: 181.2 is 182 (rounding to the nearest would say 181, a fraction under it)
+  it('a cover of 181.2 is told as 182, not rounded to the nearest', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? 500 : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { top: 0, bottom: this.classList.contains('photos-sheet__tile') ? 169.2 : 0 } as DOMRect;
+    });
+    const onCover = vi.fn();
+    render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+    expect(onCover).toHaveBeenLastCalledWith(182);
+  });
+
+  // review B2: a pick that brings or takes away the "No cut-out yet" note under the strip changes the sheet's height (the
+  // strip rises or falls with it) though no detent changes: the cover is told again, from the sheet's own size; all up, never
+  it('the sheet growing or shrinking at the strip (the note under it comes or goes) tells the cover again; all up it does not', () => {
+    const observers: { cb: ResizeObserverCallback; targets: Element[] }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        private readonly entry: { cb: ResizeObserverCallback; targets: Element[] };
+        constructor(cb: ResizeObserverCallback) {
+          this.entry = { cb, targets: [] };
+          observers.push(this.entry);
+        }
+        observe(el: Element) {
+          this.entry.targets.push(el);
+        }
+        unobserve() {}
+        disconnect() {
+          this.entry.targets = [];
+        }
+      },
+    );
+    const resized = () =>
+      act(() => {
+        for (const o of observers) if (o.targets.includes(sheet())) o.cb([], o as unknown as ResizeObserver);
+      });
+    // the strip alone (no note): the sheet is 183 px and stands 2 px down (its detent's floor), 181 of it on the screen
+    let height = 183;
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('photos-sheet') ? height : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { top: 0, bottom: this.classList.contains('photos-sheet__tile') ? 170 : 0 } as DOMRect;
+    });
+    try {
+      const onCover = vi.fn();
+      render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+      expect(onCover).toHaveBeenLastCalledWith(181);
+      // the note comes: the sheet is 200 px, its strip detent 18 down, 182 of it on the screen
+      height = 200;
+      resized();
+      expect(onCover).toHaveBeenLastCalledWith(182);
+      // and goes again
+      height = 183;
+      resized();
+      expect(onCover).toHaveBeenLastCalledWith(181);
+      // all up: the sheet's size changes tell nothing (the picture keeps its strip fit behind the dimmed sheet)
+      fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+      const told = onCover.mock.calls.length;
+      height = 400;
+      resized();
+      expect(onCover).toHaveBeenCalledTimes(told);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('with no photo to strip (still loading, or none), it tells nothing until there is a strip', () => {
+    laidOut();
+    photosOf.data = undefined;
+    photosOf.isLoading = true;
+    const onCover = vi.fn();
+    render(<PhotosSheet figure={figure} open onClose={vi.fn()} onCover={onCover} />);
+    expect(onCover).not.toHaveBeenCalled();
+  });
+});
+
 describe('PhotosSheet: it slides down to a peek strip and back up', () => {
   /** jsdom lays nothing out: the sheet is 500 px tall and its first row of photos ends 200 px down it. */
   function laidOut() {
@@ -176,7 +311,8 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     await waitFor(() => expect(sheet().style.transform).toBe(`translateY(${PEEK_Y}px)`));
     const raise = screen.getByRole('button', { name: 'Show all photos' });
     expect(raise).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(backdrop());
+    // re-pinned for PHOTOS-ZOOM U2: at the strip nothing lies over the picture to tap (the host's own picture takes it)
+    expect(document.querySelector('.photos-sheet__backdrop')).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     // a strip: the photos stay, the next and previous with them
     expect(tiles()).toHaveLength(5);
@@ -436,13 +572,58 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     });
   });
 
+  // PHOTOS-ZOOM U2: at the strip nothing lies over the picture (it zooms, and its own gestures step); all up the dimmed backdrop
+  // stays, and a tap on it closes the sheet
+  describe('U2: at the strip the picture is the host\'s; the host steps the sheet', () => {
+    it('at the strip there is no backdrop over the picture; all up there is, and a tap on it closes the sheet', () => {
+      const { onClose } = open();
+      expect(sheet().dataset.detent).toBe('peek');
+      expect(document.querySelector('.photos-sheet__backdrop')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
+      expect(backdrop()).not.toBeNull();
+      fireEvent.click(backdrop());
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('the host steps it: from the photo picked, handed on and scrolled into view; nothing past either end; gone once closed', () => {
+      const stepper: { current: ((by: 1 | -1) => void) | null } = { current: null };
+      const onAim = vi.fn();
+      const onClose = vi.fn();
+      const { rerender } = render(<PhotosSheet figure={figure} open onClose={onClose} onAim={onAim} stepper={stepper} />);
+      expect(stepper.current).toBeTypeOf('function');
+      act(() => stepper.current!(1));
+      expect(pressed()).toBe(1);
+      expect(onAim).toHaveBeenLastCalledWith(url('b'));
+      expect(scrolled.at(-1)).toBe(tiles()[1]);
+      act(() => stepper.current!(-1));
+      act(() => stepper.current!(-1));
+      expect(pressed()).toBe(0);
+      expect(onAim).toHaveBeenCalledTimes(2);
+      rerender(<PhotosSheet figure={figure} open={false} onClose={onClose} onAim={onAim} stepper={stepper} />);
+      expect(stepper.current).toBeNull();
+    });
+
+    it('with a chosen photo in use and nothing picked, the host steps from the one in use', async () => {
+      const { setPhotoChoice } = await import('../../../media/photoChoice');
+      setPhotoChoice('user-a', HEAD, url('c'));
+      const stepper: { current: ((by: 1 | -1) => void) | null } = { current: null };
+      const onAim = vi.fn();
+      render(<PhotosSheet figure={figure} open onClose={vi.fn()} onAim={onAim} stepper={stepper} />);
+      act(() => stepper.current!(1));
+      expect(onAim).toHaveBeenLastCalledWith(url('d'));
+    });
+  });
+
   it('a photo picked at the strip is still handed on, and scrolled into view along it', async () => {
     laidOut();
-    const { onAim } = open();
+    const stepper: { current: ((by: 1 | -1) => void) | null } = { current: null };
+    const onAim = vi.fn();
+    render(<PhotosSheet figure={figure} open onClose={vi.fn()} onAim={onAim} stepper={stepper} />);
     // re-pinned for PHOTOS-PEEK-USE: it opens at the strip; no handle tap to get there
     expect(sheet().dataset.detent).toBe('peek');
+    // re-pinned for PHOTOS-ZOOM U2: at the strip a swipe on the picture is the host's, which steps the sheet
     await act(async () => {
-      swipe(-80);
+      stepper.current!(1);
     });
     expect(onAim).toHaveBeenLastCalledWith(url('b'));
     expect(scrolled.at(-1)).toBe(tiles()[1]);

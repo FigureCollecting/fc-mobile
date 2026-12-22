@@ -629,8 +629,9 @@ describe('PhotosSheet', () => {
     open({ onClose });
     fireEvent.click(screen.getByRole('button', { name: 'Close photos' }));
     expect(onClose).toHaveBeenCalledTimes(1);
-    // re-pinned for PHOTOS-PEEK-USE: it opens at the strip, where the backdrop closes nothing; raised, it does
-    fireEvent.click(document.querySelector('.photos-sheet__backdrop')!);
+    // re-pinned for PHOTOS-PEEK-USE: it opens at the strip, where the backdrop closes nothing; raised, it does.
+    // re-pinned for PHOTOS-ZOOM U2: at the strip there is no backdrop at all (the picture behind is the host's)
+    expect(document.querySelector('.photos-sheet__backdrop')).toBeNull();
     expect(onClose).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Show all photos' }));
     fireEvent.click(document.querySelector('.photos-sheet__backdrop')!);

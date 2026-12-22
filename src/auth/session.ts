@@ -269,6 +269,8 @@ export class AuthSession implements DpopCredentials {
     this.moveEpoch('sign-out');
     // SHOWC-U6a F1: the other pages still showing this account reload, so they show and keep nothing more of it
     this.deps.announce?.();
+    // The account is gone but the renewal below can take seconds: the screens wait, and read nothing of it meanwhile.
+    this.gate.settle(ticket, 'loading');
     const target = await this.signOutTarget(tokens);
     this.gate.settle(ticket, 'signed-out');
     this.deps.navigate(target);

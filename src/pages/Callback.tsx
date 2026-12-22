@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { useLocation } from 'wouter';
-import { CHANGE_PASSWORD_RETURN, configuredAccountPages } from '../auth/config';
+import { accountPageAfter } from '../auth/config';
 import { LoginError, ReloadRequiredError } from '../auth/errors';
 import type { AuthStatus } from '../auth/session';
 import { reloadToLatest } from '../pwa/updates';
@@ -51,7 +51,8 @@ export function Callback({ session, url = window.location.href, reload = reloadL
       try {
         const { returnTo } = await session.completeSignIn(url);
         if (!live) return;
-        if (returnTo === CHANGE_PASSWORD_RETURN) leave(configuredAccountPages().passwordChange);
+        const accountPage = accountPageAfter(returnTo);
+        if (accountPage !== undefined) leave(accountPage);
         else setLocation(returnTo, { replace: true });
       } catch (err) {
         let failed = err;

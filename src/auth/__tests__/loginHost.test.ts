@@ -134,8 +134,25 @@ describe('signed in through the old host before the update', () => {
 
   it('a sign-in answered in the old issuer’s name is refused: the previous issuer is for renewals only', async () => {
     const world = await World.create([OLD, NEW]);
-    world.idp.idTokenOverride = await world.idp.idToken(SUB_A, issuerOf(OLD));
-    await expect(world.signIn(world.tab({ config: oidcConfig() }))).rejects.toMatchObject({ code: 'invalid_id_token' });
+    const app = world.tab({ config: oidcConfig() });
+    await app.signIn();
+    const asked = world.navigations.at(-1)!;
+    // the nonce this sign-in asked for, so the issuer is the only thing wrong with the token
+    world.idp.idTokenOverride = await world.idp.idToken(SUB_A, issuerOf(OLD), new URL(asked).searchParams.get('nonce'));
+    await expect(app.completeSignIn(world.idp.authorize(asked))).rejects.toMatchObject({
+      code: 'invalid_id_token',
+      message: expect.stringMatching(/issuer/) as string,
+    });
+    expect(await stored(world)).toBeUndefined();
+  });
+
+  it('refuses a renewal that names the old issuer for another account', async () => {
+    const { world, app } = await updatedDevice();
+    world.idp.idTokenOverride = await world.idp.idToken(SUB_B, issuerOf(OLD));
+    world.t += TEN_MIN;
+    await expect(app.fetch(compareUrl, compareInit())).rejects.toBeInstanceOf(AuthRequiredError);
+    expect(app.status.value).toBe('reauth-required');
+    expect((await stored(world))!.refreshToken).toBeUndefined();
   });
 
   it.each([
@@ -180,6 +197,31 @@ describe('sign-out after the move', () => {
     await app.signOut();
     expect(atRenewal).toBeUndefined();
   });
+
+  it('is loading while the renewal runs, not signed in with an account that is gone', async () => {
+    const { world, app } = await updatedDevice();
+    expect(await app.start()).toBe('signed-in');
+    const idp = world.idp.handler;
+    let atRenewal: string | undefined;
+    world.net.route(NEW, async (req) => {
+      atRenewal = app.status.value;
+      return idp(req);
+    });
+    await app.signOut();
+    expect(atRenewal).toBe('loading');
+    expect(app.status.value).toBe('signed-out');
+  });
+
+  it('waits 5 s at most for a host that never answers, with the default token timeout', async () => {
+    const { world, app } = await updatedDevice();
+    world.net.hanging.add(NEW);
+    const asked = performance.now();
+    await app.signOut();
+    const waited = performance.now() - asked;
+    expect(waited).toBeGreaterThan(4_500);
+    expect(waited).toBeLessThan(9_000);
+    expect(world.navigations).toEqual([`${APP_ORIGIN}/`]);
+  }, 20_000);
 
   it('asks for no renewal when the ID token is already the new host’s', async () => {
     const world = await World.create([OLD, NEW]);

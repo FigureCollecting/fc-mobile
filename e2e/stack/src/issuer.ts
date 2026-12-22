@@ -310,7 +310,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
     back({ code });
   }
 
-  async function token(iss: string, fields: URLSearchParams):Promise<Record<string, unknown>> {
+  async function token(iss: string, fields: URLSearchParams): Promise<Record<string, unknown>> {
     const grantType = fields.get('grant_type') ?? '';
     if (fields.get('client_id') !== clientId) throw new OAuthError('invalid_client', 'unknown client_id', 401);
 

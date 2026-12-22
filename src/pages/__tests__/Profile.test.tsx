@@ -5,7 +5,7 @@ import { SyncOp, importItemKey } from '@figurecollecting/fc-api-contract';
 
 vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
 
-import { CHANGE_PASSWORD_RETURN } from '../../auth/config';
+import { CHANGE_PASSWORD_RETURN, TWO_FACTOR_RETURN } from '../../auth/config';
 import { Profile } from '../Profile';
 import { renderWithProviders } from '../../test/testUtils';
 import { localRig } from '../../local/__tests__/localHarness';
@@ -88,21 +88,18 @@ describe('Profile page', () => {
     expect(currentPath()).toBe('/review');
   });
 
-  it('changes a password by way of the sign-in, and opens the user settings for two-factor, in this tab', async () => {
+  it('opens the password and two-factor pages by way of the sign-in, never by a direct link', async () => {
     const r = await localRig();
     const user = userEvent.setup();
     renderWithProviders(<Profile />, { initialPath: '/profile' });
     const account = screen.getByRole('heading', { level: 3, name: 'Account' }).parentElement as HTMLElement;
-    const rows = within(account).getAllByRole('link');
-    expect(rows.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Two-Factor Authentication', 'https://login.figurecollecting.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D'],
-    ]);
-    for (const a of rows) expect(a).not.toHaveAttribute('target');
-    // The change page is a dead end without a session on the sign-in server: the sign-in makes one, then leads there.
+    // Without a session on the sign-in server a direct link misses both pages: the sign-in makes one, then leads there.
+    expect(within(account).queryAllByRole('link')).toEqual([]);
     expect(r.session.signIn).not.toHaveBeenCalled();
     await user.click(within(account).getByRole('button', { name: 'Change Password' }));
-    expect(r.session.signIn).toHaveBeenCalledTimes(1);
-    expect(r.session.signIn).toHaveBeenCalledWith(CHANGE_PASSWORD_RETURN);
+    expect(vi.mocked(r.session.signIn).mock.calls).toEqual([[CHANGE_PASSWORD_RETURN]]);
+    await user.click(within(account).getByRole('button', { name: 'Two-Factor Authentication' }));
+    expect(vi.mocked(r.session.signIn).mock.calls).toEqual([[CHANGE_PASSWORD_RETURN], [TWO_FACTOR_RETURN]]);
     // The email change waits for the sign-in server to offer it on that page (its settings flow changes the name only).
     expect(within(account).queryByText(/change email/i)).not.toBeInTheDocument();
   });
@@ -111,10 +108,8 @@ describe('Profile page', () => {
     await localRig({ status });
     renderWithProviders(<Profile />, { initialPath: '/profile' });
     const account = screen.getByRole('heading', { level: 3, name: 'Account' }).parentElement as HTMLElement;
-    expect(within(account).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
-      'https://login.figurecollecting.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D',
-    ]);
     expect(within(account).getByRole('button', { name: 'Change Password' })).toBeEnabled();
+    expect(within(account).getByRole('button', { name: 'Two-Factor Authentication' })).toBeEnabled();
   });
 
   it('offers no account change to a guest', async () => {

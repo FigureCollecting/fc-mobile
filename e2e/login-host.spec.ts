@@ -27,6 +27,8 @@ interface SignInServer {
   session: boolean;
   /** Whether a refresh token is still good. */
   renews: boolean;
+  /** A renewal is answered once this settles. */
+  renewalHeld?: Promise<void>;
 }
 
 async function routeSignInServer(context: BrowserContext): Promise<SignInServer> {
@@ -34,7 +36,7 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
   let nonce = '';
   const html = (status: number, body: string) => ({ status, contentType: 'text/html', body: `<!doctype html><title>sign-in server</title>${body}` });
   for (const origin of [NEW, OLD]) {
-    await context.route(`${origin}/**`, (route) => {
+    await context.route(`${origin}/**`, async (route) => {
       const request = route.request();
       const url = new URL(request.url());
       server.asked.push(`${request.method()} ${url.origin} ${url.pathname}`);
@@ -52,6 +54,7 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
           const form = new URLSearchParams(request.postData() ?? '');
           const renewal = form.get('grant_type') === 'refresh_token';
           const cors = { 'access-control-allow-origin': '*', 'content-type': 'application/json' };
+          if (renewal) await server.renewalHeld;
           if (renewal && !server.renews) return route.fulfill({ status: 400, headers: cors, body: JSON.stringify({ error: 'invalid_grant' }) });
           return route.fulfill({
             status: 200,
@@ -80,6 +83,9 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
         }
         case '/if/flow/fc-password-change/':
           return route.fulfill(html(200, server.session ? '<h1>Change your password</h1>' : '<h1>Request has been denied</h1>'));
+        case '/if/user/':
+          // without a session the real one asks for a sign-in, which drops the hash naming the page
+          return route.fulfill(html(200, server.session ? '<h1>User settings</h1>' : '<h1>Welcome back</h1>'));
         default:
           return route.fulfill(html(404, '<h1>Not found</h1>'));
       }
@@ -150,6 +156,25 @@ test('sign-out with an old host’s token renews first, then lands back on the a
   expect(openedOn(server, OLD)).toEqual([]);
 });
 
+test('a sign-out that waits for a slow renewal shows the loading page, never a collection that cannot be read', async ({ page, context }) => {
+  await stubOffMachine(context);
+  const server = await routeSignInServer(context);
+  let answer!: () => void;
+  server.renewalHeld = new Promise((resolve) => (answer = resolve));
+  await seedSignedIn(page, { refreshToken: 'rt-old', idToken: idToken(OLD) });
+  await page.goto('/profile');
+  await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
+  await signOut(page);
+  await expect.poll(() => server.asked, { timeout: 15_000 }).toEqual([`POST ${NEW} /application/o/token/`]);
+  // the false error came about 1 s and again about 4 s into the wait; the app itself gives up at 5 s
+  for (const until = Date.now() + 4_000; Date.now() < until; await page.waitForTimeout(100)) {
+    await expect(page.locator('.skeleton-shelves')).toBeVisible({ timeout: 1_000 });
+    expect(await page.getByText("Couldn't load your collection").count()).toBe(0);
+  }
+  answer();
+  await expect.poll(() => server.asked.at(-1), { timeout: 15_000 }).toBe(`GET ${NEW} /application/o/fc-coordinator/end-session/`);
+});
+
 test('sign-out when the renewal is refused ends on the server’s signed-out page, not an error', async ({ page, context }) => {
   await stubOffMachine(context);
   const server = await routeSignInServer(context);
@@ -161,6 +186,21 @@ test('sign-out when the renewal is refused ends on the server’s signed-out pag
   await expect(page.getByRole('heading', { name: 'You are signed out' })).toBeVisible({ timeout: 15_000 });
   await page.goto('/profile');
   await expect(page.getByRole('button', { name: 'Sign in' }).first()).toBeVisible({ timeout: 15_000 });
+});
+
+test('Two-Factor with no session on the new host: the sign-in page, then the Credentials tab', async ({ page, context }) => {
+  await stubOffMachine(context);
+  const server = await routeSignInServer(context);
+  await seedSignedIn(page, { refreshToken: 'rt-old', idToken: idToken(OLD) });
+  await page.goto('/profile');
+  await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
+
+  await page.getByRole('button', { name: 'Two-Factor Authentication', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('link', { name: 'Log in' }).click();
+  await expect(page.getByRole('heading', { name: 'User settings' })).toBeVisible({ timeout: 15_000 });
+  expect(page.url()).toBe(`${NEW}/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D`);
+  expect(openedOn(server, OLD)).toEqual([]);
 });
 
 test('Change Password with no session on the new host: the sign-in page, then the change page', async ({ page, context }) => {

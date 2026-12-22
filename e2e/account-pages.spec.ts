@@ -9,14 +9,15 @@ import { E2E_SUB, seedSignedIn, stubOffMachine } from './signedIn';
  */
 
 const IDP = 'https://login.figurecollecting.com';
-// Change Password goes through a sign-in, then to fc's own flow (e2e/login-host.spec.ts follows it all the way).
-// Two-Factor opens the user settings' Credentials tab.
+// Both rows go through a sign-in, then to their page: fc's own password flow, or the user settings' Credentials tab
+// (e2e/login-host.spec.ts follows both all the way).
 const AUTHORIZE = `${IDP}/application/o/authorize/`;
-const TWO_FACTOR = `${IDP}/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D`;
+type Row = 'Change Password' | 'Two-Factor Authentication';
 
-/** Change Password leaves for the authorize address, in this tab, carrying nothing of the page it was pressed on. */
-async function pressChangePassword(page: Page, offMachine: string[]): Promise<void> {
-  await page.getByRole('button', { name: 'Change Password', exact: true }).click();
+/** The row leaves for the authorize address, in this tab, carrying nothing of the page it was pressed on. */
+async function pressRow(page: Page, row: Row, offMachine: string[]): Promise<void> {
+  offMachine.length = 0;
+  await page.getByRole('button', { name: row, exact: true }).click();
   await page.waitForURL((url) => url.href.startsWith(AUTHORIZE));
   expect(offMachine).toEqual([page.url()]);
   const asked = new URL(page.url());
@@ -30,23 +31,22 @@ async function pressChangePassword(page: Page, offMachine: string[]): Promise<vo
 /** Long enough for a late read (a microtask, a timer) to have moved the rows if anything could. */
 const SETTLE_MS = 1500;
 
-test('Profile: Change Password starts a sign-in and Two-Factor opens the user settings, in this tab', async ({ page, context }) => {
+test('Profile: Change Password and Two-Factor each start a sign-in, in this tab', async ({ page, context }) => {
   const offMachine = await stubOffMachine(context);
   await seedSignedIn(page);
   await page.goto('/profile');
   await expect(page.getByText(`Account ${E2E_SUB.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
 
-  const twoFactor = page.getByRole('link', { name: 'Two-Factor Authentication', exact: true });
-  await expect(twoFactor).toBeVisible();
-  await expect(twoFactor).toHaveAttribute('href', TWO_FACTOR);
-  await expect(twoFactor).not.toHaveAttribute('target', /.+/);
+  await expect(page.getByRole('button', { name: 'Two-Factor Authentication', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Change Password', exact: true })).toBeVisible();
   // The sign-in server's settings flow changes the name only, so the email row waits for a later unit.
   await expect(page.getByText(/change email/i)).toHaveCount(0);
   expect(offMachine, 'nothing left the machine before a row was chosen').toEqual([]);
 
   const pages = context.pages().length;
-  await pressChangePassword(page, offMachine);
+  await pressRow(page, 'Change Password', offMachine);
+  await page.goBack();
+  await pressRow(page, 'Two-Factor Authentication', offMachine);
   expect(context.pages()).toHaveLength(pages);
 });
 
@@ -63,20 +63,14 @@ test('Profile: a hostile ?idp=, settings hash or stored host cannot move the acc
   await page.goto(`/profile?idp=https%253A%252F%252Fevil.example&next=%2F%5Cevil.example%2F#/settings;${evilTab}`);
   await expect(page.getByText(`Account ${E2E_SUB.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
   await page.waitForTimeout(SETTLE_MS);
-  const hrefs = await page.locator('a.profile__item').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
-  expect(hrefs).toEqual([TWO_FACTOR]);
+  await expect(page.locator('a.profile__item')).toHaveCount(0);
   expect(offMachine).toEqual([]);
 
   // The app's hostile query and hash must not ride along.
-  await pressChangePassword(page, offMachine);
-  const authorize = page.url();
-
+  await pressRow(page, 'Change Password', offMachine);
   await page.goBack();
   await expect(page.getByText(`Account ${E2E_SUB.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
-  await page.getByRole('link', { name: 'Two-Factor Authentication', exact: true }).click();
-  await page.waitForURL(TWO_FACTOR);
-  expect(page.url()).toBe(TWO_FACTOR);
-  expect(offMachine).toEqual([authorize, `${IDP}/if/user/`]);
+  await pressRow(page, 'Two-Factor Authentication', offMachine);
 });
 
 test('Onboarding: Create Account says accounts are by invitation, starts nothing, and keeps Sign In', async ({ page, context }) => {

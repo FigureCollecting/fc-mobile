@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { screen, within } from '@testing-library/preact';
+import { fireEvent, screen, waitFor, within } from '@testing-library/preact';
 
 /**
  * The account rows' host is the build's IdP origin from src/auth/config.ts and nothing else. Every runtime input a
@@ -29,6 +29,7 @@ const plant = vi.hoisted(() => {
 
 vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
 
+import { Callback } from '../Callback';
 import { Profile } from '../Profile';
 import { renderWithProviders } from '../../test/testUtils';
 import { localRig } from '../../local/__tests__/localHarness';
@@ -38,15 +39,32 @@ const SETTLE_MS = 1000;
 
 describe('Profile account rows', () => {
   it('take the sign-in server only from the build config, never from the URL, storage or the window, even once settled', async () => {
-    await localRig();
+    const r = await localRig();
     plant();
     renderWithProviders(<Profile />, { initialPath: `/profile?idp=${encodeURIComponent(EVIL)}${EVIL_HASH}` });
     await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
     const account = screen.getByRole('heading', { level: 3, name: 'Account' }).parentElement as HTMLElement;
-    const hrefs = within(account).getAllByRole('link').map((a) => a.getAttribute('href'));
-    expect(hrefs).toEqual([
+    expect(within(account).queryAllByRole('link')).toEqual([]);
+    for (const name of ['Change Password', 'Two-Factor Authentication']) {
+      fireEvent.click(within(account).getByRole('button', { name }));
+    }
+    const asked = vi.mocked(r.session.signIn).mock.calls.map(([returnTo]) => returnTo!);
+    expect(asked).toEqual(['/profile?then=change-password', '/profile?then=two-factor']);
+
+    // the sign-in done, /callback leaves for the row's page
+    const left: string[] = [];
+    for (const returnTo of asked) {
+      const session = {
+        completeSignIn: async () => ({ returnTo }),
+        signIn: async () => undefined,
+        start: async () => 'signed-in' as const,
+      };
+      renderWithProviders(<Callback session={session} leave={(url) => left.push(url)} />, { initialPath: '/callback' });
+    }
+    await waitFor(() => expect(left).toHaveLength(2));
+    expect(left).toEqual([
+      'https://login.figurecollecting.com/if/flow/fc-password-change/',
       'https://login.figurecollecting.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D',
     ]);
-    for (const href of hrefs) expect(href).not.toMatch(/next|evil|page-sessions/);
   }, SETTLE_MS + 10_000);
 });

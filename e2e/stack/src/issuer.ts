@@ -71,6 +71,8 @@ export interface IssuerEvent {
 
 export interface MockIssuer {
   origin: string;
+  /** The same server under its other host name, as Authentik during its move to a new host: tokens name the host asked. */
+  previousOrigin: string;
   issuer: string;
   jwksUri: string;
   authorizationEndpoint: string;
@@ -175,7 +177,11 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
     server.listen(options.port ?? 0, host, () => resolve((server.address() as AddressInfo).port));
   });
   const origin = `http://${host}:${port}`;
-  const issuer = `${origin}/application/o/${PROVIDER}/`;
+  const previousOrigin = `http://localhost:${port}`;
+  const issuerOn = (at: string): string => `${at}/application/o/${PROVIDER}/`;
+  const issuer = issuerOn(origin);
+  const issuerAsked = (req: http.IncomingMessage): string =>
+    req.headers.host === new URL(previousOrigin).host ? issuerOn(previousOrigin) : issuer;
   const paths = {
     discovery: `/application/o/${PROVIDER}/.well-known/openid-configuration`,
     jwks: `/application/o/${PROVIDER}/jwks/`,
@@ -197,10 +203,10 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
   const findUser = (hint: string): StackUser | undefined =>
     users.find((u) => u.sub === hint || u.email === hint || u.preferredUsername === hint);
 
-  const sign = (claims: Record<string, unknown>, sub: string, ttlSeconds: number, iat: number): Promise<string> =>
+  const sign = (iss: string, claims: Record<string, unknown>, sub: string, ttlSeconds: number, iat: number): Promise<string> =>
     new SignJWT(claims)
       .setProtectedHeader({ alg: 'RS256', kid, typ: 'JWT' })
-      .setIssuer(issuer)
+      .setIssuer(iss)
       .setAudience(clientId)
       .setSubject(sub)
       .setIssuedAt(iat)
@@ -208,6 +214,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
       .sign(privateKey as CryptoKey);
 
   async function issueTokens(
+    iss: string,
     sub: string,
     scope: string,
     authTime: number,
@@ -218,6 +225,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
     const iat = Math.floor(now() / 1000);
     const profile = { email: user.email, email_verified: true, name: user.name, preferred_username: user.preferredUsername };
     const accessToken = await sign(
+      iss,
       { azp: clientId, scope, auth_time: authTime, jti: randomUUID(), ...profile },
       sub,
       settings.accessTokenTtlSeconds,
@@ -225,6 +233,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
     );
     const atHash = createHash('sha256').update(accessToken).digest().subarray(0, 16).toString('base64url');
     const idToken = await sign(
+      iss,
       { azp: clientId, auth_time: authTime, at_hash: atHash, ...(nonce === undefined ? {} : { nonce }), ...profile },
       sub,
       settings.accessTokenTtlSeconds,
@@ -301,7 +310,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
     back({ code });
   }
 
-  async function token(fields: URLSearchParams): Promise<Record<string, unknown>> {
+  async function token(iss: string, fields: URLSearchParams):Promise<Record<string, unknown>> {
     const grantType = fields.get('grant_type') ?? '';
     if (fields.get('client_id') !== clientId) throw new OAuthError('invalid_client', 'unknown client_id', 401);
 
@@ -320,7 +329,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
       grant.used = true;
       const family = randomUUID();
       grant.families.push(family);
-      const body = await issueTokens(grant.sub, grant.scope, Math.floor(now() / 1000), family, grant.nonce);
+      const body = await issueTokens(iss, grant.sub, grant.scope, Math.floor(now() / 1000), family, grant.nonce);
       record({ endpoint: 'token', grantType, outcome: 'ok', sub: grant.sub });
       return body;
     }
@@ -336,7 +345,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
       if (grant.state === 'revoked') throw new OAuthError('invalid_grant', 'revoked');
       if (now() > grant.expiresAt) throw new OAuthError('invalid_grant', 'expired');
       grant.state = 'rotated';
-      const body = await issueTokens(grant.sub, grant.scope, grant.authTime, grant.family);
+      const body = await issueTokens(iss, grant.sub, grant.scope, grant.authTime, grant.family);
       record({ endpoint: 'token', grantType, outcome: 'ok', sub: grant.sub });
       return body;
     }
@@ -392,7 +401,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
           const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
           if (bearer === undefined) return sendJson(res, 401, { error: 'invalid_token' });
           try {
-            const { payload } = await jwtVerify(bearer, publicKey, { issuer, audience: clientId });
+            const { payload } = await jwtVerify(bearer, publicKey, { issuer: issuerAsked(req), audience: clientId });
             const { sub, email, email_verified, name, preferred_username } = payload;
             return sendJson(res, 200, { sub, email, email_verified, name, preferred_username });
           } catch {
@@ -411,7 +420,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
           }
           const grantType = fields.get('grant_type') ?? '';
           try {
-            const body = await token(fields);
+            const body = await token(issuerAsked(req), fields);
             res.setHeader('cache-control', 'no-store');
             return sendJson(res, 200, body);
           } catch (err) {
@@ -432,12 +441,22 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
           return;
         }
         if (path === paths.endSession) {
-          // Exact match only, against the registry, never the request: an
-          // origin-only check lets any same-origin path serve as an open
-          // redirect, and echoing the request keeps it tainted.
-          const requested = target.searchParams.get('post_logout_redirect_uri') ?? '';
-          const registered = postLogoutRedirectUris.find((u) => u === requested);
-          if (registered !== undefined) {
+          // As Authentik 2026.8.7 (end_session.py, validate): a hint must be this host's own, expired or not, and a
+          // return address needs one.
+          const hint = target.searchParams.get('id_token_hint');
+          if (hint !== null) {
+            await jwtVerify(hint, publicKey, { issuer: issuerAsked(req), audience: clientId, currentDate: new Date(0) }).catch(() => {
+              throw new OAuthError('invalid_request', 'id_token_hint_decode_failed');
+            });
+          }
+          const requested = target.searchParams.get('post_logout_redirect_uri');
+          if (requested !== null) {
+            if (hint === null) throw new OAuthError('invalid_request', 'id_token_hint_missing');
+            // Exact match only, against the registry, never the request: an
+            // origin-only check lets any same-origin path serve as an open
+            // redirect, and echoing the request keeps it tainted.
+            const registered = postLogoutRedirectUris.find((u) => u === requested);
+            if (registered === undefined) throw new OAuthError('invalid_request', 'invalid_post_logout_redirect_uri');
             res.writeHead(302, { location: registered }).end();
             return;
           }
@@ -454,6 +473,7 @@ export async function startMockIssuer(options: IssuerOptions): Promise<MockIssue
 
   return {
     origin,
+    previousOrigin,
     issuer,
     jwksUri: url(paths.jwks),
     authorizationEndpoint: url(paths.authorize),

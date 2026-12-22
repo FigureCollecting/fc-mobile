@@ -301,17 +301,56 @@ describe('mock OIDC issuer', () => {
     expect((await request(issuer.userinfoEndpoint)).status).toBe(401);
   });
 
+  const endSession = (params: Record<string, string>, at: MockIssuer = issuer, origin = at.origin): Promise<Reply> =>
+    request(`${origin}${new URL(at.endSessionEndpoint).pathname}?${new URLSearchParams(params).toString()}`);
+
   it('ends the session at an exactly-registered post-logout URI, and 404s unknown paths', async () => {
-    const back = await request(`${issuer.endSessionEndpoint}?post_logout_redirect_uri=${encodeURIComponent(`${APP}/`)}`);
+    const hint = (await login())['id_token']!;
+    const back = await endSession({ post_logout_redirect_uri: `${APP}/`, id_token_hint: hint });
     expect(back.status).toBe(302);
     expect(back.headers.location).toBe(`${APP}/`);
-    const elsewhere = await request(`${issuer.endSessionEndpoint}?post_logout_redirect_uri=${encodeURIComponent('https://evil.example/')}`);
-    expect(elsewhere.status).toBe(200);
+    const elsewhere = await endSession({ post_logout_redirect_uri: 'https://evil.example/', id_token_hint: hint });
+    expect(elsewhere.status).toBe(400);
+    expect(elsewhere.headers.location).toBeUndefined();
     expect((await request(`${issuer.origin}/nothing`)).status).toBe(404);
   });
 
+  // Authentik 2026.8.7 providers/oauth2/views/end_session.py, validate
+  it('refuses a hint it did not sign for this host, and a return address without a hint', async () => {
+    const hint = (await login())['id_token']!;
+    expect((await endSession({ post_logout_redirect_uri: `${APP}/` })).status).toBe(400);
+    expect((await endSession({ post_logout_redirect_uri: `${APP}/`, id_token_hint: 'a.b-c_d' })).status).toBe(400);
+    expect((await endSession({ id_token_hint: hint }, issuer, issuer.previousOrigin)).status).toBe(400);
+    const own = await endSession({});
+    expect(own.status).toBe(200);
+    expect(own.body).toBe('signed out');
+    // an expired hint still ends the session
+    clock += 3_600_000;
+    expect((await endSession({ post_logout_redirect_uri: `${APP}/`, id_token_hint: hint })).status).toBe(302);
+  });
+
+  it('answers on a second host as well: each token names the host asked, a refresh token is good on either', async () => {
+    const ask = async (origin: string, refresh: string) => {
+      const reply = await request(`${origin}/application/o/token/`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: form({ grant_type: 'refresh_token', refresh_token: refresh, client_id: 'fc-coordinator' }),
+      });
+      expect(reply.status).toBe(200);
+      return JSON.parse(reply.body) as Record<string, string>;
+    };
+    expect(issuer.previousOrigin).toMatch(/^http:\/\/localhost:\d+$/);
+    const old = await ask(issuer.previousOrigin, (await login())['refresh_token']!);
+    for (const t of ['access_token', 'id_token']) {
+      expect(decodeJwt(old[t]!).iss).toBe(`${issuer.previousOrigin}/application/o/fc-coordinator/`);
+    }
+    const moved = await ask(issuer.origin, old['refresh_token']!);
+    for (const t of ['access_token', 'id_token']) expect(decodeJwt(moved[t]!).iss).toBe(issuer.issuer);
+  });
+
   it('follows a same-host next from its cancel address, keeping every byte but login_hint', async () => {
-    const end = `/application/o/fc-coordinator/end-session/?client_id=fc-coordinator&post_logout_redirect_uri=${encodeURIComponent(`${APP}/`)}&id_token_hint=a.b-c_d`;
+    const hint = (await login())['id_token']!;
+    const end = `/application/o/fc-coordinator/end-session/?client_id=fc-coordinator&post_logout_redirect_uri=${encodeURIComponent(`${APP}/`)}&id_token_hint=${hint}`;
     const cancel = (next: string) => request(`${issuer.origin}/flows/-/cancel/?next=${encodeURIComponent(next)}`);
     const via = await cancel(end);
     expect(via.status).toBe(302);
@@ -351,10 +390,9 @@ describe('mock OIDC issuer', () => {
   it('refuses a same-origin post-logout URI that is not itself registered', async () => {
     // Same origin as the registered http://localhost:8480/ landing page, but
     // an unregistered path: origin-matching alone must not be enough.
-    const offList = await request(
-      `${issuer.endSessionEndpoint}?post_logout_redirect_uri=${encodeURIComponent(`${APP}/callback`)}`,
-    );
-    expect(offList.status).toBe(200);
+    const hint = (await login())['id_token']!;
+    const offList = await endSession({ post_logout_redirect_uri: `${APP}/callback`, id_token_hint: hint });
+    expect(offList.status).toBe(400);
     expect(offList.headers.location).toBeUndefined();
   });
 
@@ -362,12 +400,12 @@ describe('mock OIDC issuer', () => {
     // A trailing query string makes the request string differ from the
     // registered one byte-for-byte; only an exact match may redirect, and the
     // Location header must be the registered string, never the request's.
-    const decorated = await request(
-      `${issuer.endSessionEndpoint}?post_logout_redirect_uri=${encodeURIComponent(`${APP}/?evil=1`)}`,
-    );
-    expect(decorated.status).toBe(200);
+    const hint = (await login())['id_token']!;
+    const decorated = await endSession({ post_logout_redirect_uri: `${APP}/?evil=1`, id_token_hint: hint });
+    expect(decorated.status).toBe(400);
+    expect(decorated.headers.location).toBeUndefined();
 
-    const exact = await request(`${issuer.endSessionEndpoint}?post_logout_redirect_uri=${encodeURIComponent(`${APP}/`)}`);
+    const exact = await endSession({ post_logout_redirect_uri: `${APP}/`, id_token_hint: hint });
     expect(exact.headers.location).toBe(`${APP}/`);
   });
 
@@ -378,15 +416,21 @@ describe('mock OIDC issuer', () => {
       postLogoutRedirectUris: [`${APP}/signed-out`],
     });
     try {
-      const registered = await request(
-        `${custom.endSessionEndpoint}?post_logout_redirect_uri=${encodeURIComponent(`${APP}/signed-out`)}`,
-      );
+      const v = verifier();
+      const code = codeFrom(await request(`${custom.authorizationEndpoint}?${new URLSearchParams(goodParams(v)).toString()}`));
+      const signedIn = await request(custom.tokenEndpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: form({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, client_id: 'fc-coordinator', code_verifier: v }),
+      });
+      const hint = (JSON.parse(signedIn.body) as Record<string, string>)['id_token']!;
+      const registered = await endSession({ post_logout_redirect_uri: `${APP}/signed-out`, id_token_hint: hint }, custom);
       expect(registered.status).toBe(302);
       expect(registered.headers.location).toBe(`${APP}/signed-out`);
 
       // The bare origin root is no longer registered once the option is set explicitly.
-      const root = await request(`${custom.endSessionEndpoint}?post_logout_redirect_uri=${encodeURIComponent(`${APP}/`)}`);
-      expect(root.status).toBe(200);
+      const root = await endSession({ post_logout_redirect_uri: `${APP}/`, id_token_hint: hint }, custom);
+      expect(root.status).toBe(400);
     } finally {
       await custom.close();
     }

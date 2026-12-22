@@ -58,6 +58,8 @@ export interface StackState {
   controlUrl: string;
   issuer: {
     issuer: string;
+    /** The issuer under its other host name (MockIssuer.previousOrigin). */
+    previousOrigin: string;
     clientId: string;
     authorizationEndpoint: string;
     tokenEndpoint: string;
@@ -274,6 +276,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
       controlUrl: `http://127.0.0.1:${ports.control}`,
       issuer: {
         issuer: issuer.issuer,
+        previousOrigin: issuer.previousOrigin,
         clientId: issuer.clientId,
         authorizationEndpoint: issuer.authorizationEndpoint,
         tokenEndpoint: issuer.tokenEndpoint,

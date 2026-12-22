@@ -53,12 +53,18 @@ export async function stubOffMachine(context: BrowserContext): Promise<string[]>
   return answered;
 }
 
+export interface SeededTokens {
+  expiresAt?: number;
+  refreshToken?: string;
+  idToken?: string;
+}
+
 /**
  * Leaves the page signed in as E2E_SUB with no server: the onboarding marked done, then, once the app has made its local
  * store, a current subject and an hour-long access token with no refresh token (so no refresh is ever tried) written
- * into it, and the page reloaded so the session starts from them.
+ * into it, and the page reloaded so the session starts from them. `more` adds to the stored token set or replaces parts.
  */
-export async function seedSignedIn(page: Page): Promise<void> {
+export async function seedSignedIn(page: Page, more: SeededTokens = {}): Promise<void> {
   await page.addInitScript(() => localStorage.setItem('onboarding_complete', '1'));
   await page.goto('/');
   // Write only once the app has made the store with its auth table: opening a missing store would make an empty
@@ -66,7 +72,7 @@ export async function seedSignedIn(page: Page): Promise<void> {
   // each try is one page.evaluate, which settles only once the write has committed or been skipped.
   const deadline = Date.now() + 15_000;
   for (;;) {
-    const written = await page.evaluate(async (sub) => {
+    const written = await page.evaluate(async ({ sub, more }) => {
       if (!(await indexedDB.databases()).some((d) => d.name === 'fc-mobile' && (d.version ?? 0) >= 3)) return false;
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const req = indexedDB.open('fc-mobile');
@@ -78,7 +84,7 @@ export async function seedSignedIn(page: Page): Promise<void> {
         await new Promise<void>((resolve, reject) => {
           const tx = db.transaction('auth', 'readwrite');
           const auth = tx.objectStore('auth');
-          auth.put({ sub, accessToken: 'e2e-access-token', expiresAt: Date.now() + 3_600_000, scope: 'openid profile email offline_access' }, `tokens:${sub}`);
+          auth.put({ sub, accessToken: 'e2e-access-token', expiresAt: Date.now() + 3_600_000, scope: 'openid profile email offline_access', ...more }, `tokens:${sub}`);
           auth.put({ sub }, 'current');
           tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error);
@@ -87,7 +93,7 @@ export async function seedSignedIn(page: Page): Promise<void> {
       } finally {
         db.close();
       }
-    }, E2E_SUB);
+    }, { sub: E2E_SUB, more });
     if (written) break;
     if (Date.now() > deadline) throw new Error('seedSignedIn: the app made no local store with an auth table in 15 s');
     await page.waitForTimeout(100);

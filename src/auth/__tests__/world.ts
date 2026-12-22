@@ -3,9 +3,10 @@
 // AuthSessions built here behave like two tabs of the same origin.
 import { IDBFactory } from 'fake-indexeddb';
 import { openLocalDb, type LocalDb } from '../../storage/localDb';
+import type { OidcConfig } from '../config';
 import { localDbOwner } from '../index';
 import { AuthSession } from '../session';
-import { APP_ORIGIN, FakeCoordinator, FakeIdp, FakeNet, IDP_ORIGIN, MemoryLocks, SUB_A, T0 } from './fakes';
+import { APP_ORIGIN, FakeCoordinator, FakeIdp, FakeNet, MemoryLocks, SUB_A, T0 } from './fakes';
 
 export interface TabOptions {
   /** Device clock minus the servers' clock. */
@@ -21,6 +22,8 @@ export interface TabOptions {
   localStorage?: Storage;
   /** Told when this tab changes the account (createBrowserSession tells the other pages). */
   announce?: () => void;
+  /** The build's sign-in server; the fake IdP's own by default. */
+  config?: OidcConfig;
 }
 
 export class World {
@@ -38,13 +41,15 @@ export class World {
     this.coord = coord;
   }
 
-  static async create(): Promise<World> {
+  /** `idpHosts`: more hosts the one IdP answers on (its move to a new host). */
+  static async create(idpHosts: string[] = []): Promise<World> {
     const idp = await FakeIdp.create();
     const coord = new FakeCoordinator(idp);
     const world = new World(idp, coord);
     idp.now = () => world.t;
     coord.serverNow = () => world.t;
-    world.net.route(IDP_ORIGIN, idp.handler);
+    for (const host of idpHosts) idp.origins.add(host);
+    for (const host of idp.origins) world.net.route(host, idp.handler);
     world.net.route(APP_ORIGIN, coord.handler);
     return world;
   }
@@ -56,7 +61,7 @@ export class World {
     const open = localDbOwner(this.factory, () => tab?.reloadRequired());
     tab = new AuthSession({
       db: options.db === undefined ? open : () => options.db!(open),
-      config: this.idp.config,
+      config: options.config ?? this.idp.config,
       origin: APP_ORIGIN,
       fetch: this.net.fetch,
       navigate: (url) => this.navigations.push(url),

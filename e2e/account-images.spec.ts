@@ -16,7 +16,7 @@ test.use({
   viewport: { width: 412, height: 915 },
 });
 
-const IDP = 'https://auth.mindsignals1.com';
+const IDP = 'https://login.figurecollecting.com';
 const ISSUER = `${IDP}/application/o/fc-coordinator/`;
 const MEDIA = 'https://images.figurecollecting.com/d';
 const KEPT = `${MEDIA}/5eed0000a0a0a0a0kept`;

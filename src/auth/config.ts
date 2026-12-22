@@ -1,7 +1,9 @@
 // The Authentik fc-coordinator provider's endpoints. Hardcoded rather than read
 // from discovery, because Authentik's discovery document sends no CORS headers.
 export const PROVIDER = 'fc-coordinator';
-export const DEFAULT_IDP_ORIGIN = 'https://auth.mindsignals1.com';
+export const DEFAULT_IDP_ORIGIN = 'https://login.figurecollecting.com';
+/** The same server's host until December 2026. It keeps answering while installed apps from before the move still call it. */
+export const PREVIOUS_IDP_ORIGIN = 'https://auth.mindsignals1.com';
 /** offline_access asks for a refresh token; the client works without one (interactive re-login). */
 export const OIDC_SCOPE = 'openid profile email offline_access';
 
@@ -12,12 +14,17 @@ export interface OidcConfig {
   tokenEndpoint: string;
   endSessionEndpoint: string;
   scope: string;
+  /** The one other issuer a renewed ID token may still name; never a sign-in's. */
+  previousIssuer?: string;
 }
+
+const issuerOn = (base: string): string => `${base}/application/o/${PROVIDER}/`;
 
 export function oidcConfig(idpOrigin: string = DEFAULT_IDP_ORIGIN): OidcConfig {
   const base = idpOrigin.replace(/\/+$/, '');
   return {
-    issuer: `${base}/application/o/${PROVIDER}/`,
+    ...(base === DEFAULT_IDP_ORIGIN ? { previousIssuer: issuerOn(PREVIOUS_IDP_ORIGIN) } : {}),
+    issuer: issuerOn(base),
     clientId: PROVIDER,
     authorizationEndpoint: `${base}/application/o/authorize/`,
     tokenEndpoint: `${base}/application/o/token/`,
@@ -46,8 +53,8 @@ export interface AccountPages {
  * Change Password is fc's own flow (fc-infra authentik/blueprints/fc-flows.yaml slug fc-password-change: current
  * password, a second factor, then the new one), sent bare with no next=. Not the user settings' password card: that
  * runs the first password stage with a configure flow, the stock default-password-change, which asks for neither.
- * The flow needs a live sign-in-server session; without one it is a dead end (known limit). Two-Factor is the
- * Credentials tab of Authentik's user settings, named in the hash as JSON after the route's ";" (Authentik 2026.8.5
+ * The flow needs a live sign-in-server session; without one it is a dead end, so the app goes there by way of a
+ * sign-in (CHANGE_PASSWORD_RETURN). Two-Factor is the Credentials tab of Authentik's user settings, named in the hash as JSON after the route's ";" (Authentik 2026.8.5
  * web: Tabs.ts and RouteMatch.ts getURLParams, UserSettingsPage.ts slot page-credentials).
  */
 export function accountPages(idpOrigin: string = DEFAULT_IDP_ORIGIN): AccountPages {
@@ -62,5 +69,12 @@ export function configuredAccountPages(env: Readonly<Record<string, unknown>> = 
   return accountPages(configuredIdpOrigin(env));
 }
 
-export const redirectUriFor = (appOrigin: string): string => `${appOrigin}/callback`;
+/**
+ * The returnTo of a sign-in asked for by Change Password: /callback then goes on to the sign-in server's change page.
+ * Being signed in to the app does not mean the browser has a session there; the sign-in makes one, asking nothing when
+ * there is one already. A path of the app, so a sign-in that fails leads back to Profile.
+ */
+export const CHANGE_PASSWORD_RETURN = '/profile?then=change-password';
+
+export const redirectUriFor= (appOrigin: string): string => `${appOrigin}/callback`;
 export const postLogoutUriFor = (appOrigin: string): string => `${appOrigin}/`;

@@ -113,12 +113,13 @@ describe('DPoP proof', () => {
 describe('OIDC config', () => {
   it('hardcodes the Authentik fc-coordinator layout, because discovery sends no CORS headers', () => {
     expect(oidcConfig()).toEqual({
-      issuer: 'https://auth.mindsignals1.com/application/o/fc-coordinator/',
+      issuer: 'https://login.figurecollecting.com/application/o/fc-coordinator/',
       clientId: 'fc-coordinator',
-      authorizationEndpoint: 'https://auth.mindsignals1.com/application/o/authorize/',
-      tokenEndpoint: 'https://auth.mindsignals1.com/application/o/token/',
-      endSessionEndpoint: 'https://auth.mindsignals1.com/application/o/fc-coordinator/end-session/',
+      authorizationEndpoint: 'https://login.figurecollecting.com/application/o/authorize/',
+      tokenEndpoint: 'https://login.figurecollecting.com/application/o/token/',
+      endSessionEndpoint: 'https://login.figurecollecting.com/application/o/fc-coordinator/end-session/',
       scope: 'openid profile email offline_access',
+      previousIssuer: 'https://auth.mindsignals1.com/application/o/fc-coordinator/',
     });
     expect(OIDC_SCOPE).toBe('openid profile email offline_access');
     expect(oidcConfig('http://127.0.0.1:8481').tokenEndpoint).toBe('http://127.0.0.1:8481/application/o/token/');

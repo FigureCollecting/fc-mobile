@@ -9,7 +9,7 @@ import { CANCEL_PATH, cancelTarget, stubOffMachine } from './signedIn';
 
 test.use({ serviceWorkers: 'block' });
 
-const IDP = 'https://auth.mindsignals1.com';
+const IDP = 'https://login.figurecollecting.com';
 const ISSUER = `${IDP}/application/o/fc-coordinator/`;
 const END_SESSION = '/application/o/fc-coordinator/end-session/';
 const SUB = '5a1e7c3b-2d4f-4e6a-9b8c-0d1e2f3a4b5c';

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { useLocation } from 'wouter';
+import { CHANGE_PASSWORD_RETURN, configuredAccountPages } from '../auth/config';
 import { LoginError, ReloadRequiredError } from '../auth/errors';
 import type { AuthStatus } from '../auth/session';
 import { reloadToLatest } from '../pwa/updates';
@@ -14,6 +15,8 @@ export interface CallbackProps {
   url?: string;
   /** Reload the page into the newest build. */
   reload?: () => void;
+  /** Go on to a page of the sign-in server, in place of /callback. */
+  leave?: (url: string) => void;
 }
 
 interface Failure {
@@ -24,6 +27,7 @@ interface Failure {
 }
 
 const reloadLatest = (): void => void reloadToLatest();
+const replacePage = (url: string): void => window.location.replace(url);
 
 function failureOf(err: unknown): Failure {
   if (err instanceof ReloadRequiredError) {
@@ -37,7 +41,7 @@ function failureOf(err: unknown): Failure {
 
 // The OIDC redirect target. Replaces itself in history so the code never lingers.
 // A failure stays here with a retry and a way back that needs no network.
-export function Callback({ session, url = window.location.href, reload = reloadLatest }: CallbackProps) {
+export function Callback({ session, url = window.location.href, reload = reloadLatest, leave = replacePage }: CallbackProps) {
   const [, setLocation] = useLocation();
   const [failure, setFailure] = useState<Failure>();
 
@@ -46,7 +50,9 @@ export function Callback({ session, url = window.location.href, reload = reloadL
     void (async () => {
       try {
         const { returnTo } = await session.completeSignIn(url);
-        if (live) setLocation(returnTo, { replace: true });
+        if (!live) return;
+        if (returnTo === CHANGE_PASSWORD_RETURN) leave(configuredAccountPages().passwordChange);
+        else setLocation(returnTo, { replace: true });
       } catch (err) {
         let failed = err;
         // A reload of /callback after it already worked: the state is spent, the session is fine.
@@ -67,7 +73,7 @@ export function Callback({ session, url = window.location.href, reload = reloadL
     return () => {
       live = false;
     };
-  }, [session, url, setLocation]);
+  }, [session, url, setLocation, leave]);
 
   return (
     <div class="callback-page">

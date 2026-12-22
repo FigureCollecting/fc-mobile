@@ -125,7 +125,7 @@ describe('the Diagnostic ids switch', () => {
   it('on: addTraceHeader adds none to another origin, even on an /api/ path', () => {
     for (const url of [
       'https://images.figurecollecting.com/api/x',
-      'https://auth.mindsignals1.com/api/v3/core/users/me/',
+      'https://login.figurecollecting.com/api/v3/core/users/me/',
       `${APP_ORIGIN}.evil.example/api/auth/devices`,
       'http://localhost:9/api/auth/devices',
     ]) {

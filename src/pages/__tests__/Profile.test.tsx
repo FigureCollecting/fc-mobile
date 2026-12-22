@@ -5,6 +5,7 @@ import { SyncOp, importItemKey } from '@figurecollecting/fc-api-contract';
 
 vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
 
+import { CHANGE_PASSWORD_RETURN } from '../../auth/config';
 import { Profile } from '../Profile';
 import { renderWithProviders } from '../../test/testUtils';
 import { localRig } from '../../local/__tests__/localHarness';
@@ -87,16 +88,21 @@ describe('Profile page', () => {
     expect(currentPath()).toBe('/review');
   });
 
-  it('opens fc-password-change for a password change and the user settings for two-factor, in this tab', async () => {
-    await localRig();
+  it('changes a password by way of the sign-in, and opens the user settings for two-factor, in this tab', async () => {
+    const r = await localRig();
+    const user = userEvent.setup();
     renderWithProviders(<Profile />, { initialPath: '/profile' });
     const account = screen.getByRole('heading', { level: 3, name: 'Account' }).parentElement as HTMLElement;
     const rows = within(account).getAllByRole('link');
     expect(rows.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Change Password', 'https://auth.mindsignals1.com/if/flow/fc-password-change/'],
-      ['Two-Factor Authentication', 'https://auth.mindsignals1.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D'],
+      ['Two-Factor Authentication', 'https://login.figurecollecting.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D'],
     ]);
     for (const a of rows) expect(a).not.toHaveAttribute('target');
+    // The change page is a dead end without a session on the sign-in server: the sign-in makes one, then leads there.
+    expect(r.session.signIn).not.toHaveBeenCalled();
+    await user.click(within(account).getByRole('button', { name: 'Change Password' }));
+    expect(r.session.signIn).toHaveBeenCalledTimes(1);
+    expect(r.session.signIn).toHaveBeenCalledWith(CHANGE_PASSWORD_RETURN);
     // The email change waits for the sign-in server to offer it on that page (its settings flow changes the name only).
     expect(within(account).queryByText(/change email/i)).not.toBeInTheDocument();
   });
@@ -106,15 +112,15 @@ describe('Profile page', () => {
     renderWithProviders(<Profile />, { initialPath: '/profile' });
     const account = screen.getByRole('heading', { level: 3, name: 'Account' }).parentElement as HTMLElement;
     expect(within(account).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
-      'https://auth.mindsignals1.com/if/flow/fc-password-change/',
-      'https://auth.mindsignals1.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D',
+      'https://login.figurecollecting.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D',
     ]);
+    expect(within(account).getByRole('button', { name: 'Change Password' })).toBeEnabled();
   });
 
   it('offers no account change to a guest', async () => {
     await localRig({ status: 'signed-out' });
     renderWithProviders(<Profile />, { initialPath: '/profile' });
-    expect(screen.queryByRole('link', { name: /change password|change email|two-factor/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/change password|change email|two-factor/i)).not.toBeInTheDocument();
   });
 
   it('signs out through the session', async () => {

@@ -42,7 +42,7 @@ describe('VITE_ERROR_REPORTS: set to "true" by .env.production alone', () => {
 describe('the CSP with error reports on', () => {
   it('is unchanged', () => {
     expect(read('deploy/nginx/default.conf').split('\n')[36]).toBe(
-      `    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://images.figurecollecting.com; font-src 'self'; connect-src 'self' https://auth.mindsignals1.com https://images.figurecollecting.com; manifest-src 'self'; worker-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'" always;`,
+      `    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://images.figurecollecting.com; font-src 'self'; connect-src 'self' https://login.figurecollecting.com https://auth.mindsignals1.com https://images.figurecollecting.com; manifest-src 'self'; worker-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'" always;`,
     );
   });
 });

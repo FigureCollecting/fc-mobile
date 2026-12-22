@@ -6,8 +6,8 @@ import { accountPages, configuredAccountPages, DEFAULT_IDP_ORIGIN } from '../con
 // details tab: its password card runs the first password stage with a configure flow, the stock
 // default-password-change, which asks for neither. Two-Factor opens the user settings' Credentials tab
 // (Authentik 2026.8.5 web: UserSettingsPage.ts slot page-credentials).
-const PASSWORD_FLOW = 'https://auth.mindsignals1.com/if/flow/fc-password-change/';
-const CREDENTIALS = 'https://auth.mindsignals1.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D';
+const PASSWORD_FLOW = 'https://login.figurecollecting.com/if/flow/fc-password-change/';
+const CREDENTIALS = 'https://login.figurecollecting.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D';
 
 const tabOf = (href: string) => {
   const [route, params, ...rest] = new URL(href).hash.slice(1).split(';');

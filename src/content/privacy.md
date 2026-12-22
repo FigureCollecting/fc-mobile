@@ -1,6 +1,6 @@
 # Privacy
 
-Version of 19 December 2026.
+Version of 22 December 2026.
 
 ## Who runs this
 
@@ -16,7 +16,7 @@ FigureCollecting is run by one collector, Ross. If you write to us about your da
 
 ## Your account
 
-Sign-in runs on our own sign-in server, auth.mindsignals1.com. It holds what you give it when you make the account: a sign-in name, your name, your email address, your password and your second sign-in step (an authenticator app or a security key).
+Sign-in runs on our own sign-in server, login.figurecollecting.com. It holds what you give it when you make the account: a sign-in name, your name, your email address, your password and your second sign-in step (an authenticator app or a security key).
 
 The app never sees your password. You type it on the sign-in server's page, not in the app.
 

@@ -152,7 +152,7 @@ export function refreshGrant(
 export async function answerWithin<T>(answer: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new NetworkError(new Error(`no answer in ${ms} ms`))), ms);
+    timer = setTimeout(() => reject(new NetworkError(new DOMException(`no answer in ${ms} ms`, 'TimeoutError'))), ms);
   });
   try {
     return await Promise.race([answer, late]);

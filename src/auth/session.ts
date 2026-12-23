@@ -67,6 +67,12 @@ const DEFAULT_EXPIRES_IN_S = 300;
 /** The longest a sign-out waits for the renewal its hint may need. */
 const SIGN_OUT_RENEW_MS = 5_000;
 /**
+ * A sign-out whose renewal fails on the network waits this long before it goes to the app's own page. A reload makes the
+ * browser fail the renewal too, WebKit while the page still runs: leaving at once would take the reload's place.
+ */
+const RELOAD_GRACE_MS = 1_000;
+const timedOut = (err: NetworkError): boolean => (err.cause as { name?: unknown } | null)?.name === 'TimeoutError';
+/**
  * Set in the tab's sessionStorage while its page is signed out here but has not left for the server's sign-out yet, so a
  * reload of that page still ends the server's session (boot). Per tab: the other windows, which a sign-out reloads,
  * never take it up. It names nobody and holds no token.
@@ -386,7 +392,10 @@ export class AuthSession implements DpopCredentials {
           const renewed = (await answerWithin(answer, waitMs)).id_token;
           if (renewed !== undefined && namesAccount(this.config, renewed, tokens.sub)) hint = renewed;
         } catch (err) {
-          if (err instanceof NetworkError) return home;
+          if (err instanceof NetworkError) {
+            if (!timedOut(err)) await new Promise((resolve) => setTimeout(resolve, RELOAD_GRACE_MS));
+            return home;
+          }
         }
       }
     }

@@ -445,8 +445,10 @@ describe('R4: a reload while the sign-out still waits', () => {
   it('also when the browser, as it reloads, first fails the renewal of the page it drops', async () => {
     const { world, reload, held, out } = await reloadedMidway();
     held.fail();
+    // the page asks for nothing at first, which would take the reload's place (WebKit); what it asks for later goes nowhere
+    await wait(500);
+    expect(world.navigations).toEqual([]);
     await out;
-    // what the dropped page still asks for goes nowhere: the reload is under way
     expect(world.navigations.splice(0)).toEqual([`${APP_ORIGIN}/`]);
     expect(await reload().boot()).toBe('signed-out');
     expect(world.navigations.map(answers)).toEqual(['server page']);

@@ -37,6 +37,8 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
   const server: SignInServer = { asked: [], session: false, renews: true };
   let nonce = '';
   const html = (status: number, body: string) => ({ status, contentType: 'text/html', body: `<!doctype html><title>sign-in server</title>${body}` });
+  // a page that moves on, for the real server's redirect: Playwright cannot answer with a 302 in WebKit
+  const onTo = (to: string | null) => html(200, `<script>location.replace(${JSON.stringify(to)})</script>`);
   for (const origin of [NEW, OLD]) {
     await context.route(`${origin}/**`, async (route) => {
       const request = route.request();
@@ -48,7 +50,7 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
           const back = new URL(url.searchParams.get('redirect_uri')!);
           back.searchParams.set('code', 'code-1');
           back.searchParams.set('state', url.searchParams.get('state')!);
-          if (server.session) return route.fulfill({ status: 302, headers: { location: back.href } });
+          if (server.session) return route.fulfill(onTo(back.href));
           server.session = true;
           return route.fulfill(html(200, `<h1>Welcome back</h1><a href="${back.href.replace(/&/g, '&amp;')}">Log in</a>`));
         }
@@ -72,7 +74,7 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
           });
         }
         case '/flows/-/cancel/':
-          return route.fulfill(html(200, `<script>location.replace(${JSON.stringify(url.searchParams.get('next'))})</script>`));
+          return route.fulfill(onTo(url.searchParams.get('next')));
         case '/application/o/fc-coordinator/end-session/': {
           const hint = url.searchParams.get('id_token_hint');
           const back = url.searchParams.get('post_logout_redirect_uri');
@@ -80,7 +82,7 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
           if (hint !== null && iss !== issuerOf(url.origin)) return route.fulfill(html(400, '<h1>id_token_hint_decode_failed</h1>'));
           if (back !== null && hint === null) return route.fulfill(html(400, '<h1>id_token_hint_missing</h1>'));
           server.session = false;
-          if (back !== null) return route.fulfill({ status: 302, headers: { location: back } });
+          if (back !== null) return route.fulfill(onTo(back));
           return route.fulfill(html(200, '<h1>You are signed out</h1>'));
         }
         case '/if/flow/fc-password-change/':

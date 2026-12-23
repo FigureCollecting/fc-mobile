@@ -665,7 +665,8 @@ describe('sign-out', () => {
     const { via, url } = leftThrough(world.navigations[0]!);
     expect(via.pathname).toBe(CANCEL);
     expect(url.pathname).toBe(END_SESSION);
-    expect(url.searchParams.get('post_logout_redirect_uri')).toBe(`${APP_ORIGIN}/`);
+    // no hint to send, so no return address either: the sign-in server refuses one without the other
+    expect(url.searchParams.has('post_logout_redirect_uri')).toBe(false);
     expect(url.searchParams.has('id_token_hint')).toBe(false);
     expect(tab.status.value).toBe('signed-out');
   });

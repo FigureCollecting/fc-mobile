@@ -82,6 +82,8 @@ export interface TokenCall {
 
 export class FakeIdp {
   readonly config: OidcConfig = oidcConfig(IDP_ORIGIN);
+  /** The hosts it answers on. Like Authentik, it stamps each token with the host it was asked on; grants are shared. */
+  readonly origins = new Set([IDP_ORIGIN]);
   offlineAccess = true;
   accessTtlSeconds = 600;
   /** Next token response is answered with this status and no body change (5xx simulation). */
@@ -112,7 +114,7 @@ export class FakeIdp {
   authorize(authorizeUrl: string, sub = SUB_A): string {
     const url = new URL(authorizeUrl);
     const q = url.searchParams;
-    if (`${url.origin}${url.pathname}` !== this.config.authorizationEndpoint) throw new Error(`wrong endpoint ${url}`);
+    if (!this.origins.has(url.origin) || url.pathname !== '/application/o/authorize/') throw new Error(`wrong endpoint ${url}`);
     if (q.get('client_id') !== this.config.clientId) throw new Error('client_id');
     if (q.get('response_type') !== 'code') throw new Error('response_type');
     if (q.get('code_challenge_method') !== 'S256') throw new Error('S256 required');
@@ -144,18 +146,22 @@ export class FakeIdp {
     return this.tokenCalls.filter((c) => c.grantType === 'refresh_token' && c.outcome === 'ok').length;
   }
 
-  private async issue(sub: string, scope: string, nonce: string | null): Promise<Record<string, unknown>> {
+  idToken(sub: string, issuer: string, nonce: string | null = null): Promise<string> {
     const iat = Math.floor(this.now() / 1000);
-    const accessToken = `at-${++this.counter}-${sub.slice(0, 4)}`;
-    this.access.set(accessToken, { sub, exp: this.now() + this.accessTtlSeconds * 1000 });
-    const idToken = await new SignJWT({ ...(nonce === null ? {} : { nonce }), email: 'a@test' })
+    return new SignJWT({ ...(nonce === null ? {} : { nonce }), email: 'a@test' })
       .setProtectedHeader({ alg: 'RS256' })
-      .setIssuer(this.config.issuer)
+      .setIssuer(issuer)
       .setAudience(this.config.clientId)
       .setSubject(sub)
       .setIssuedAt(iat)
       .setExpirationTime(iat + this.accessTtlSeconds)
       .sign(this.key);
+  }
+
+  private async issue(origin: string, sub: string, scope: string, nonce: string | null): Promise<Record<string, unknown>> {
+    const accessToken = `at-${++this.counter}-${sub.slice(0, 4)}`;
+    this.access.set(accessToken, { sub, exp: this.now() + this.accessTtlSeconds * 1000 });
+    const idToken = await this.idToken(sub, oidcConfig(origin).issuer, nonce);
     const body: Record<string, unknown> = {
       access_token: accessToken,
       token_type: 'Bearer',
@@ -173,7 +179,7 @@ export class FakeIdp {
 
   readonly handler: Handler = async (req) => {
     const url = new URL(req.url);
-    if (`${url.origin}${url.pathname}` !== this.config.tokenEndpoint || req.method !== 'POST') {
+    if (!this.origins.has(url.origin) || url.pathname !== '/application/o/token/' || req.method !== 'POST') {
       return json(404, { error: 'not_found' });
     }
     const form = new URLSearchParams(await req.text());
@@ -195,13 +201,13 @@ export class FakeIdp {
       if ((await b64sha256(form.get('code_verifier') ?? '')) !== grant.challenge) return fail('invalid_grant');
       grant.used = true;
       this.tokenCalls.push({ grantType, outcome: 'ok' });
-      return json(200, await this.issue(grant.sub, grant.scope, grant.nonce));
+      return json(200, await this.issue(url.origin, grant.sub, grant.scope, grant.nonce));
     }
     if (grantType === 'refresh_token') {
       const grant = this.refresh.get(form.get('refresh_token') ?? '');
       if (grant === undefined || grant.state !== 'active') return fail('invalid_grant');
       this.tokenCalls.push({ grantType, outcome: 'ok' });
-      const body = await this.issue(grant.sub, grant.scope, null);
+      const body = await this.issue(url.origin, grant.sub, grant.scope, null);
       if (this.bareRefresh) return json(200, { access_token: body['access_token'], token_type: 'Bearer' });
       grant.state = 'rotated';
       return json(200, body);

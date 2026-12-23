@@ -14,6 +14,7 @@ import {
   authorizeUrl,
   exchangeCode,
   idTokenClaims,
+  namesAccount,
   refreshGrant,
   sameIdentity,
   signOutUrl,
@@ -57,6 +58,8 @@ const PENDING_TTL_MS = 10 * 60_000;
 /** Refresh this close to expiry rather than spend a round trip on a 401. */
 const EXPIRY_MARGIN_MS = 5_000;
 const DEFAULT_EXPIRES_IN_S = 300;
+/** The longest a sign-out waits for the renewal its hint may need. */
+const SIGN_OUT_RENEW_MS = 5_000;
 
 /** Only a same-origin path, so /callback can never be turned into an open redirect. */
 const safeReturnTo = (target: string): string => (/^\/(?![/\\])/.test(target) ? target : '/');
@@ -250,10 +253,10 @@ export class AuthSession implements DpopCredentials {
     await this.start();
     const store = await this.store();
     const sub = await store.getCurrentSub();
-    let idToken: string | undefined;
+    let tokens: TokenRecord | undefined;
     if (sub !== undefined) {
       await this.locks.request(this.refreshLock(sub), async () => {
-        idToken = (await store.getTokens(sub))?.idToken;
+        tokens = await store.getTokens(sub);
         await store.deleteTokens(sub);
       });
     }
@@ -266,13 +269,37 @@ export class AuthSession implements DpopCredentials {
     this.moveEpoch('sign-out');
     // SHOWC-U6a F1: the other pages still showing this account reload, so they show and keep nothing more of it
     this.deps.announce?.();
+    // The account is gone but the renewal below can take seconds: the screens wait, and read nothing of it meanwhile.
+    this.gate.settle(ticket, 'loading');
+    const target = await this.signOutTarget(tokens);
     this.gate.settle(ticket, 'signed-out');
+    this.deps.navigate(target);
+  }
+
+  /**
+   * The sign-in server's cancel address, then its end-session. An end-session endpoint the app may not leave for:
+   * signed out here, and the page goes to the app's own landing page, so it still leaves (signIn stays refused till then).
+   *
+   * The server takes only a hint minted under its current issuer, and answers any other with an error page. A token set
+   * without one (kept from before the server's move) is renewed for it first. When that fails, the sign-out goes without
+   * hint and return address and ends on the server's own page; when the server cannot be reached, it ends in the app.
+   */
+  private async signOutTarget(tokens: TokenRecord | undefined): Promise<string> {
     const home = postLogoutUriFor(this.deps.origin);
-    // The sign-in server's cancel address, then its end-session. An end-session endpoint the app may not leave for:
-    // signed out here, and the page goes to the app's own landing page, so it still leaves (signIn stays refused till then).
-    this.deps.navigate(
-      signOutUrl(this.config, { postLogoutRedirectUri: home, ...(idToken === undefined ? {} : { idTokenHint: idToken }) }) ?? home,
-    );
+    let hint = tokens?.idToken;
+    if (tokens !== undefined && (hint === undefined || !namesAccount(this.config, hint, tokens.sub))) {
+      hint = undefined;
+      if (tokens.refreshToken !== undefined) {
+        try {
+          const timeoutMs = Math.min(this.timeoutMs, SIGN_OUT_RENEW_MS);
+          const renewed = (await refreshGrant(this.config, this.deps.fetch, tokens.refreshToken, timeoutMs)).id_token;
+          if (renewed !== undefined && namesAccount(this.config, renewed, tokens.sub)) hint = renewed;
+        } catch (err) {
+          if (err instanceof NetworkError) return home;
+        }
+      }
+    }
+    return signOutUrl(this.config, { postLogoutRedirectUri: home, ...(hint === undefined ? {} : { idTokenHint: hint }) }) ?? home;
   }
 
   // ------------------------------------------------------------ DpopCredentials

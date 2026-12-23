@@ -423,6 +423,87 @@ test('sign-out leaves through the exact registered post-logout URI and keeps the
   expect(after).toEqual({ current: null, tokens: null, key: before.key, outbox: before.outbox });
 });
 
+/**
+ * The stored token set as an app from before the sign-in server's move left it: renewed on the server's other host, so
+ * the ID token and the access token name that one. The coordinator here accepts only the current issuer.
+ */
+async function signedInOnPreviousHost(page: Page): Promise<void> {
+  const { tokens } = await snapshot(page);
+  const res = await fetch(`${state.issuer.previousOrigin}${new URL(state.issuer.tokenEndpoint).pathname}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens!.refreshToken!, client_id: state.issuer.clientId }),
+  });
+  expect(res.status).toBe(200);
+  const old = (await res.json()) as { access_token: string; refresh_token: string; id_token: string };
+  expect(issuerIn(old.id_token)).toBe(`${state.issuer.previousOrigin}/application/o/fc-coordinator/`);
+  await page.evaluate(
+    async ({ sub, set }) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open('fc-mobile');
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('auth', 'readwrite');
+        const auth = tx.objectStore('auth');
+        const had = auth.get(`tokens:${sub}`);
+        had.onsuccess = () => auth.put({ ...(had.result as object), ...set }, `tokens:${sub}`);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    },
+    { sub: USER_A.sub, set: { accessToken: old.access_token, refreshToken: old.refresh_token, idToken: old.id_token } },
+  );
+  await page.reload();
+  await hooks(page);
+}
+
+const issuerIn = (token: string): unknown =>
+  (JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()) as { iss?: unknown }).iss;
+
+test('signed in on the sign-in server’s previous host: stays signed in, renewed on the current one', async ({ page }) => {
+  await openSignedOut(page);
+  await signInThroughBanner(page);
+  await signedInOnPreviousHost(page);
+  await expect.poll(() => status(page)).toBe('signed-in');
+  const issuerFrom = await stack.issuer.cursor();
+  expect(await compare(page)).toEqual({ ok: true, redacted: [] });
+  expect(await status(page)).toBe('signed-in');
+  expect(await issuerSince(issuerFrom)).toEqual(['refresh_token:ok']);
+  const { tokens } = await snapshot(page);
+  expect(issuerIn(tokens!.accessToken)).toBe(state.issuer.issuer);
+  expect(tokens!.refreshToken).toBeDefined();
+  expect(tokens!.reauth).toBeUndefined();
+  expect(page.url()).toBe(HOME);
+});
+
+test('sign-out with the previous host’s ID token renews first and lands back on the app', async ({ page }) => {
+  await openSignedOut(page);
+  await signInThroughBanner(page);
+  await signedInOnPreviousHost(page);
+  await expect.poll(() => status(page)).toBe('signed-in');
+  const issuerFrom = await stack.issuer.cursor();
+  const committed: string[] = [];
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) committed.push(frame.url());
+  });
+  const hints: unknown[] = [];
+  page.on('request', (r) => {
+    const url = new URL(r.url());
+    if (url.pathname === '/application/o/fc-coordinator/end-session/') hints.push(issuerIn(url.searchParams.get('id_token_hint')!));
+  });
+  await page.evaluate(() => void window.__fcAuth!.signOut());
+  // The mock sends the browser back only for a hint of the host it is asked on; any other stops on its 400.
+  await expect.poll(() => committed.at(-1), { timeout: 20_000 }).toBe(HOME);
+  expect(hints).toEqual([state.issuer.issuer]);
+  await hooks(page);
+  await expect.poll(() => status(page)).toBe('signed-out');
+  expect(await issuerSince(issuerFrom)).toEqual(['refresh_token:ok']);
+  expect((await snapshot(page)).tokens).toBeNull();
+});
+
 test('another tab deleting the local store signs this tab out on its next call, in place', async ({ context, page }) => {
   await openSignedOut(page);
   await signInThroughBanner(page);

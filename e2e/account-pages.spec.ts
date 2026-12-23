@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { E2E_SUB, seedSignedIn, stubOffMachine } from './signedIn';
 
@@ -7,37 +8,46 @@ import { E2E_SUB, seedSignedIn, stubOffMachine } from './signedIn';
  * that would leave the machine is answered by a stub (e2e/signedIn.ts), so the sign-in server is never reached.
  */
 
-const IDP = 'https://auth.mindsignals1.com';
-// Change Password runs fc's own flow (current password, a second factor, then the new one), never the user settings'
-// password card (the stock flow, which asks for neither). Two-Factor opens the user settings' Credentials tab.
-const ROWS = {
-  'Change Password': `${IDP}/if/flow/fc-password-change/`,
-  'Two-Factor Authentication': `${IDP}/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D`,
-};
+const IDP = 'https://login.figurecollecting.com';
+// Both rows go through a sign-in, then to their page: fc's own password flow, or the user settings' Credentials tab
+// (e2e/login-host.spec.ts follows both all the way).
+const AUTHORIZE = `${IDP}/application/o/authorize/`;
+type Row = 'Change Password' | 'Two-Factor Authentication';
+
+/** The row leaves for the authorize address, in this tab, carrying nothing of the page it was pressed on. */
+async function pressRow(page: Page, row: Row, offMachine: string[]): Promise<void> {
+  offMachine.length = 0;
+  await page.getByRole('button', { name: row, exact: true }).click();
+  await page.waitForURL((url) => url.href.startsWith(AUTHORIZE));
+  expect(offMachine).toEqual([page.url()]);
+  const asked = new URL(page.url());
+  expect([...asked.searchParams.keys()].sort()).toEqual([
+    'client_id', 'code_challenge', 'code_challenge_method', 'nonce', 'redirect_uri', 'response_type', 'scope', 'state',
+  ]);
+  expect(asked.searchParams.get('redirect_uri')).toMatch(/^http:\/\/localhost:\d+\/callback$/);
+  expect(asked.hash).toBe('');
+  expect(asked.href).not.toMatch(/evil|page-sessions/);
+}
 /** Long enough for a late read (a microtask, a timer) to have moved the rows if anything could. */
 const SETTLE_MS = 1500;
 
-test('Profile: Change Password opens fc-password-change and Two-Factor the user settings, in this tab', async ({ page, context }) => {
+test('Profile: Change Password and Two-Factor each start a sign-in, in this tab', async ({ page, context }) => {
   const offMachine = await stubOffMachine(context);
   await seedSignedIn(page);
   await page.goto('/profile');
   await expect(page.getByText(`Account ${E2E_SUB.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
 
-  for (const [name, href] of Object.entries(ROWS)) {
-    const row = page.getByRole('link', { name, exact: true });
-    await expect(row).toBeVisible();
-    await expect(row).toHaveAttribute('href', href);
-    await expect(row).not.toHaveAttribute('target', /.+/);
-  }
+  await expect(page.getByRole('button', { name: 'Two-Factor Authentication', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Change Password', exact: true })).toBeVisible();
   // The sign-in server's settings flow changes the name only, so the email row waits for a later unit.
   await expect(page.getByText(/change email/i)).toHaveCount(0);
   expect(offMachine, 'nothing left the machine before a row was chosen').toEqual([]);
 
   const pages = context.pages().length;
-  await page.getByRole('link', { name: 'Change Password', exact: true }).click();
-  await page.waitForURL(ROWS['Change Password']);
+  await pressRow(page, 'Change Password', offMachine);
+  await page.goBack();
+  await pressRow(page, 'Two-Factor Authentication', offMachine);
   expect(context.pages()).toHaveLength(pages);
-  expect(offMachine).toEqual([ROWS['Change Password']]);
 });
 
 test('Profile: a hostile ?idp=, settings hash or stored host cannot move the account rows, even once settled', async ({ page, context }) => {
@@ -53,23 +63,14 @@ test('Profile: a hostile ?idp=, settings hash or stored host cannot move the acc
   await page.goto(`/profile?idp=https%253A%252F%252Fevil.example&next=%2F%5Cevil.example%2F#/settings;${evilTab}`);
   await expect(page.getByText(`Account ${E2E_SUB.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
   await page.waitForTimeout(SETTLE_MS);
-  const hrefs = await page.locator('a.profile__item').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
-  expect(hrefs).toEqual(Object.values(ROWS));
-  for (const href of hrefs) expect(href).not.toMatch(/next|evil|page-sessions/);
+  await expect(page.locator('a.profile__item')).toHaveCount(0);
   expect(offMachine).toEqual([]);
 
-  // The app's hostile query and hash must not ride along: the flow opens bare, with no next= and no hash.
-  await page.getByRole('link', { name: 'Change Password', exact: true }).click();
-  await page.waitForURL(ROWS['Change Password']);
-  expect(page.url()).toBe(ROWS['Change Password']);
-  expect(offMachine).toEqual([ROWS['Change Password']]);
-
+  // The app's hostile query and hash must not ride along.
+  await pressRow(page, 'Change Password', offMachine);
   await page.goBack();
   await expect(page.getByText(`Account ${E2E_SUB.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
-  await page.getByRole('link', { name: 'Two-Factor Authentication', exact: true }).click();
-  await page.waitForURL(ROWS['Two-Factor Authentication']);
-  expect(page.url()).toBe(ROWS['Two-Factor Authentication']);
-  expect(offMachine).toEqual([ROWS['Change Password'], `${IDP}/if/user/`]);
+  await pressRow(page, 'Two-Factor Authentication', offMachine);
 });
 
 test('Onboarding: Create Account says accounts are by invitation, starts nothing, and keeps Sign In', async ({ page, context }) => {

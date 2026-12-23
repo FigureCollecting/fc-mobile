@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { NGINX_CONF, parseCsp, readNginxHeaders } from '../../../deploy/securityHeaders';
-import { configuredOidc, DEFAULT_IDP_ORIGIN, oidcConfig } from '../config';
+import { configuredOidc, DEFAULT_IDP_ORIGIN, oidcConfig, PREVIOUS_IDP_ORIGIN } from '../config';
 import { signOutUrl } from '../oidc';
 
 describe('the shipped CSP and the default IdP', () => {
@@ -12,6 +12,10 @@ describe('the shipped CSP and the default IdP', () => {
   it("lets the page call the default IdP's token endpoint", () => {
     // The page fetches only the token endpoint; authorize and end-session are navigations.
     expect(csp['connect-src']).toContain(new URL(oidcConfig(DEFAULT_IDP_ORIGIN).tokenEndpoint).origin);
+  });
+
+  it('still lets an app from before the move call the previous host', () => {
+    expect(csp['connect-src']).toContain(PREVIOUS_IDP_ORIGIN);
   });
 
   it('lets the sign-out leave through the cancel address: a top-level navigation on the IdP origin no directive limits', () => {

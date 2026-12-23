@@ -54,11 +54,17 @@ export function authorizeUrl(
   return url.toString();
 }
 
+/**
+ * The return address goes only with a hint: the sign-in server answers one without the other with an error page
+ * (Authentik 2026.8.7 end_session.py validate). Without both it still ends the session, on its own page.
+ */
 export function endSessionUrl(cfg: OidcConfig, p: { postLogoutRedirectUri: string; idTokenHint?: string }): string {
   const url = new URL(cfg.endSessionEndpoint);
   url.searchParams.set('client_id', cfg.clientId);
-  url.searchParams.set('post_logout_redirect_uri', p.postLogoutRedirectUri);
-  if (p.idTokenHint !== undefined) url.searchParams.set('id_token_hint', p.idTokenHint);
+  if (p.idTokenHint !== undefined) {
+    url.searchParams.set('post_logout_redirect_uri', p.postLogoutRedirectUri);
+    url.searchParams.set('id_token_hint', p.idTokenHint);
+  }
   return url.toString();
 }
 
@@ -169,11 +175,20 @@ export function idTokenClaims(
   return { sub: claims.sub };
 }
 
-/** OIDC Core 12.2: a refreshed ID token must name the same issuer, audience and subject. Its expiry is not checked. */
-export function sameIdentity(cfg: OidcConfig, idToken: string, sub: string): boolean {
+/** Whether the ID token names this configuration's issuer and audience, and this subject. Its expiry is not checked. */
+export function namesAccount(cfg: OidcConfig, idToken: string, sub: string): boolean {
   try {
     return idTokenClaims(cfg, idToken, {}).sub === sub;
   } catch {
     return false;
   }
+}
+
+/**
+ * OIDC Core 12.2: a refreshed ID token must name the same issuer, audience and subject. The issuer may be the sign-in
+ * server's previous host as well: which of its two hosts answered is no reason to sign anyone out.
+ */
+export function sameIdentity(cfg: OidcConfig, idToken: string, sub: string): boolean {
+  if (namesAccount(cfg, idToken, sub)) return true;
+  return cfg.previousIssuer !== undefined && namesAccount({ ...cfg, issuer: cfg.previousIssuer }, idToken, sub);
 }

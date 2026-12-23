@@ -3,6 +3,7 @@ import { signal } from '@preact/signals';
 import { fireEvent, screen, waitFor } from '@testing-library/preact';
 import { Callback } from '../Callback';
 import { renderWithProviders } from '../../test/testUtils';
+import { CHANGE_PASSWORD_RETURN, TWO_FACTOR_RETURN, configuredAccountPages } from '../../auth/config';
 import { LoginError, ReloadRequiredError } from '../../auth/errors';
 import type { AuthStatus } from '../../auth/session';
 import { reloadToLatest } from '../../pwa/updates';
@@ -41,6 +42,35 @@ describe('Callback', () => {
     expect(screen.getByText(/signing you in/i)).toBeInTheDocument();
     await waitFor(() => expect(view.currentPath()).toBe('/figure/7'));
     expect(s.completeSignIn).toHaveBeenCalledWith(URL_IN);
+  });
+
+  it.each([
+    ['change-password', CHANGE_PASSWORD_RETURN, configuredAccountPages().passwordChange],
+    ['two-factor', TWO_FACTOR_RETURN, configuredAccountPages().mfaDevices],
+  ])('goes on to the %s page when the sign-in was asked for that, not to a page of the app', async (_, returnTo, page) => {
+    const s = session(async () => ({ sub: 'a', returnTo }));
+    const leave = vi.fn();
+    const view = renderWithProviders(<Callback session={s} url={URL_IN} leave={leave} />, { initialPath: '/callback' });
+    await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+    expect(leave).toHaveBeenCalledWith(page);
+    expect(view.currentPath()).toBe('/callback');
+  });
+
+  it.each([
+    ['change-password', CHANGE_PASSWORD_RETURN],
+    ['two-factor', TWO_FACTOR_RETURN],
+  ])('leads back to Profile when a sign-in asked for the %s page fails', async (_, returnTo) => {
+    const s = session(async () => {
+      throw new LoginError('access_denied', undefined, returnTo);
+    });
+    const leave = vi.fn();
+    const view = renderWithProviders(<Callback session={s} url={URL_IN} leave={leave} />, { initialPath: '/callback' });
+    fireEvent.click(await screen.findByRole('button', { name: /try again/i }));
+    expect(s.signIn).toHaveBeenCalledWith(returnTo);
+    fireEvent.click(screen.getByRole('button', { name: /back to your collection/i }));
+    expect(view.history).toEqual([returnTo]);
+    expect(new URL(returnTo, 'https://app.test').pathname).toBe('/profile');
+    expect(leave).not.toHaveBeenCalled();
   });
 
   it('goes home when the callback is reloaded after a sign-in that already finished', async () => {

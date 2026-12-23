@@ -54,9 +54,11 @@ describe('end-session URL', () => {
       post_logout_redirect_uri: 'https://app.test/',
       id_token_hint: 'idt',
     });
-    expect(new URL(endSessionUrl(cfg, { postLogoutRedirectUri: 'https://app.test/' })).searchParams.has('id_token_hint')).toBe(
-      false,
-    );
+  });
+
+  it('without a hint names no return address: the sign-in server answers one with an error page', () => {
+    const url = new URL(endSessionUrl(cfg, { postLogoutRedirectUri: 'https://app.test/' }));
+    expect(Object.fromEntries(url.searchParams)).toEqual({ client_id: 'fc-coordinator' });
   });
 });
 
@@ -97,7 +99,7 @@ describe('sign-out address: the cancel address first, then the end-session', () 
     // and the end-session it names carries every parameter unchanged
     const end = new URL(via.next!, IDP_ORIGIN);
     expect(`${end.origin}${end.pathname}`).toBe(cfg.endSessionEndpoint);
-    expect(end.searchParams.get('post_logout_redirect_uri')).toBe(p.postLogoutRedirectUri);
+    expect(end.searchParams.get('post_logout_redirect_uri')).toBe(p.idTokenHint === undefined ? null : p.postLogoutRedirectUri);
     expect(end.searchParams.get('client_id')).toBe('fc-coordinator');
     expect(end.searchParams.get('id_token_hint')).toBe(p.idTokenHint ?? null);
   });

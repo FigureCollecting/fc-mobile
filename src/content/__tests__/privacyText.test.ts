@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_IDP_ORIGIN, PREVIOUS_IDP_ORIGIN } from '../../auth/config';
 import { REPORT_TEXT } from '../../report/consentState';
 import { CONTACT_ADDRESS, PRIVACY, parsePrivacy, splitContact } from '../privacyText';
 
@@ -127,8 +128,13 @@ describe('the privacy text (src/content/privacy.md)', () => {
     expect(logs).toMatch(/kept for 14 days, or less if it reaches its size limit/);
   });
 
-  it('is the version of 19 December 2026', () => {
-    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 19 December 2026.' }]);
+  it('is the version of 22 December 2026', () => {
+    expect(PRIVACY.intro).toEqual([{ kind: 'p', text: 'Version of 22 December 2026.' }]);
+  });
+
+  it('names the host people sign in on', () => {
+    expect(section('Your account')).toContain(`our own sign-in server, ${new URL(DEFAULT_IDP_ORIGIN).host}.`);
+    expect(FILE).not.toContain(new URL(PREVIOUS_IDP_ORIGIN).host);
   });
 
   it('says the copy on the device holds each figure\'s lowest store price (HL-APP)', () => {

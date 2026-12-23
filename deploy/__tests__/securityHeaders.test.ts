@@ -31,10 +31,16 @@ describe('nginx security headers', () => {
     expect(csp['default-src']).toEqual(["'self'"]);
     expect(csp['script-src']).toEqual(["'self'"]);
     expect(csp['style-src']).toEqual(["'self'"]);
-    // Same-origin coordinator under /api, the IdP's token endpoint, and the ONE public image address
-    // (ADDR-1, https://images.figurecollecting.com/d): the service worker fetches derivatives and
-    // masks there to cache them for the owned figures, and fetch is governed by connect-src.
-    expect(csp['connect-src']).toEqual(["'self'", 'https://auth.mindsignals1.com', 'https://images.figurecollecting.com']);
+    // Same-origin coordinator under /api, the IdP's token endpoint on its host and on the previous one (an installed
+    // app from before the move still renews there), and the ONE public image address (ADDR-1,
+    // https://images.figurecollecting.com/d): the service worker fetches derivatives and masks there to cache them
+    // for the owned figures, and fetch is governed by connect-src.
+    expect(csp['connect-src']).toEqual([
+      "'self'",
+      'https://login.figurecollecting.com',
+      'https://auth.mindsignals1.com',
+      'https://images.figurecollecting.com',
+    ]);
     expect(csp['img-src']).toEqual(["'self'", 'data:', 'https://images.figurecollecting.com']);
     expect(csp['worker-src']).toEqual(["'self'"]);
     expect(csp['manifest-src']).toEqual(["'self'"]);

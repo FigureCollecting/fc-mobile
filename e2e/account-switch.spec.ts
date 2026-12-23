@@ -12,7 +12,7 @@ import { CANCEL_PATH, E2E_SUB, seedSignedIn, stubOffMachine } from './signedIn';
 
 test.use({ serviceWorkers: 'allow', viewport: { width: 412, height: 915 } });
 
-const IDP = 'https://auth.mindsignals1.com';
+const IDP = 'https://login.figurecollecting.com';
 const ISSUER = `${IDP}/application/o/fc-coordinator/`;
 const SUB_B = '7c4d2e90-1b3a-4f5e-8d6c-9a0b1c2d3e4f';
 const ACCOUNT_A = `Account ${E2E_SUB.slice(0, 8)}`;

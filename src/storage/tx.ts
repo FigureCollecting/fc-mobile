@@ -41,6 +41,50 @@ export async function runTx<S extends StoreNames<LocalDbSchema>[], T>(
   }
 }
 
+export const isTimeout = (err: unknown): boolean => (err as { name?: unknown } | null)?.name === 'TimeoutError';
+
+/** `work`, or a TimeoutError once `ms` have passed. What `work` does later is its own business. */
+export async function withLimit<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException(`not done in ${ms} ms`, 'TimeoutError')), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * runTx with a limit. Out of time (another window holds the store) the transaction is aborted, so none of it lands after
+ * the caller was told it failed. The abort's own event is not waited for: WebKit sends none while another window holds on.
+ * One that can no longer be aborted is being committed: its real end counts, waited for once more as long.
+ */
+export async function runTxWithin<S extends StoreNames<LocalDbSchema>[], T>(
+  db: LocalDb,
+  stores: S,
+  ms: number,
+  fn: (tx: WriteTx<S>) => Promise<T>,
+): Promise<T> {
+  let open: WriteTx<S> | undefined;
+  const work = runTx(db, stores, (tx) => {
+    open = tx;
+    return fn(tx);
+  });
+  try {
+    return await withLimit(work, ms);
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
+    try {
+      open?.abort();
+    } catch {
+      return withLimit(work, ms);
+    }
+    throw err;
+  }
+}
+
 export type ReadTx<S extends StoreNames<LocalDbSchema>[]> = IDBPTransaction<LocalDbSchema, S, 'readonly'>;
 
 // One readonly transaction whose done promise is always watched: idb's shortcut reads leave it

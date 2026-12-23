@@ -107,6 +107,11 @@ export async function forgetAccountImages(device: ImageDevice): Promise<void> {
   device.localStorage?.removeItem(ACCOUNT_WRITES_KEY);
 }
 
+/** Delete the images' bytes alone, to make room on a full disk: the account's lists and records stay, and it fetches them again. */
+export async function dropImageBytes(storage: CacheStorage | undefined): Promise<void> {
+  if (storage !== undefined) await Promise.all([OWNED_MEDIA_CACHE, BROWSED_MEDIA_CACHE].map((name) => storage.delete(name)));
+}
+
 /** The expiry book is opened as it is, never made: an open that would create it is aborted, which leaves no database. */
 async function forgetExpiryRows(factory: IDBFactory): Promise<void> {
   const db = await new Promise<IDBDatabase | undefined>((resolve, reject) => {

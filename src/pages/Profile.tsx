@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'preact/hooks';
+import { signal } from '@preact/signals';
 import { useLocation } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { Header } from '../components/layout/Header';
@@ -15,11 +16,16 @@ import { LEGACY_SCREENS_ENABLED } from '../config/features';
 import { APP_VERSION } from '../config/version';
 import { Style } from '../styles/Style';
 import { CHANGE_PASSWORD_RETURN, TWO_FACTOR_RETURN } from '../auth/config';
+import { ReloadRequiredError } from '../auth/errors';
+import { isTimeout } from '../storage/tx';
 
 /** To a page of the sign-in server by way of a sign-in; /callback goes on to it. */
 const openAccountPage = (returnTo: string): void => {
   void localSession.peek()?.signIn(returnTo).catch(() => undefined);
 };
+
+/** Why the last Sign Out failed, this browser still being signed in. Kept outside the page: a Sign Out leaves it at once. */
+const signOutFailed = signal<'busy' | 'full' | undefined>(undefined);
 
 /** Chevron icon for list items */
 function ChevronRight() {
@@ -61,12 +67,31 @@ export function Profile() {
 
   const handleSignOut = useCallback(() => {
     // Signs out at Authentik; this user's local data stays on the device, partitioned by subject.
-    void localSession.peek()?.signOut().catch(() => undefined);
+    signOutFailed.value = undefined;
+    void localSession
+      .peek()
+      ?.signOut()
+      .catch((err: unknown) => {
+        // the app asks for its reload by itself
+        if (err instanceof ReloadRequiredError) return;
+        // else it fails only while the sign-in is still on the device: back here, where it says so
+        signOutFailed.value = isTimeout(err) ? 'busy' : 'full';
+        setLocation('/profile');
+      });
     clearCache().catch(() => {});
     queryClient.clear();
     setSignOutSheetOpen(false);
     setLocation('/');
   }, [queryClient, setLocation]);
+
+  const signOutNotice = signOutFailed.value !== undefined && (
+    <div class="profile__alert" role="alert">
+      <strong>You are still signed in.</strong>{' '}
+      {signOutFailed.value === 'busy'
+        ? 'Another window of the app is busy. Close other windows of the app, then press Sign Out again.'
+        : 'This device could not delete your sign-in; it may be out of room. Free up some space, then press Sign Out again. Changes not synced yet may be lost.'}
+    </div>
+  );
 
   // Not authenticated: simple sign-in prompt
   if (!isAuthenticated) {
@@ -114,6 +139,7 @@ export function Profile() {
   return (
     <div class="page-profile">
       <Header title="Profile" action={settingsGear} />
+      {signOutNotice}
       <div class="profile__content">
 
         {/* User card */}
@@ -361,6 +387,17 @@ const styles = `
 
   .profile__gear-btn:active {
     background: var(--surface-tertiary);
+  }
+
+  .profile__alert {
+    margin: var(--space-4) var(--space-4) 0;
+    padding: var(--space-3);
+    border: 1px solid var(--accent-danger);
+    border-radius: var(--radius-lg);
+    background: var(--surface-secondary);
+    color: var(--text-primary);
+    font-size: var(--font-sm);
+    line-height: var(--line-height-normal);
   }
 
   .profile__content {

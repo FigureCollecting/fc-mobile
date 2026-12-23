@@ -267,10 +267,12 @@ describe('R1: a sign-in that completes for another person', () => {
     await world.signIn(newBuild(world), SUB_B);
     await db.put('auth', ofA as never, `tokens:${SUB_A}`);
     expect(await newBuild(world).boot()).toBe('signed-in');
-    expect(await tokenRows(world)).toEqual([`tokens:${SUB_B}`]);
+    // after the start, which does not wait for it
+    await expect.poll(() => tokenRows(world)).toEqual([`tokens:${SUB_B}`]);
     await db.delete('auth', 'current');
     db.close();
     expect(await newBuild(world).boot()).toBe('signed-out');
+    await expect.poll(() => tokenRows(world)).toEqual([]);
     await expectNoToken(world);
   });
 });

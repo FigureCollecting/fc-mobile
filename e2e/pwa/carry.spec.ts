@@ -2,6 +2,7 @@
 // still on N that asks for one of its lazy chunks after the deploy gets the chunk, not a 404 that replaces the app with
 // the error screen. web-image.yml builds N+1 with N as its previous image, as each publish does with the last one.
 import { expect, test } from '../fixtures';
+import { neverBuilt } from '../neverBuilt';
 import { exec, requireImage, runWeb, type WebContainer } from './web';
 
 const N = requireImage('FC_WEB_IMAGE');
@@ -42,7 +43,9 @@ test.describe('build N+1 still serves build N\'s assets', () => {
       expect(b.headers.get('content-type'), f).toBe(a.headers.get('content-type'));
       expect(b.headers.get('cache-control'), f).toBe(IMMUTABLE);
     }
-    const missing = await fetch(`${next.url}/assets/${onlyN[0]!.replace(/-[^-.]+\./, '-neverBuilt.')}`);
+    const madeUp = neverBuilt(onlyN[0]!);
+    expect([...assets(n), ...assets(next)], 'neither image has the made-up name').not.toContain(madeUp);
+    const missing = await fetch(`${next.url}/assets/${madeUp}`);
     expect(missing.status).toBe(404);
     expect(missing.headers.get('cache-control')).toBeNull();
   });

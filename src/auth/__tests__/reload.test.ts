@@ -29,27 +29,28 @@ function upgradedMidway(world: World): {
   seen: AuthStatus[];
 } {
   let armed: { method: string; key: string } | undefined;
-  const tab = world.tab({
-    db: async (open) => {
-      const db = await open();
-      return new Proxy(db, {
-        get(target, prop) {
-          const value: unknown = Reflect.get(target, prop, target);
-          if (typeof value !== 'function') return value;
-          if (prop !== 'get' && prop !== 'put' && prop !== 'delete') return value.bind(target);
-          return async (...args: unknown[]) => {
-            const out: unknown = await value.apply(target, args);
-            const key = prop === 'put' ? args[2] : args[1];
-            if (armed?.method === prop && armed.key === key) {
-              armed = undefined;
-              await newerBuildUpgrades(world);
-            }
-            return out;
-          };
-        },
-      }) as LocalDb;
-    },
-  });
+  // The store itself, a transaction on it, and that transaction's object store (whose calls name no store first). The
+  // upgrade waits for the transaction to commit, so inside one only its last write can be chosen.
+  const watched = <T extends object>(watch: T, storeArgs: 0 | 1): T =>
+    new Proxy(watch, {
+      get(target, prop) {
+        const value: unknown = Reflect.get(target, prop, target);
+        if (typeof value !== 'function') return value;
+        if (prop === 'transaction') return (...args: unknown[]) => watched(value.apply(target, args) as object, 1);
+        if (prop === 'objectStore') return (...args: unknown[]) => watched(value.apply(target, args) as object, 0);
+        if (prop !== 'get' && prop !== 'put' && prop !== 'delete') return value.bind(target);
+        return async (...args: unknown[]) => {
+          const out: unknown = await value.apply(target, args);
+          const key = args[storeArgs + (prop === 'put' ? 1 : 0)];
+          if (armed?.method === prop && armed.key === key) {
+            armed = undefined;
+            await newerBuildUpgrades(world);
+          }
+          return out;
+        };
+      },
+    });
+  const tab = world.tab({ db: async (open) => watched<LocalDb>(await open(), 1) });
   const seen: AuthStatus[] = [];
   tab.status.subscribe((s) => seen.push(s));
   return { tab, after: (method, key) => (armed = { method, key }), seen };

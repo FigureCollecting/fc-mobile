@@ -1,6 +1,6 @@
 // The sync engine reads the session's rows on every pass, so a connection the browser force-closes
 // (site data cleared) can abort an auth transaction mid-flight: it fails, and nothing else does.
-// The two read-then-write transactions are covered here; the single-row gets go through idb's
+// The transactions of more than one step are covered here; the single-row gets go through idb's
 // shortcut (reload.test.ts instruments those calls), so they are left as they are.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
@@ -22,7 +22,7 @@ describe('AuthStore reads on a connection the browser closes', () => {
   it('reject the read in flight and leave no unhandled rejection behind', async () => {
     const db = await openLocalDb({ factory: new IDBFactory() });
     const store = new AuthStore(db);
-    await store.setCurrentSub('user-a');
+    await db.put('auth', { sub: 'user-a' }, 'current');
     // The browser aborts every transaction of a connection it closes; fake-indexeddb lets them finish.
     const raw = unwrap(db) as IDBDatabase;
     const open = raw.transaction.bind(raw);
@@ -32,11 +32,20 @@ describe('AuthStore reads on a connection the browser closes', () => {
       made.push(tx);
       return tx;
     }) as IDBDatabase['transaction'];
-    const reads = [store.takePending('s'), store.addDeviceKey({ sub: 'user-a' } as never)];
+    const tokens = { sub: 'user-a', accessToken: 'at', expiresAt: 0, scope: 'openid' };
+    const reads: Promise<unknown>[] = [
+      store.takePending('s'),
+      store.addDeviceKey({ sub: 'user-a' } as never),
+      store.getTokensAndCurrent('user-a'),
+      store.signInAs(tokens),
+      store.takeSignedIn(),
+      store.dropStrayTokens(),
+      store.replaceTokens(tokens, tokens),
+    ];
     for (const tx of made) tx.abort();
     const settled = await Promise.allSettled(reads);
-    expect(made).toHaveLength(2);
-    expect(settled.map((s) => s.status)).toEqual(['rejected', 'rejected']);
+    expect(made).toHaveLength(reads.length);
+    expect(settled.map((s) => s.status)).toEqual(reads.map(() => 'rejected'));
     await new Promise((r) => setTimeout(r, 20));
     expect(unhandled).toEqual([]);
   });

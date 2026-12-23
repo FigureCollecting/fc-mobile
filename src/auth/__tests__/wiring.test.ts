@@ -6,7 +6,6 @@ import { unwrap } from 'idb';
 import { configuredOidc } from '../config';
 import { defaultLocks, InTabLocks } from '../locks';
 import { NetworkError } from '../errors';
-import { AuthStore } from '../store';
 import { LOCAL_DB_VERSION, openLocalDb } from '../../storage/localDb';
 import { createClient } from '@connectrpc/connect';
 import { CompareService } from '@figurecollecting/fc-api-contract';
@@ -131,9 +130,8 @@ const settle = <T>(req: IDBRequest<T>) =>
 
 async function seedSignedIn(factory: IDBFactory): Promise<void> {
   const seed = await openLocalDb({ factory });
-  const store = new AuthStore(seed);
-  await store.putTokens({ sub: SUB_A, accessToken: 'at', refreshToken: 'rt', expiresAt: Date.now() + 600_000, scope: 'openid' });
-  await store.setCurrentSub(SUB_A);
+  await seed.put('auth', { sub: SUB_A, accessToken: 'at', refreshToken: 'rt', expiresAt: Date.now() + 600_000, scope: 'openid' }, `tokens:${SUB_A}`);
+  await seed.put('auth', { sub: SUB_A }, 'current');
   seed.close();
 }
 
@@ -201,11 +199,7 @@ describe('browser wiring: SHOWC-U6a F1, the other pages of a sign-out or sign-in
 describe('browser wiring: the store closed by another page', () => {
   it('createBrowserSession reopens it on the next call instead of failing on the closed connection', async () => {
     const factory = new IDBFactory();
-    const seed = await openLocalDb({ factory });
-    const store = new AuthStore(seed);
-    await store.putTokens({ sub: SUB_A, accessToken: 'at', refreshToken: 'rt', expiresAt: Date.now() + 600_000, scope: 'openid' });
-    await store.setCurrentSub(SUB_A);
-    seed.close();
+    await seedSignedIn(factory);
     const fetchFn = vi.fn(async () => new Response(null, { status: 500 }));
     const session = createBrowserSession({ location: { origin: APP_ORIGIN, assign: vi.fn() }, fetch: fetchFn, indexedDB: factory });
     expect(await session.start()).toBe('signed-in');
@@ -222,11 +216,7 @@ describe('browser wiring: the store closed by another page', () => {
 
   it('createBrowserSession retries a failed open on the next call instead of keeping the failure', async () => {
     const factory = new IDBFactory();
-    const seed = await openLocalDb({ factory });
-    const store = new AuthStore(seed);
-    await store.putTokens({ sub: SUB_A, accessToken: 'at', refreshToken: 'rt', expiresAt: Date.now() + 600_000, scope: 'openid' });
-    await store.setCurrentSub(SUB_A);
-    seed.close();
+    await seedSignedIn(factory);
     const fetchFn = vi.fn(async () => new Response(null, { status: 500 }));
     const session = createBrowserSession({ location: { origin: APP_ORIGIN, assign: vi.fn() }, fetch: fetchFn, indexedDB: factory });
     expect(await session.start()).toBe('signed-in');

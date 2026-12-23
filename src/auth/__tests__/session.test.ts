@@ -369,11 +369,11 @@ describe('refresh', () => {
     const tab = world.tab();
     await world.signIn(tab);
     const db = await world.inspect();
+    const aTokens = (await authRows(db))[`tokens:${SUB_A}`] as Record<string, unknown>;
     const b = world.tab();
     await world.signIn(b, SUB_B);
     const bTokens = (await authRows(db))[`tokens:${SUB_B}`] as { refreshToken: string };
     // A's stored refresh token swapped for B's: the answer names B, so it is not kept for A.
-    const aTokens = (await authRows(db))[`tokens:${SUB_A}`] as Record<string, unknown>;
     await db.put('auth', { ...aTokens, refreshToken: bTokens.refreshToken }, `tokens:${SUB_A}`);
     await db.put('auth', { sub: SUB_A }, 'current');
     world.t += TEN_MIN;
@@ -885,7 +885,7 @@ describe('ACCT-SWITCH: a Sign in during a sign-out never replaces it', () => {
     await db.delete('auth', 'current');
     device.release();
     await out;
-    expect(atAnnounce).toEqual(['signed-in']);
+    expect(atAnnounce).toEqual(['loading']);
     expect(tab.status.value).toBe('signed-out');
   });
 

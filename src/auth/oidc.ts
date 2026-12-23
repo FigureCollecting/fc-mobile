@@ -148,6 +148,30 @@ export function refreshGrant(
   return tokenRequest(cfg, fetchFn, { grant_type: 'refresh_token', refresh_token: refreshToken }, timeoutMs);
 }
 
+/** `answer`, or a NetworkError once `ms` have passed. It does not end the request. */
+export async function answerWithin<T>(answer: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new NetworkError(new Error(`no answer in ${ms} ms`))), ms);
+  });
+  try {
+    return await Promise.race([answer, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Whether the sign-in server answers at all, whatever it says: asked without cookies, its answer unread. */
+export async function serverAnswers(cfg: OidcConfig, fetchFn: typeof fetch, timeoutMs: number): Promise<boolean> {
+  try {
+    const asked = fetchFn(cfg.issuer, { mode: 'no-cors', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });
+    await answerWithin(asked, timeoutMs);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Clock skew allowed between the IdP and the server-corrected clock. */
 const EXP_LEEWAY_SECONDS = 300;
 

@@ -37,7 +37,9 @@ async function expectStillSignedIn(page: Page, answered: string[]): Promise<void
 }
 
 async function expectSignedOut(page: Page, answered: string[]): Promise<void> {
-  await expect.poll(() => answered.filter((url) => LEFT.test(url)).length, { timeout: 20_000 }).toBeGreaterThan(0);
+  // settled on the server's own page: a load of the app before that would cut into the sign-out
+  await page.waitForURL(/\/end-session\//, { timeout: 20_000 });
+  expect(answered.filter((url) => LEFT.test(url)).length).toBeGreaterThan(0);
   await page.goto('/profile');
   await expect(page.getByRole('button', { name: 'Sign in' }).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('alert')).toHaveCount(0);

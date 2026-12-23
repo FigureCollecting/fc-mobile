@@ -2,6 +2,7 @@
 // in-flight login (keyed by state), tokens per sub and the current sub; the
 // `device_key` store holds one key per sub.
 import type { LocalDb } from '../storage/localDb';
+import { readTx, runTx } from '../storage/tx';
 import type { DeviceKeyRecord } from './deviceKey';
 
 export interface PendingLogin {
@@ -34,6 +35,11 @@ export const IMAGES_OWNER_KEY = IMAGES;
 /** SC-MOBILE-PREFS PR-4 (D2): the `auth` key naming the first account the device's kept theme and look went to. */
 export const LEGACY_PREFS_CLAIM_KEY = 'legacy_prefs';
 
+/** Every token row but `keep`. */
+async function deleteTokenRows(auth: { getAllKeys(): Promise<IDBValidKey[]>; delete(key: string): Promise<void> }, keep?: string): Promise<void> {
+  for (const key of (await auth.getAllKeys()).map(String)) if (key.startsWith(tokensKey('')) && key !== keep) await auth.delete(key);
+}
+
 export class AuthStore {
   private readonly db: LocalDb;
 
@@ -60,21 +66,66 @@ export class AuthStore {
     return (await this.db.get('auth', tokensKey(sub))) as TokenRecord | undefined;
   }
 
-  async putTokens(rec: TokenRecord): Promise<void> {
-    await this.db.put('auth', rec, tokensKey(rec.sub));
+  /** `sub`'s tokens and the current account, both as of one moment. */
+  getTokensAndCurrent(sub: string): Promise<{ tokens: TokenRecord | undefined; current: string | undefined }> {
+    return readTx(this.db, ['auth'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      const [tokens, current] = await Promise.all([auth.get(tokensKey(sub)), auth.get(CURRENT)]);
+      return { tokens: tokens as TokenRecord | undefined, current: (current as { sub: string } | undefined)?.sub };
+    });
   }
 
-  async deleteTokens(sub: string): Promise<void> {
-    await this.db.delete('auth', tokensKey(sub));
+  /**
+   * A finished sign-in, whole or not at all: its tokens, the current account and the image caches' owner, and every
+   * other account's tokens deleted. The device never holds two people's tokens.
+   */
+  async signInAs(rec: TokenRecord): Promise<void> {
+    await runTx(this.db, ['auth'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      await deleteTokenRows(auth, tokensKey(rec.sub));
+      await auth.put(rec, tokensKey(rec.sub));
+      await auth.put({ sub: rec.sub }, IMAGES);
+      await auth.put({ sub: rec.sub }, CURRENT);
+    });
+  }
+
+  /** Nobody is signed in from here, and no token of anyone is left. Returns what the current account held. */
+  takeSignedIn(): Promise<TokenRecord | undefined> {
+    return runTx(this.db, ['auth'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      const sub = ((await auth.get(CURRENT)) as { sub: string } | undefined)?.sub;
+      const tokens = sub === undefined ? undefined : ((await auth.get(tokensKey(sub))) as TokenRecord | undefined);
+      await deleteTokenRows(auth);
+      await auth.delete(CURRENT);
+      return tokens;
+    });
+  }
+
+  /** Delete the token rows of everyone but the current account. */
+  async dropStrayTokens(): Promise<void> {
+    await runTx(this.db, ['auth'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      const sub = ((await auth.get(CURRENT)) as { sub: string } | undefined)?.sub;
+      await deleteTokenRows(auth, sub === undefined ? undefined : tokensKey(sub));
+    });
+  }
+
+  /**
+   * `next` in place of `from`, only while `from` is still what is stored; else false, and nothing is written. A renewal
+   * that ends after a sign-out, another person's sign-in or a new sign-in of the same person must not undo it.
+   */
+  replaceTokens(from: TokenRecord, next: TokenRecord): Promise<boolean> {
+    return runTx(this.db, ['auth'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      const held = (await auth.get(tokensKey(from.sub))) as TokenRecord | undefined;
+      if (held === undefined || held.accessToken !== from.accessToken || held.refreshToken !== from.refreshToken) return false;
+      await auth.put(next, tokensKey(from.sub));
+      return true;
+    });
   }
 
   async getCurrentSub(): Promise<string | undefined> {
     return ((await this.db.get('auth', CURRENT)) as { sub: string } | undefined)?.sub;
-  }
-
-  async setCurrentSub(sub: string | undefined): Promise<void> {
-    if (sub === undefined) await this.db.delete('auth', CURRENT);
-    else await this.db.put('auth', { sub }, CURRENT);
   }
 
   /**

@@ -12,11 +12,19 @@ export interface BrowserLike {
   caches?: CacheStorage | undefined;
   /** Reading it throws where the browser blocks storage. */
   localStorage?: Storage | undefined;
+  /** Likewise. */
+  sessionStorage?: Storage | undefined;
+  performance?: { getEntriesByType?(type: string): readonly unknown[] } | undefined;
 }
 
-function storageOf(win: BrowserLike): Storage | undefined {
+/** Whether this document was loaded by a reload, not by a link, an address or a return from another page. */
+function wasReloaded(win: BrowserLike): boolean {
+  return (win.performance?.getEntriesByType?.('navigation')[0] as { type?: unknown } | undefined)?.type === 'reload';
+}
+
+function storageOf(win: BrowserLike, name: 'localStorage' | 'sessionStorage'): Storage | undefined {
   try {
-    return win.localStorage;
+    return win[name];
   } catch {
     return undefined;
   }
@@ -68,7 +76,8 @@ function accountChannel(win: BrowserLike): (() => void) | undefined {
 }
 
 export function createBrowserSession(win: BrowserLike): AuthSession {
-  const local = storageOf(win);
+  const local = storageOf(win, 'localStorage');
+  const perTab = storageOf(win, 'sessionStorage');
   const announce = accountChannel(win);
   const session: AuthSession = new AuthSession({
     db: localDbOwner(win.indexedDB, () => session.reloadRequired()),
@@ -77,8 +86,10 @@ export function createBrowserSession(win: BrowserLike): AuthSession {
     fetch: (input, init) => win.fetch(input, init),
     navigate: (url) => win.location.assign(url),
     indexedDB: win.indexedDB,
+    reloaded: wasReloaded(win),
     ...(win.caches === undefined ? {} : { caches: win.caches }),
     ...(local === undefined ? {} : { localStorage: local }),
+    ...(perTab === undefined ? {} : { sessionStorage: perTab }),
     ...(announce === undefined ? {} : { announce }),
   });
   return session;

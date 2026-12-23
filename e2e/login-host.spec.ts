@@ -14,9 +14,9 @@ const ACCOUNT = `Account ${E2E_SUB.slice(0, 8)}`;
 const issuerOf = (origin: string): string => `${origin}/application/o/fc-coordinator/`;
 const b64url = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
 
-function idToken(origin: string, nonce?: string): string {
+function idToken(origin: string, nonce?: string, sub = E2E_SUB): string {
   const now = Math.floor(Date.now() / 1000);
-  const claims = { iss: issuerOf(origin), aud: 'fc-coordinator', sub: E2E_SUB, nonce, iat: now, exp: now + 3600 };
+  const claims = { iss: issuerOf(origin), aud: 'fc-coordinator', sub, nonce, iat: now, exp: now + 3600 };
   return `${b64url({ alg: 'RS256', typ: 'JWT' })}.${b64url(claims)}.c2ln`;
 }
 
@@ -25,6 +25,8 @@ interface SignInServer {
   asked: string[];
   /** Whether the browser has a session on the new host; it starts with none. */
   session: boolean;
+  /** Whose session it is, when not the app's account's. */
+  sub?: string;
   /** Whether a refresh token is still good. */
   renews: boolean;
   /** A renewal is answered once this settles. */
@@ -35,6 +37,8 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
   const server: SignInServer = { asked: [], session: false, renews: true };
   let nonce = '';
   const html = (status: number, body: string) => ({ status, contentType: 'text/html', body: `<!doctype html><title>sign-in server</title>${body}` });
+  // a page that moves on, for the real server's redirect: Playwright cannot answer with a 302 in WebKit
+  const onTo = (to: string | null) => html(200, `<script>location.replace(${JSON.stringify(to)})</script>`);
   for (const origin of [NEW, OLD]) {
     await context.route(`${origin}/**`, async (route) => {
       const request = route.request();
@@ -46,7 +50,7 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
           const back = new URL(url.searchParams.get('redirect_uri')!);
           back.searchParams.set('code', 'code-1');
           back.searchParams.set('state', url.searchParams.get('state')!);
-          if (server.session) return route.fulfill({ status: 302, headers: { location: back.href } });
+          if (server.session) return route.fulfill(onTo(back.href));
           server.session = true;
           return route.fulfill(html(200, `<h1>Welcome back</h1><a href="${back.href.replace(/&/g, '&amp;')}">Log in</a>`));
         }
@@ -64,13 +68,13 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
               token_type: 'Bearer',
               expires_in: 3600,
               refresh_token: 'rt-new',
-              id_token: idToken(url.origin, renewal ? undefined : nonce),
+              id_token: idToken(url.origin, renewal ? undefined : nonce, renewal ? undefined : server.sub),
               scope: 'openid profile email offline_access',
             }),
           });
         }
         case '/flows/-/cancel/':
-          return route.fulfill(html(200, `<script>location.replace(${JSON.stringify(url.searchParams.get('next'))})</script>`));
+          return route.fulfill(onTo(url.searchParams.get('next')));
         case '/application/o/fc-coordinator/end-session/': {
           const hint = url.searchParams.get('id_token_hint');
           const back = url.searchParams.get('post_logout_redirect_uri');
@@ -78,7 +82,7 @@ async function routeSignInServer(context: BrowserContext): Promise<SignInServer>
           if (hint !== null && iss !== issuerOf(url.origin)) return route.fulfill(html(400, '<h1>id_token_hint_decode_failed</h1>'));
           if (back !== null && hint === null) return route.fulfill(html(400, '<h1>id_token_hint_missing</h1>'));
           server.session = false;
-          if (back !== null) return route.fulfill({ status: 302, headers: { location: back } });
+          if (back !== null) return route.fulfill(onTo(back));
           return route.fulfill(html(200, '<h1>You are signed out</h1>'));
         }
         case '/if/flow/fc-password-change/':
@@ -113,6 +117,26 @@ function storedTokens(page: Page): Promise<{ refreshToken?: string; idToken?: st
       db.close();
     }
   }, E2E_SUB);
+}
+
+/** The accounts whose tokens the device holds. */
+function tokenHolders(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('fc-mobile');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      return await new Promise<string[]>((resolve, reject) => {
+        const req = db.transaction('auth').objectStore('auth').getAllKeys();
+        req.onsuccess = () => resolve(req.result.map(String).filter((k) => k.startsWith('tokens:')).map((k) => k.slice('tokens:'.length)));
+        req.onerror = () => reject(req.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
 }
 
 const issuerIn = (token: string | undefined): unknown =>
@@ -173,6 +197,90 @@ test('a sign-out that waits for a slow renewal shows the loading page, never a c
   }
   answer();
   await expect.poll(() => server.asked.at(-1), { timeout: 15_000 }).toBe(`GET ${NEW} /application/o/fc-coordinator/end-session/`);
+});
+
+test('a sign-out whose picture clear is slow shows the loading page as well', async ({ page, context }) => {
+  await stubOffMachine(context);
+  const server = await routeSignInServer(context);
+  await context.addInitScript(() => {
+    const del = CacheStorage.prototype.delete;
+    CacheStorage.prototype.delete = async function (this: CacheStorage, name: string) {
+      await new Promise((r) => setTimeout(r, 3_000));
+      return del.call(this, name);
+    };
+  });
+  await seedSignedIn(page, { refreshToken: 'rt-new', idToken: idToken(NEW) });
+  await page.goto('/profile');
+  await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
+  await signOut(page);
+  await expect(page.locator('.skeleton-shelves')).toBeVisible({ timeout: 1_000 });
+  // the false error came 2 s after the press
+  for (const until = Date.now() + 2_600; Date.now() < until; await page.waitForTimeout(100)) {
+    expect(await page.getByText("Couldn't load your collection").count()).toBe(0);
+    expect(server.asked).toEqual([]);
+  }
+  await expect.poll(() => server.asked.at(-1), { timeout: 15_000 }).toBe(`GET ${NEW} /application/o/fc-coordinator/end-session/`);
+});
+
+test('Sign Out while a renewal hangs: the app closed right after it opens signed out, with no token left', async ({ page, context }) => {
+  await stubOffMachine(context);
+  const server = await routeSignInServer(context);
+  server.renewalHeld = new Promise(() => undefined);
+  await seedSignedIn(page, { expiresAt: Date.now() - 60_000, refreshToken: 'rt-old', idToken: idToken(OLD) });
+  await page.goto('/profile');
+  await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => server.asked.at(-1), { timeout: 15_000 }).toBe(`POST ${NEW} /application/o/token/`);
+  const asked = server.asked.length;
+  await signOut(page);
+  await page.waitForTimeout(1_000);
+  // the renewal under way serves the sign-out: no second one
+  expect(server.asked).toHaveLength(asked);
+  await page.close();
+  const again = await context.newPage();
+  await again.goto('/profile');
+  await expect(again.getByRole('button', { name: 'Sign in' }).first()).toBeVisible({ timeout: 15_000 });
+  expect(await tokenHolders(again)).toEqual([]);
+  expect(server.asked).toHaveLength(asked);
+});
+
+test('a reload while the sign-out waits still ends the server’s session, once', async ({ page, context }) => {
+  await stubOffMachine(context);
+  const server = await routeSignInServer(context);
+  server.session = true;
+  server.renewalHeld = new Promise(() => undefined);
+  await seedSignedIn(page, { refreshToken: 'rt-old', idToken: idToken(OLD) });
+  await page.goto('/profile');
+  await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
+  await signOut(page);
+  await expect.poll(() => server.asked, { timeout: 15_000 }).toEqual([`POST ${NEW} /application/o/token/`]);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'You are signed out' })).toBeVisible({ timeout: 15_000 });
+  expect(server.session).toBe(false);
+  await page.goto('/profile');
+  await expect(page.getByRole('button', { name: 'Sign in' }).first()).toBeVisible({ timeout: 15_000 });
+  expect(server.asked.filter((a) => a.endsWith('/end-session/'))).toHaveLength(1);
+});
+
+test('another person’s session answers Two-Factor: the app is theirs, and only their tokens are on the device', async ({ page, context }) => {
+  await stubOffMachine(context);
+  const server = await routeSignInServer(context);
+  server.session = true;
+  server.sub = '7c4d2e90-1b3a-4f5e-8d6c-9a0b1c2d3e4f';
+  await seedSignedIn(page, { refreshToken: 'rt-a', idToken: idToken(NEW) });
+  await page.goto('/profile');
+  await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Two-Factor Authentication', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'User settings' })).toBeVisible({ timeout: 15_000 });
+  await page.goto('/profile');
+  await expect(page.getByText(`Account ${server.sub.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
+  expect(await tokenHolders(page)).toEqual([server.sub]);
+  const app = new URL(page.url()).origin;
+  await signOut(page);
+  await expect.poll(() => server.asked.at(-1), { timeout: 15_000 }).toBe(`GET ${NEW} /application/o/fc-coordinator/end-session/`);
+  await page.waitForURL(`${app}/`, { timeout: 15_000 });
+  await page.goto('/profile');
+  await expect(page.getByRole('button', { name: 'Sign in' }).first()).toBeVisible({ timeout: 15_000 });
+  expect(await tokenHolders(page)).toEqual([]);
 });
 
 test('sign-out when the renewal is refused ends on the server’s signed-out page, not an error', async ({ page, context }) => {

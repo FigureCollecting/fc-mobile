@@ -42,6 +42,7 @@ describe('every place the app keeps something is known to the account policy', (
       'app.tsx ONBOARDING_KEY', // the device's
       'auth/diagIds.ts DIAG_IDS_CLEAR_KEY', // the device's
       'auth/diagIds.ts DIAG_IDS_KEY', // the device's
+      'auth/session.ts SIGN_OUT_OWED', // the browser tab's own (sessionStorage): the server's sign-out is still to come, for nobody named
       'components/display/casePrefs.ts CASE_PREFS_KEY', // the device's look
       'dev-fixtures/fixtures.ts FIXTURE_MODE_KEY', // development only
       'hooks/useFigureListParams.ts key', // the device's layout and density

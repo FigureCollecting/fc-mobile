@@ -7,6 +7,7 @@ import { ACCOUNT_EPOCH_KEY } from '../../local/accountWrites';
 import type { LocalDb } from '../../storage/localDb';
 import { runTxWithin } from '../../storage/tx';
 import type { AuthSession, AuthStatus } from '../session';
+import { AuthStore } from '../store';
 import { IDP_ORIGIN, SUB_A, SUB_B } from './fakes';
 import { World, compareInit, compareUrl, type TabOptions } from './world';
 
@@ -343,7 +344,10 @@ it('another window takes the store right after the tokens’ delete: the sign-ou
       }),
   });
   hold = await otherWindow(d.world);
-  expect(await within(d.page.signOut(), 9_000)).toBe('done');
+  const out = d.page.signOut();
+  // at once, not behind the clean-up: this page may be closed any moment
+  await vi.waitFor(() => expect({ revoked: d.world.idp.revocations.length, told: d.told() }).toEqual({ revoked: 1, told: 1 }), { timeout: 1_500 });
+  expect(await within(out, 9_000)).toBe('done');
   expect(held).toBeDefined();
   expect(d.told()).toBe(1);
   expect(d.world.navigations).toHaveLength(1);
@@ -351,6 +355,70 @@ it('another window takes the store right after the tokens’ delete: the sign-ou
   held!.release();
   await held!.released;
   await vi.waitFor(async () => expect(await tokenRows(d.world)).toEqual([]));
+}, 20_000);
+
+it.each(['this page', 'another window'])('a current account whose tokens are gone is nobody: %s asks nothing and keeps nothing for it', async (where) => {
+  let left = false;
+  // the tokens go, the current account's row stays: refused here, for as long as the test wants it to stand
+  const d = await device({ db: async (open) => refusing(await open(), (key) => left && key === 'current') });
+  const other = d.tab();
+  await other.boot();
+  left = true;
+  const caller = where === 'this page' ? d.page : other;
+  await d.page.signOut();
+  const db = await d.world.inspect();
+  expect(await db.get('auth', 'current')).toEqual({ sub: SUB_A });
+  await db.clear('device_key');
+  const before = d.world.net.sent.length;
+  await expect(caller.fetch(compareUrl, compareInit())).rejects.toMatchObject({ name: 'AuthRequiredError' });
+  await expect(caller.deviceKey(false)).rejects.toMatchObject({ name: 'AuthRequiredError' });
+  expect(caller.sub()).toBeUndefined();
+  expect(await db.count('device_key')).toBe(0);
+  expect(d.world.net.sent.slice(before).map((r) => r.url)).toEqual([]);
+  db.close();
+  // and the next sign-in in this page is as ever
+  left = false;
+  await d.world.signIn(d.tab(), SUB_A);
+  expect(await tokenRows(d.world)).toEqual(['current', `tokens:${SUB_A}`]);
+}, 20_000);
+
+it.each<[string, (page: AuthSession) => Promise<unknown>]>([
+  ['a request', (page) => page.fetch(compareUrl, compareInit())],
+  ['a device key', (page) => page.deviceKey(false)],
+])('safeguard: a read that answers late, after the sign-out, does not bring the person back (%s)', async (_, call) => {
+  const d = await device();
+  const db = await d.world.inspect();
+  await db.clear('device_key');
+  // it has read who is signed in, and goes on only once the sign-out is over
+  let goOn!: () => void;
+  const gate = new Promise<void>((r) => (goOn = r));
+  let read!: () => void;
+  const hasRead = new Promise<void>((r) => (read = r));
+  const ask = AuthStore.prototype.getCurrentSub;
+  const late = vi.spyOn(AuthStore.prototype, 'getCurrentSub').mockImplementationOnce(async function (this: AuthStore) {
+    const sub = await ask.call(this);
+    read();
+    await gate;
+    return sub;
+  });
+  try {
+    const before = d.world.net.sent.length;
+    const asked = call(d.page).then(
+      () => 'answered',
+      (e: unknown) => (e as Error).name,
+    );
+    await hasRead;
+    await d.page.signOut();
+    goOn();
+    expect(await asked).toBe('AuthRequiredError');
+    expect(d.page.sub()).toBeUndefined();
+    expect(d.page.status.value).toBe('signed-out');
+    expect(await db.count('device_key')).toBe(0);
+    expect(d.world.net.sent.slice(before).filter((r) => r.url.includes('/api/'))).toEqual([]);
+  } finally {
+    late.mockRestore();
+    db.close();
+  }
 }, 20_000);
 
 it('a picture clear that ends after somebody signed in in another window leaves the pictures theirs', async () => {

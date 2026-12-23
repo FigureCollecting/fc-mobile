@@ -54,6 +54,8 @@ export interface AuthSessionDeps {
   localStorage?: Storage;
   /** This browser tab's own storage, which a reload keeps: whether its sign-out still owes the server's (SIGN_OUT_OWED). */
   sessionStorage?: Storage;
+  /** Whether this document was loaded by a reload: only then does it take up a sign-out still owed. */
+  reloaded?: boolean;
   /** SHOWC-U6a F1: tells every other page of the app that the account changed here (a sign-out, a sign-in): they reload. */
   announce?: () => void;
 }
@@ -161,8 +163,8 @@ export class AuthSession implements DpopCredentials {
       return this.gate.settle(ticket, 'reload-required');
     }
     if (status === 'reload-required' || this.signingOut !== undefined || !this.owesSignOut()) return status;
-    if (status !== 'signed-out') {
-      // somebody signed in in another window since
+    if (status !== 'signed-out' || this.deps.reloaded !== true) {
+      // somebody signed in in another window since, or the sign-out itself came here as it could not reach the server
       this.oweSignOut(false);
       return status;
     }
@@ -174,7 +176,7 @@ export class AuthSession implements DpopCredentials {
   /**
    * The server's half of a sign-out this tab was reloaded out of. The ID token went with the account, so it ends on the
    * server's own page. A server out of reach is not navigated to (the browser would show its error page): the page stays
-   * in the app, able to sign in, and its next load tries again.
+   * in the app, able to sign in, and its next reload tries again.
    */
   private async resumeSignOut(ticket: Ticket): Promise<void> {
     this.gate.settle(ticket, 'loading');
@@ -353,7 +355,9 @@ export class AuthSession implements DpopCredentials {
     // SHOWC-U6a F1: the other pages still showing this account reload, so they show and keep nothing more of it
     this.deps.announce?.();
     const target = await this.signOutTarget(tokens, renewal);
-    this.oweSignOut(false);
+    // Kept when the page stays on the app: a reload makes the browser fail the renewal, and this page, about to go,
+    // cannot tell that from a server out of reach. The next document drops it unless it is that reload (boot).
+    if (target !== postLogoutUriFor(this.deps.origin)) this.oweSignOut(false);
     this.gate.settle(ticket, 'signed-out');
     this.deps.navigate(target);
   }

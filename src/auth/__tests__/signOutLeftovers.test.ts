@@ -51,13 +51,17 @@ async function expectNoToken(world: World): Promise<void> {
   expect(JSON.stringify(await rows(world))).not.toMatch(/"rt-\d|"at-\d|eyJ|refreshToken|accessToken|idToken/);
 }
 
-/** Holds every renewal on the new host until release(); `asked` resolves as the first one arrives. */
-function holdRenewals(world: World): { release: () => void; asked: Promise<void>; count: () => number } {
+/** Holds every renewal on the new host until release(), or fail() as the network does; `asked` resolves as the first one arrives. */
+function holdRenewals(world: World): { release: () => void; fail: () => void; asked: Promise<void>; count: () => number } {
   const idp = world.idp.handler;
   let release!: () => void;
+  let fail!: () => void;
   let arrived!: () => void;
   let n = 0;
-  const gate = new Promise<void>((r) => (release = r));
+  const gate = new Promise<void>((resolve, reject) => {
+    release = resolve;
+    fail = () => reject(new TypeError('Failed to fetch'));
+  });
   const asked = new Promise<void>((r) => (arrived = r));
   world.net.route(NEW, async (req) => {
     if ((await req.clone().text()).includes('grant_type=refresh_token')) {
@@ -67,7 +71,7 @@ function holdRenewals(world: World): { release: () => void; asked: Promise<void>
     }
     return idp(req);
   });
-  return { release, asked, count: () => n };
+  return { release, fail, asked, count: () => n };
 }
 
 /** Where the browser ends up, as Authentik 2026.8.7 answers an end-session. */
@@ -432,15 +436,37 @@ describe('R4: a reload while the sign-out still waits', () => {
     await page.start();
     const held = holdRenewals(world);
     world.navigations.length = 0;
-    void page.signOut();
+    const out = page.signOut();
     await held.asked;
-    return { world, sessionStorage };
+    const reload = (): AuthSession => newBuild(world, { sessionStorage, reloaded: true });
+    return { world, sessionStorage, reload, held, out };
   }
 
+  it('also when the browser, as it reloads, first fails the renewal of the page it drops', async () => {
+    const { world, reload, held, out } = await reloadedMidway();
+    held.fail();
+    await out;
+    // what the dropped page still asks for goes nowhere: the reload is under way
+    expect(world.navigations.splice(0)).toEqual([`${APP_ORIGIN}/`]);
+    expect(await reload().boot()).toBe('signed-out');
+    expect(world.navigations.map(answers)).toEqual(['server page']);
+  });
+
+  it('a sign-out that came back to the app by itself, the server out of reach, is over: nothing is taken up later', async () => {
+    const { world, sessionStorage, reload, held, out } = await reloadedMidway();
+    held.fail();
+    await out;
+    expect(world.navigations.splice(0)).toEqual([`${APP_ORIGIN}/`]);
+    expect(await newBuild(world, { sessionStorage }).boot()).toBe('signed-out');
+    expect(sessionStorage.length).toBe(0);
+    await reload().boot();
+    expect(world.navigations).toEqual([]);
+  });
+
   it('still ends the server’s session, once', async () => {
-    const { world, sessionStorage } = await reloadedMidway();
+    const { world, sessionStorage, reload } = await reloadedMidway();
     expect(JSON.stringify([sessionStorage.length, sessionStorage.getItem(sessionStorage.key(0) ?? '')])).toBe('[1,"1"]');
-    const again = newBuild(world, { sessionStorage, localStorage: memoryStorage() });
+    const again = newBuild(world, { sessionStorage, reloaded: true, localStorage: memoryStorage() });
     const seen: AuthStatus[] = [];
     again.status.subscribe((s) => seen.push(s));
     await again.boot();
@@ -449,45 +475,44 @@ describe('R4: a reload while the sign-out still waits', () => {
     // it leaves: a Sign in pressed now would replace the sign-out
     await again.signIn('/');
     expect(world.navigations).toHaveLength(1);
-    // back in the app afterwards
-    expect(await newBuild(world, { sessionStorage }).boot()).toBe('signed-out');
+    // back in the app afterwards, reloaded as well
+    expect(await reload().boot()).toBe('signed-out');
     expect(world.navigations).toHaveLength(1);
   });
 
   it('is not taken up by another window, which the sign-out makes reload as well', async () => {
     const { world } = await reloadedMidway();
-    expect(await newBuild(world, { sessionStorage: memoryStorage() }).boot()).toBe('signed-out');
+    expect(await newBuild(world, { sessionStorage: memoryStorage(), reloaded: true }).boot()).toBe('signed-out');
     expect(world.navigations).toEqual([]);
   });
 
   it('with the server out of reach: stays in the app, signed out, able to sign in, and the next reload sends it', async () => {
-    const { world, sessionStorage } = await reloadedMidway();
+    const { world, reload } = await reloadedMidway();
     world.net.offline = true;
-    const offline = newBuild(world, { sessionStorage });
-    expect(await offline.boot()).toBe('signed-out');
+    expect(await reload().boot()).toBe('signed-out');
     expect(world.navigations).toEqual([]);
     world.net.offline = false;
-    expect(await newBuild(world, { sessionStorage }).boot()).toBe('signed-out');
+    expect(await reload().boot()).toBe('signed-out');
     expect(world.navigations.map(answers)).toEqual(['server page']);
   });
 
   it('a sign-in started instead settles it: nothing cuts into that sign-in', async () => {
-    const { world, sessionStorage } = await reloadedMidway();
+    const { world, reload } = await reloadedMidway();
     world.net.offline = true;
-    const page = newBuild(world, { sessionStorage });
+    const page = reload();
     await page.boot();
     world.net.offline = false;
     await page.signIn('/');
     expect(world.navigations.map((u) => new URL(u).pathname)).toEqual(['/application/o/authorize/']);
-    await newBuild(world, { sessionStorage }).boot();
+    await reload().boot();
     expect(world.navigations).toHaveLength(1);
   });
 
   it('is dropped once somebody signed in in another window', async () => {
-    const { world, sessionStorage } = await reloadedMidway();
+    const { world, sessionStorage, reload } = await reloadedMidway();
     await world.signIn(newBuild(world), SUB_B);
     world.navigations.length = 0;
-    expect(await newBuild(world, { sessionStorage }).boot()).toBe('signed-in');
+    expect(await reload().boot()).toBe('signed-in');
     expect(sessionStorage.length).toBe(0);
     expect(world.navigations).toEqual([]);
   });
@@ -500,14 +525,14 @@ describe('R4: a reload while the sign-out still waits', () => {
     await page.signOut();
     expect(sessionStorage.length).toBe(0);
     const left = world.navigations.length;
-    await newBuild(world, { sessionStorage }).boot();
+    await newBuild(world, { sessionStorage, reloaded: true }).boot();
     expect(world.navigations).toHaveLength(left);
   });
 
   it('an end-session endpoint the app may not leave for is not taken up', async () => {
     const { world, sessionStorage } = await reloadedMidway();
     const config = { ...oidcConfig(), endSessionEndpoint: 'https://elsewhere.test/end-session/' };
-    expect(await world.tab({ config, sessionStorage }).boot()).toBe('signed-out');
+    expect(await world.tab({ config, sessionStorage, reloaded: true }).boot()).toBe('signed-out');
     expect(world.navigations).toEqual([]);
     expect(sessionStorage.length).toBe(0);
   });

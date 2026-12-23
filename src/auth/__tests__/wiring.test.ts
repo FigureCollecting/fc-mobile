@@ -196,6 +196,25 @@ describe('browser wiring: SHOWC-U6a F1, the other pages of a sign-out or sign-in
   });
 });
 
+describe('browser wiring: a sign-out the tab still owes the sign-in server', () => {
+  const boot = async (type: string | undefined): Promise<string[]> => {
+    sessionStorage.setItem('fc-sign-out-owed', '1');
+    const assign = vi.fn();
+    const performance = type === undefined ? undefined : { getEntriesByType: () => [{ type }] };
+    const page = { location: { origin: APP_ORIGIN, assign }, fetch: vi.fn(async () => new Response()), indexedDB: new IDBFactory(), sessionStorage, performance };
+    expect(await createBrowserSession(page).boot()).toBe('signed-out');
+    expect(sessionStorage.getItem('fc-sign-out-owed')).toBeNull();
+    return assign.mock.calls.map(([url]) => new URL(url as string).pathname);
+  };
+
+  it('is taken up by a page the browser reloaded, and by no other', async () => {
+    expect(await boot('reload')).toEqual(['/flows/-/cancel/']);
+    expect(await boot('navigate')).toEqual([]);
+    expect(await boot('back_forward')).toEqual([]);
+    expect(await boot(undefined)).toEqual([]);
+  });
+});
+
 describe('browser wiring: the store closed by another page', () => {
   it('createBrowserSession reopens it on the next call instead of failing on the closed connection', async () => {
     const factory = new IDBFactory();

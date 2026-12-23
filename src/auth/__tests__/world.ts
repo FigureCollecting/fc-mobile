@@ -22,6 +22,8 @@ export interface TabOptions {
   localStorage?: Storage;
   /** The browser tab's sessionStorage: a reload of the page finds the same one. */
   sessionStorage?: Storage;
+  /** The page was loaded by a reload. */
+  reloaded?: boolean;
   /** Told when this tab changes the account (createBrowserSession tells the other pages). */
   announce?: () => void;
   /** The build's sign-in server; the fake IdP's own by default. */
@@ -73,6 +75,7 @@ export class World {
       ...(options.caches === undefined ? {} : { caches: options.caches, indexedDB: this.factory }),
       ...(options.localStorage === undefined ? {} : { localStorage: options.localStorage }),
       ...(options.sessionStorage === undefined ? {} : { sessionStorage: options.sessionStorage }),
+      ...(options.reloaded === undefined ? {} : { reloaded: options.reloaded }),
       ...(options.announce === undefined ? {} : { announce: options.announce }),
     });
     return tab;

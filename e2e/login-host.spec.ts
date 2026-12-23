@@ -274,8 +274,10 @@ test('another person’s session answers Two-Factor: the app is theirs, and only
   await page.goto('/profile');
   await expect(page.getByText(`Account ${server.sub.slice(0, 8)}`)).toBeVisible({ timeout: 15_000 });
   expect(await tokenHolders(page)).toEqual([server.sub]);
+  const app = new URL(page.url()).origin;
   await signOut(page);
   await expect.poll(() => server.asked.at(-1), { timeout: 15_000 }).toBe(`GET ${NEW} /application/o/fc-coordinator/end-session/`);
+  await page.waitForURL(`${app}/`, { timeout: 15_000 });
   await page.goto('/profile');
   await expect(page.getByRole('button', { name: 'Sign in' }).first()).toBeVisible({ timeout: 15_000 });
   expect(await tokenHolders(page)).toEqual([]);

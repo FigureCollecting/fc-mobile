@@ -27,7 +27,7 @@ import {
 import { createPkcePair, randomToken } from './pkce';
 import { applyAccountCachePolicy, dropImageBytes, holdLeftImages } from '../media/accountImages';
 import { holdKeptImages } from '../media/keptImages';
-import { withLimit } from '../storage/tx';
+import { isTimeout, withLimit } from '../storage/tx';
 import { moveAccountEpoch, readAccountEpoch, type AccountMove } from '../local/accountWrites';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
@@ -75,7 +75,6 @@ const DEVICE_STEP_MS = 3_000;
  * browser fail the renewal too, WebKit while the page still runs: leaving at once would take the reload's place.
  */
 const RELOAD_GRACE_MS = 1_000;
-const isTimeout = (err: unknown): boolean => (err as { name?: unknown } | null)?.name === 'TimeoutError';
 const timedOut = (err: NetworkError): boolean => isTimeout(err.cause);
 /**
  * Set in the tab's sessionStorage while its page is signed out here but has not left for the server's sign-out yet, so a

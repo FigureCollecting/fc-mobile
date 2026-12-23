@@ -7,7 +7,8 @@ vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
 
 import { CHANGE_PASSWORD_RETURN, TWO_FACTOR_RETURN } from '../../auth/config';
 import { Profile } from '../Profile';
-import { renderWithProviders } from '../../test/testUtils';
+import { ReloadRequiredError } from '../../auth/errors';
+import { flushAll, renderWithProviders } from '../../test/testUtils';
 import { localRig } from '../../local/__tests__/localHarness';
 import { seedFigures } from '../../local/__tests__/seedFigures';
 import { localSession } from '../../local/session';
@@ -129,11 +130,36 @@ describe('Profile page', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('says so when a sign-out failed, back on this page, until it is pressed again', async () => {
+  it('leaves a store of a newer build to the app’s own request for a reload', async () => {
+    const r = await localRig();
+    const user = userEvent.setup();
+    vi.mocked(r.session.signOut).mockRejectedValueOnce(new ReloadRequiredError());
+    const { currentPath } = renderWithProviders(<Profile />, { initialPath: '/profile' });
+    await user.click(screen.getByRole('button', { name: /sign out/i }));
+    const confirm = (await screen.findByText('Sign Out?')).closest('.sign-out-confirm') as HTMLElement;
+    await user.click(within(confirm).getByRole('button', { name: /^sign out$/i }));
+    await waitFor(() => expect(currentPath()).toBe('/'));
+    await flushAll();
+    expect(currentPath()).toBe('/');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      'the disk is full',
+      new Error('no space'),
+      'You are still signed in. This device could not delete your sign-in; it may be out of room. Free up some space, then press Sign Out again. Changes not synced yet may be lost.',
+    ],
+    [
+      'another window holds the store',
+      new DOMException('late', 'TimeoutError'),
+      'You are still signed in. Another window of the app is busy. Close other windows of the app, then press Sign Out again.',
+    ],
+  ])('says so when a sign-out failed (%s), back on this page, until it is pressed again', async (_, error, words) => {
     const r = await localRig();
     const user = userEvent.setup();
     let fail!: () => void;
-    vi.mocked(r.session.signOut).mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(new Error('no space')))));
+    vi.mocked(r.session.signOut).mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(error))));
     window.history.replaceState(null, '', '/profile');
     renderWithProviders(<Profile />, { initialPath: '/profile' });
     const press = async () => {
@@ -145,8 +171,7 @@ describe('Profile page', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     fail();
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('You are still signed in.');
-    expect(alert).toHaveTextContent('Free up some space on this device, close other windows of the app, then press Sign Out again.');
+    expect(alert.textContent).toBe(words);
     await press();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(r.session.signOut).toHaveBeenCalledTimes(2);

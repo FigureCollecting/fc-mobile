@@ -16,14 +16,16 @@ import { LEGACY_SCREENS_ENABLED } from '../config/features';
 import { APP_VERSION } from '../config/version';
 import { Style } from '../styles/Style';
 import { CHANGE_PASSWORD_RETURN, TWO_FACTOR_RETURN } from '../auth/config';
+import { ReloadRequiredError } from '../auth/errors';
+import { isTimeout } from '../storage/tx';
 
 /** To a page of the sign-in server by way of a sign-in; /callback goes on to it. */
 const openAccountPage = (returnTo: string): void => {
   void localSession.peek()?.signIn(returnTo).catch(() => undefined);
 };
 
-/** The last Sign Out failed and this browser is still signed in. Kept outside the page: a Sign Out leaves it at once. */
-const signOutFailed = signal(false);
+/** Why the last Sign Out failed, this browser still being signed in. Kept outside the page: a Sign Out leaves it at once. */
+const signOutFailed = signal<'busy' | 'full' | undefined>(undefined);
 
 /** Chevron icon for list items */
 function ChevronRight() {
@@ -65,13 +67,15 @@ export function Profile() {
 
   const handleSignOut = useCallback(() => {
     // Signs out at Authentik; this user's local data stays on the device, partitioned by subject.
-    signOutFailed.value = false;
+    signOutFailed.value = undefined;
     void localSession
       .peek()
       ?.signOut()
-      .catch(() => {
-        // it fails only while the sign-in is still on the device: back here, where it says so
-        signOutFailed.value = true;
+      .catch((err: unknown) => {
+        // the app asks for its reload by itself
+        if (err instanceof ReloadRequiredError) return;
+        // else it fails only while the sign-in is still on the device: back here, where it says so
+        signOutFailed.value = isTimeout(err) ? 'busy' : 'full';
         setLocation('/profile');
       });
     clearCache().catch(() => {});
@@ -80,10 +84,12 @@ export function Profile() {
     setLocation('/');
   }, [queryClient, setLocation]);
 
-  const signOutNotice = signOutFailed.value && (
+  const signOutNotice = signOutFailed.value !== undefined && (
     <div class="profile__alert" role="alert">
-      <strong>You are still signed in.</strong> Sign Out could not remove your sign-in from this device. Free up some space on this
-      device, close other windows of the app, then press Sign Out again.
+      <strong>You are still signed in.</strong>{' '}
+      {signOutFailed.value === 'busy'
+        ? 'Another window of the app is busy. Close other windows of the app, then press Sign Out again.'
+        : 'This device could not delete your sign-in; it may be out of room. Free up some space, then press Sign Out again. Changes not synced yet may be lost.'}
     </div>
   );
 
@@ -92,7 +98,6 @@ export function Profile() {
     return (
       <div class="page-profile">
         <Header title="Profile" />
-        {signOutNotice}
         <div class="profile__centered">
           <div class="profile__avatar profile__avatar--placeholder">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--text-tertiary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">

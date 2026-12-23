@@ -41,14 +41,13 @@ export async function runTx<S extends StoreNames<LocalDbSchema>[], T>(
   }
 }
 
-/** `work`, or a TimeoutError once `ms` have passed: first `onLate` runs. What `work` does later is its own business. */
-export async function withLimit<T>(work: Promise<T>, ms: number, onLate?: () => void): Promise<T> {
+export const isTimeout = (err: unknown): boolean => (err as { name?: unknown } | null)?.name === 'TimeoutError';
+
+/** `work`, or a TimeoutError once `ms` have passed. What `work` does later is its own business. */
+export async function withLimit<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      onLate?.();
-      reject(new DOMException(`not done in ${ms} ms`, 'TimeoutError'));
-    }, ms);
+    timer = setTimeout(() => reject(new DOMException(`not done in ${ms} ms`, 'TimeoutError')), ms);
   });
   try {
     return await Promise.race([work, late]);
@@ -60,8 +59,9 @@ export async function withLimit<T>(work: Promise<T>, ms: number, onLate?: () => 
 /**
  * runTx with a limit. Out of time (another window holds the store) the transaction is aborted, so none of it lands after
  * the caller was told it failed. The abort's own event is not waited for: WebKit sends none while another window holds on.
+ * One that can no longer be aborted is being committed: its real end counts, waited for once more as long.
  */
-export function runTxWithin<S extends StoreNames<LocalDbSchema>[], T>(
+export async function runTxWithin<S extends StoreNames<LocalDbSchema>[], T>(
   db: LocalDb,
   stores: S,
   ms: number,
@@ -72,13 +72,17 @@ export function runTxWithin<S extends StoreNames<LocalDbSchema>[], T>(
     open = tx;
     return fn(tx);
   });
-  return withLimit(work, ms, () => {
+  try {
+    return await withLimit(work, ms);
+  } catch (err) {
+    if (!isTimeout(err)) throw err;
     try {
       open?.abort();
     } catch {
-      // Already committing: too late to take back.
+      return withLimit(work, ms);
     }
-  });
+    throw err;
+  }
 }
 
 export type ReadTx<S extends StoreNames<LocalDbSchema>[]> = IDBPTransaction<LocalDbSchema, S, 'readonly'>;

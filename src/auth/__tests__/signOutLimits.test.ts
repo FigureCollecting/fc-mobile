@@ -5,6 +5,7 @@ import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
 import { holdKeptImages, OWNED_MEDIA_CACHE } from '../../media/keptImages';
 import { ACCOUNT_EPOCH_KEY } from '../../local/accountWrites';
 import type { LocalDb } from '../../storage/localDb';
+import { runTxWithin } from '../../storage/tx';
 import type { AuthSession, AuthStatus } from '../session';
 import { IDP_ORIGIN, SUB_A, SUB_B } from './fakes';
 import { World, compareInit, compareUrl, type TabOptions } from './world';
@@ -264,6 +265,101 @@ describe('the disk is full', () => {
     expect(await within(d.page.signOut(), 6_000)).toBe('failed');
     expect(d.page.status.value).toBe('signed-in');
   }, 20_000);
+});
+
+/** A store that refuses some deletes: `refuses(key, nth)` is asked with the key and which delete of its transaction it is. */
+function refusing(db: LocalDb, refuses: (key: string, nth: number) => boolean): LocalDb {
+  return new Proxy(db, {
+    get(t, prop) {
+      const value: unknown = Reflect.get(t, prop, t);
+      if (typeof value !== 'function') return value;
+      if (prop !== 'transaction') return value.bind(t) as unknown;
+      return (...a: unknown[]) => {
+        let n = 0;
+        const tx = value.apply(t, a) as object;
+        return new Proxy(tx, {
+          get(x, p) {
+            const v: unknown = Reflect.get(x, p, x);
+            if (p !== 'objectStore') return typeof v === 'function' ? (v.bind(x) as unknown) : v;
+            return (...names: unknown[]) =>
+              new Proxy((v as (...n: unknown[]) => object).apply(x, names), {
+                get(s, q) {
+                  const w: unknown = Reflect.get(s, q, s);
+                  if (typeof w !== 'function') return w;
+                  if (q !== 'delete') return w.bind(s) as unknown;
+                  return (key: unknown) => {
+                    n += 1;
+                    return refuses(String(key), n) ? Promise.reject(new DOMException('no space', 'QuotaExceededError')) : (w.call(s, key) as unknown);
+                  };
+                },
+              });
+          },
+        });
+      };
+    },
+  });
+}
+
+describe('one small delete still fits on the full disk', () => {
+  it('several in one transaction do not: the tokens go all the same, with a row of somebody else’s', async () => {
+    const d = await device({ db: async (open) => refusing(await open(), (_, nth) => nth > 1) });
+    const db = await d.world.inspect();
+    await db.put('auth', { ...((await db.get('auth', `tokens:${SUB_A}`)) as object), sub: SUB_B } as never, `tokens:${SUB_B}`);
+    db.close();
+    await d.page.signOut();
+    expect(await tokenRows(d.world)).toEqual([]);
+    expect(d.page.status.value).toBe('signed-out');
+  });
+
+  it('only the first gets through: that is a sign-out, and the next start does the rest', async () => {
+    const d = await device({ db: async (open) => refusing(await open(), (key) => key === 'current') });
+    await d.page.signOut();
+    expect(await tokenRows(d.world)).toEqual(['current']);
+    expect(d.page.status.value).toBe('signed-out');
+    expect(d.told()).toBe(1);
+    expect(d.world.navigations).toHaveLength(1);
+    const next = d.tab();
+    expect(await next.boot()).toBe('signed-out');
+    await vi.waitFor(async () => expect(await tokenRows(d.world)).toEqual([]));
+  });
+});
+
+it('a picture clear that ends after somebody signed in in another window leaves the pictures theirs', async () => {
+  const d = await device();
+  let clear!: () => void;
+  const gate = new Promise<void>((r) => (clear = r));
+  const del = d.caches.delete.bind(d.caches);
+  d.caches.delete = async (name) => {
+    await gate;
+    return del(name);
+  };
+  const out = d.page.signOut();
+  await vi.waitFor(() => expect(d.told()).toBe(1));
+  await d.world.signIn(d.tab({ caches: fakeCaches() }), SUB_B);
+  clear();
+  await out;
+  await wait(50);
+  const db = await d.world.inspect();
+  expect(await db.get('auth', 'images')).toEqual({ sub: SUB_B });
+  db.close();
+}, 20_000);
+
+describe('runTxWithin', () => {
+  const dbOf = (tx: object): LocalDb => ({ transaction: () => tx }) as unknown as LocalDb;
+
+  it('a transaction that can no longer be aborted is being committed: its real end counts', async () => {
+    const abort = vi.fn(() => {
+      throw new DOMException('committing', 'InvalidStateError');
+    });
+    expect(await runTxWithin(dbOf({ done: wait(60), abort }), ['auth'], 40, async () => 'gone')).toBe('gone');
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
+
+  it('says it ran out of time when the abort’s own event never comes', async () => {
+    const abort = vi.fn();
+    await expect(runTxWithin(dbOf({ done: never(), abort }), ['auth'], 20, async () => 'gone')).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('left over from the review of #208', () => {

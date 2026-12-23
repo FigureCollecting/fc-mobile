@@ -96,23 +96,27 @@ export class AuthStore {
   }
 
   /**
-   * Nobody is signed in from here, and no token of anyone is left. Returns what the current account held. It writes
-   * nothing, only deletes. Rejects, with everything still there, when it is not done in `ms`.
+   * Nobody is signed in from here. Returns the tokens the current account held. Their row goes first, alone in its
+   * transaction: on a full disk Chromium commits one small delete where it refuses several together. That one decides:
+   * it rejects, with everything still there, when it fails or is not done in `ms`; the rest is left to a later start
+   * when it fails.
    */
-  takeSignedIn(ms: number): Promise<TokenRecord | undefined> {
-    return runTxWithin(this.db, ['auth'], ms, async (tx) => {
+  async takeSignedIn(ms: number): Promise<TokenRecord | undefined> {
+    const tokens = await runTxWithin(this.db, ['auth'], ms, async (tx) => {
       const auth = tx.objectStore('auth');
-      const sub = ((await auth.get(CURRENT)) as { sub: string } | undefined)?.sub;
-      const tokens = sub === undefined ? undefined : ((await auth.get(tokensKey(sub))) as TokenRecord | undefined);
-      await deleteTokenRows(auth);
-      await auth.delete(CURRENT);
-      return tokens;
+      const key = ownTokens(await auth.get(CURRENT));
+      const held = key === undefined ? undefined : ((await auth.get(key)) as TokenRecord | undefined);
+      if (key !== undefined && held !== undefined) await auth.delete(key);
+      return held;
     });
+    await this.dropStrayTokens(ms).catch(() => undefined);
+    return tokens;
   }
 
   /**
-   * Delete the token rows of everyone but the current account, each in a transaction of its own of `ms` at most. It only
-   * reads when there is none: a write waits for every other window's transaction, and this page's reads wait behind it.
+   * Delete a current account that has no tokens, and the token rows of everyone else, each in a transaction of its own of
+   * `ms` at most. It only reads when there is none: a write waits for every other window's transaction, and this page's
+   * reads wait behind it.
    */
   async dropStrayTokens(ms: number): Promise<void> {
     const { keys, held } = await readTx(this.db, ['auth'], async (tx) => {
@@ -120,8 +124,15 @@ export class AuthStore {
       const [keys, held] = await Promise.all([auth.getAllKeys(), auth.get(CURRENT)]);
       return { keys: keys.map(String), held: held as { sub: string } | undefined };
     });
+    const own = ownTokens(held);
+    if (own !== undefined && !keys.includes(own)) {
+      await runTxWithin(this.db, ['auth'], ms, async (tx) => {
+        const auth = tx.objectStore('auth');
+        if (ownTokens(await auth.get(CURRENT)) === own && (await auth.get(own)) === undefined) await auth.delete(CURRENT);
+      });
+    }
     for (const key of keys) {
-      if (!key.startsWith(tokensKey('')) || key === ownTokens(held)) continue;
+      if (!key.startsWith(tokensKey('')) || key === own) continue;
       await runTxWithin(this.db, ['auth'], ms, async (tx) => {
         const auth = tx.objectStore('auth');
         // read again: that person may have signed in meanwhile
@@ -156,8 +167,14 @@ export class AuthStore {
     return ((await this.db.get('auth', IMAGES)) as { sub: string | null } | undefined)?.sub;
   }
 
+  /** `null` (nobody's) is not recorded over an account signed in meanwhile: a sign-out's clear can end that late. */
   async setImagesOwner(sub: string | null): Promise<void> {
-    await this.db.put('auth', { sub }, IMAGES);
+    await runTx(this.db, ['auth'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      const own = sub === null ? ownTokens(await auth.get(CURRENT)) : undefined;
+      if (own !== undefined && (await auth.get(own)) !== undefined) return;
+      await auth.put({ sub }, IMAGES);
+    });
   }
 
   async getDeviceKey(sub: string): Promise<DeviceKeyRecord | undefined> {

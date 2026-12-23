@@ -2,7 +2,7 @@
 // pictures to delete, and when the tokens could not be removed it says so instead of claiming a sign-out.
 import { describe, expect, it, vi } from 'vitest';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
-import { OWNED_MEDIA_CACHE } from '../../media/keptImages';
+import { holdKeptImages, OWNED_MEDIA_CACHE } from '../../media/keptImages';
 import { ACCOUNT_EPOCH_KEY } from '../../local/accountWrites';
 import type { LocalDb } from '../../storage/localDb';
 import type { AuthSession, AuthStatus } from '../session';
@@ -170,17 +170,21 @@ describe('every wait of Sign Out has a limit', () => {
       await gate;
       return del(name);
     };
+    d.caches.has = () => never();
     const page = d.tab();
-    void page.boot();
+    const boot = page.boot();
     const seen: AuthStatus[] = [];
     page.status.subscribe((s) => seen.push(s));
     expect(await within(page.signOut(), 9_000)).toBe('done');
     clear();
-    await wait(50);
+    // the start gives up on the pictures too, after the tokens are gone
+    expect(await within(boot, 6_000)).toBe('done');
     expect(await tokenRows(d.world)).toEqual([]);
+    expect(seen).not.toContain('signed-in');
     expect(page.status.value).toBe('signed-out');
     expect(page.sub()).toBeUndefined();
-  }, 20_000);
+    holdKeptImages(false);
+  }, 30_000);
 });
 
 describe('the disk is full', () => {

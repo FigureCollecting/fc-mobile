@@ -146,7 +146,7 @@ export class AuthSession implements DpopCredentials {
         // What an earlier build's sign-out left, or one whose clear failed or was cut off, goes before the page shows
         // anything; a phone recorded as nobody's keeps what it holds.
         await this.imagesFor(store, null).catch(() => undefined);
-        return this.tokensTaken ? this.status.peek() : this.gate.settle(ticket, 'signed-out');
+        return this.gate.settle(ticket, 'signed-out');
       }
       // Images an earlier build kept carry no owner: forgotten before the page shows anything as signed in. A clear that
       // fails, or does not end, never locks the account out: the page does without the kept images, and the next start

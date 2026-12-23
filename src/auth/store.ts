@@ -2,7 +2,7 @@
 // in-flight login (keyed by state), tokens per sub and the current sub; the
 // `device_key` store holds one key per sub.
 import type { LocalDb } from '../storage/localDb';
-import { readTx, runTx, runTxWithin } from '../storage/tx';
+import { readTx, runTx, runTxWithin, withLimit } from '../storage/tx';
 import type { DeviceKeyRecord } from './deviceKey';
 
 export interface PendingLogin {
@@ -109,7 +109,8 @@ export class AuthStore {
       if (key !== undefined && held !== undefined) await auth.delete(key);
       return held;
     });
-    await this.dropStrayTokens(ms).catch(() => undefined);
+    // limited as a whole, its first read as well; one that ends later checks each row again before it deletes it
+    await withLimit(this.dropStrayTokens(ms), ms).catch(() => undefined);
     return tokens;
   }
 

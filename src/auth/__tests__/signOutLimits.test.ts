@@ -41,23 +41,30 @@ const within = (p: Promise<unknown>, ms: number): Promise<string> =>
 
 /** Another window's transaction on the auth store, kept open until release(). A readonly one lets reads through, no write. */
 async function holdStore(world: World, mode: 'readonly' | 'readwrite' = 'readwrite'): Promise<{ release: () => void; released: Promise<void> }> {
+  return (await otherWindow(world))(mode);
+}
+
+/** The same, the other window open already: it asks for the store at the very moment of the call. */
+async function otherWindow(world: World): Promise<(mode: 'readonly' | 'readwrite') => { release: () => void; released: Promise<void> }> {
   const raw = await new Promise<IDBDatabase>((resolve) => {
     const req = world.factory.open('fc-mobile');
     req.onsuccess = () => resolve(req.result);
   });
-  const tx = raw.transaction('auth', mode);
-  let holding = true;
-  const again = (): void => {
-    if (holding) tx.objectStore('auth').get('current').onsuccess = again;
-  };
-  again();
-  const released = new Promise<void>((resolve) => {
-    tx.oncomplete = () => {
-      raw.close();
-      resolve();
+  return (mode) => {
+    const tx = raw.transaction('auth', mode);
+    let holding = true;
+    const again = (): void => {
+      if (holding) tx.objectStore('auth').get('current').onsuccess = again;
     };
-  });
-  return { release: () => (holding = false), released };
+    again();
+    const released = new Promise<void>((resolve) => {
+      tx.oncomplete = () => {
+        raw.close();
+        resolve();
+      };
+    });
+    return { release: () => (holding = false), released };
+  };
 }
 
 /** The store of a full disk: a transaction that deletes a token row fails with `error()` while it returns one. */
@@ -323,6 +330,28 @@ describe('one small delete still fits on the full disk', () => {
     await vi.waitFor(async () => expect(await tokenRows(d.world)).toEqual([]));
   });
 });
+
+it('another window takes the store right after the tokens’ delete: the sign-out goes on, and the rest is cleaned up later', async () => {
+  let hold: Awaited<ReturnType<typeof otherWindow>> | undefined;
+  let held: ReturnType<NonNullable<typeof hold>> | undefined;
+  const d = await device({
+    db: async (open) =>
+      refusing(await open(), (key) => {
+        // asked for while that delete's transaction runs, so it is next in line, before anything else of the sign-out
+        if (key.startsWith('tokens:')) held ??= hold?.('readwrite');
+        return false;
+      }),
+  });
+  hold = await otherWindow(d.world);
+  expect(await within(d.page.signOut(), 9_000)).toBe('done');
+  expect(held).toBeDefined();
+  expect(d.told()).toBe(1);
+  expect(d.world.navigations).toHaveLength(1);
+  expect(d.page.status.value).toBe('signed-out');
+  held!.release();
+  await held!.released;
+  await vi.waitFor(async () => expect(await tokenRows(d.world)).toEqual([]));
+}, 20_000);
 
 it('a picture clear that ends after somebody signed in in another window leaves the pictures theirs', async () => {
   const d = await device();

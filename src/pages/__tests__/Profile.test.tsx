@@ -126,5 +126,29 @@ describe('Profile page', () => {
     const confirm = (await screen.findByText('Sign Out?')).closest('.sign-out-confirm') as HTMLElement;
     await user.click(within(confirm).getByRole('button', { name: /^sign out$/i }));
     await waitFor(() => expect(r.session.signOut).toHaveBeenCalled());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('says so when a sign-out failed, back on this page, until it is pressed again', async () => {
+    const r = await localRig();
+    const user = userEvent.setup();
+    let fail!: () => void;
+    vi.mocked(r.session.signOut).mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(new Error('no space')))));
+    window.history.replaceState(null, '', '/profile');
+    renderWithProviders(<Profile />, { initialPath: '/profile' });
+    const press = async () => {
+      await user.click(screen.getByRole('button', { name: /sign out/i }));
+      const confirm = (await screen.findByText('Sign Out?')).closest('.sign-out-confirm') as HTMLElement;
+      await user.click(within(confirm).getByRole('button', { name: /^sign out$/i }));
+    };
+    await press();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fail();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('You are still signed in.');
+    expect(alert).toHaveTextContent('Free up some space on this device, close other windows of the app, then press Sign Out again.');
+    await press();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(r.session.signOut).toHaveBeenCalledTimes(2);
   });
 });

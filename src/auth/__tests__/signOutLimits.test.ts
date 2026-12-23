@@ -1,0 +1,282 @@
+// Sign Out ends, one way or the other: every wait of it has a limit, a full disk does not keep the tokens while there are
+// pictures to delete, and when the tokens could not be removed it says so instead of claiming a sign-out.
+import { describe, expect, it, vi } from 'vitest';
+import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
+import { OWNED_MEDIA_CACHE } from '../../media/keptImages';
+import { ACCOUNT_EPOCH_KEY } from '../../local/accountWrites';
+import type { LocalDb } from '../../storage/localDb';
+import type { AuthSession, AuthStatus } from '../session';
+import { IDP_ORIGIN, SUB_A, SUB_B } from './fakes';
+import { World, compareInit, compareUrl, type TabOptions } from './world';
+
+const TEN_MIN = 600_000;
+const never = <T>(): Promise<T> => new Promise<T>(() => undefined);
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return {
+    get length() {
+      return m.size;
+    },
+    clear: () => m.clear(),
+    getItem: (k) => m.get(k) ?? null,
+    key: (i) => [...m.keys()][i] ?? null,
+    removeItem: (k) => void m.delete(k),
+    setItem: (k, v) => void m.set(k, String(v)),
+  };
+}
+
+async function tokenRows(world: World): Promise<string[]> {
+  const db = await world.inspect();
+  const keys = (await db.getAllKeys('auth')).map(String).filter((k) => k.startsWith('tokens:') || k === 'current');
+  db.close();
+  return keys;
+}
+
+/** How a promise ends within `ms`. */
+const within = (p: Promise<unknown>, ms: number): Promise<string> =>
+  Promise.race([p.then(() => 'done', () => 'failed'), wait(ms).then(() => 'STILL WAITING')]);
+
+/** Another window's transaction on the auth store, kept open until release(). */
+async function holdStore(world: World): Promise<{ release: () => void; released: Promise<void> }> {
+  const raw = await new Promise<IDBDatabase>((resolve) => {
+    const req = world.factory.open('fc-mobile');
+    req.onsuccess = () => resolve(req.result);
+  });
+  const tx = raw.transaction('auth', 'readwrite');
+  let holding = true;
+  const again = (): void => {
+    if (holding) tx.objectStore('auth').get('current').onsuccess = again;
+  };
+  again();
+  const released = new Promise<void>((resolve) => {
+    tx.oncomplete = () => {
+      raw.close();
+      resolve();
+    };
+  });
+  return { release: () => (holding = false), released };
+}
+
+/** The store of a full disk: a transaction that deletes a token row fails with `error()` while it returns one. */
+function fullDisk(db: LocalDb, error: () => DOMException | undefined): LocalDb {
+  const refuse = <T extends object>(target: T): T =>
+    new Proxy(target, {
+      get(t, prop) {
+        const value: unknown = Reflect.get(t, prop, t);
+        if (typeof value !== 'function') return value;
+        if (prop === 'transaction' || prop === 'objectStore') return (...a: unknown[]) => refuse(value.apply(t, a) as object);
+        if (prop === 'delete')
+          return (key: unknown) => {
+            const refused = String(key).startsWith('tokens:') ? error() : undefined;
+            return refused === undefined ? (value.call(t, key) as unknown) : Promise.reject(refused);
+          };
+        return value.bind(t) as unknown;
+      },
+    });
+  return refuse(db);
+}
+
+interface Device {
+  world: World;
+  caches: FakeCaches;
+  sessionStorage: Storage;
+  localStorage: Storage;
+  told: () => number;
+  tab: (options?: TabOptions) => AuthSession;
+}
+
+/** A device with A signed in and one of A's pictures kept. */
+async function device(options: TabOptions = {}): Promise<Device & { page: AuthSession }> {
+  const world = await World.create();
+  const caches = fakeCaches();
+  const [sessionStorage, localStorage] = [memoryStorage(), memoryStorage()];
+  let told = 0;
+  const tab = (more: TabOptions = {}): AuthSession => world.tab({ caches, sessionStorage, localStorage, announce: () => void (told += 1), ...more });
+  const page = tab(options);
+  await world.signIn(page, SUB_A);
+  await (await caches.open(OWNED_MEDIA_CACHE)).put('https://img.test/a.jpg', new Response('x'));
+  told = 0;
+  world.navigations.length = 0;
+  return { world, caches, sessionStorage, localStorage, told: () => told, tab, page };
+}
+
+describe('every wait of Sign Out has a limit', () => {
+  it('the picture clear never ends: signed out, the other windows told, off to the server, and the next page starts', async () => {
+    const d = await device();
+    d.caches.delete = () => never();
+    expect(await within(d.page.signOut(), 6_000)).toBe('done');
+    expect(await tokenRows(d.world)).toEqual([]);
+    expect(d.told()).toBe(1);
+    expect(d.world.navigations).toHaveLength(1);
+    expect(d.page.status.value).toBe('signed-out');
+    const next = d.tab();
+    expect(await within(next.boot(), 6_000)).toBe('done');
+    expect(next.status.value).toBe('signed-out');
+  }, 20_000);
+
+  it('the other windows are told while the pictures are still being cleared', async () => {
+    const d = await device();
+    let toldAtClear: number | undefined;
+    const del = d.caches.delete.bind(d.caches);
+    d.caches.delete = async (name) => {
+      toldAtClear ??= d.told();
+      return del(name);
+    };
+    await d.page.signOut();
+    expect(toldAtClear).toBe(1);
+    expect(await d.caches.keys()).not.toContain(OWNED_MEDIA_CACHE);
+  });
+
+  it('another window holds the store: it fails within the limit, says so, and the delete does not land afterwards', async () => {
+    const d = await device();
+    const held = await holdStore(d.world);
+    expect(await within(d.page.signOut(), 6_000)).toBe('failed');
+    expect(d.page.status.value).toBe('signed-in');
+    expect(d.world.navigations).toEqual([]);
+    expect(d.told()).toBe(0);
+    held.release();
+    await held.released;
+    await wait(50);
+    expect(await tokenRows(d.world)).toEqual(['current', `tokens:${SUB_A}`]);
+    expect((await d.page.fetch(compareUrl, compareInit())).status).toBe(200);
+    // and pressed again, it goes through
+    await d.page.signOut();
+    expect(await tokenRows(d.world)).toEqual([]);
+    expect(d.world.navigations).toHaveLength(1);
+  }, 20_000);
+
+  it('the store does not open any more: it fails within the limit, and works once the store does', async () => {
+    let stuck = false;
+    const d = await device({ db: (open) => (stuck ? never() : open()) });
+    stuck = true;
+    expect(await within(d.page.signOut(), 8_000)).toBe('failed');
+    expect(d.page.status.value).toBe('signed-in');
+    stuck = false;
+    await d.page.signOut();
+    expect(await tokenRows(d.world)).toEqual([]);
+  }, 20_000);
+
+  it('a start that hangs on the pictures of an earlier build does not hold it, nor sign the page in again later', async () => {
+    const d = await device();
+    const db = await d.world.inspect();
+    await db.delete('auth', 'images');
+    db.close();
+    let clear!: () => void;
+    const gate = new Promise<void>((r) => (clear = r));
+    const del = d.caches.delete.bind(d.caches);
+    d.caches.delete = async (name) => {
+      await gate;
+      return del(name);
+    };
+    const page = d.tab();
+    void page.boot();
+    const seen: AuthStatus[] = [];
+    page.status.subscribe((s) => seen.push(s));
+    expect(await within(page.signOut(), 9_000)).toBe('done');
+    clear();
+    await wait(50);
+    expect(await tokenRows(d.world)).toEqual([]);
+    expect(page.status.value).toBe('signed-out');
+    expect(page.sub()).toBeUndefined();
+  }, 20_000);
+});
+
+describe('the disk is full', () => {
+  const quota = (): DOMException => new DOMException('no space', 'QuotaExceededError');
+
+  it('makes room with the pictures, then deletes the tokens', async () => {
+    let caches: FakeCaches | undefined;
+    const d = await device({ db: async (open) => fullDisk(await open(), () => (caches?.stores.has(OWNED_MEDIA_CACHE) === true ? quota() : undefined)) });
+    caches = d.caches;
+    await d.page.signOut();
+    expect(await tokenRows(d.world)).toEqual([]);
+    expect(d.page.status.value).toBe('signed-out');
+    expect(d.world.navigations).toHaveLength(1);
+  });
+
+  it('no room to be made: it fails, still signed in, the unsynced edits kept, nobody told, and it works once there is room', async () => {
+    let full = false;
+    const d = await device({ db: async (open) => fullDisk(await open(), () => (full ? quota() : undefined)) });
+    const db = await d.world.inspect();
+    await db.add('outbox', { sub: SUB_A, facet_key: 'holding/h/status', op: 'upsert', payload: '{}', edit_version: 'v1', base_version: null, basis: '', state: 'PENDING', attempts: 0, created_at: 1 });
+    full = true;
+    expect(await within(d.page.signOut(), 6_000)).toBe('failed');
+    expect(d.page.status.value).toBe('signed-in');
+    expect(await tokenRows(d.world)).toEqual(['current', `tokens:${SUB_A}`]);
+    expect(await db.count('outbox')).toBe(1);
+    expect(await db.get('device_key', SUB_A)).toBeDefined();
+    db.close();
+    expect(d.told()).toBe(0);
+    expect(d.world.navigations).toEqual([]);
+    // the page still writes for its account, and a reload owes no server sign-out
+    expect(d.page.current()).toBe(true);
+    expect(d.sessionStorage.length).toBe(0);
+    full = false;
+    await d.page.signOut();
+    expect(await tokenRows(d.world)).toEqual([]);
+  });
+
+  it('no room, and the pictures cannot be deleted either: it still ends', async () => {
+    const d = await device({ db: async (open) => fullDisk(await open(), quota) });
+    d.caches.delete = () => never();
+    expect(await within(d.page.signOut(), 6_000)).toBe('failed');
+    expect(d.page.status.value).toBe('signed-in');
+  }, 20_000);
+});
+
+describe('left over from the review of #208', () => {
+  it('a renewal that fails while the tokens are being deleted does not write its status over the sign-out', async () => {
+    const d = await device();
+    d.world.t += TEN_MIN;
+    let fail!: () => void;
+    const gate = new Promise<void>((_, reject) => (fail = () => reject(new TypeError('Failed to fetch'))));
+    let asked!: () => void;
+    const underWay = new Promise<void>((r) => (asked = r));
+    d.world.net.route(IDP_ORIGIN, async (req) => {
+      if (!(await req.clone().text()).includes('grant_type=refresh_token')) return d.world.idp.handler(req);
+      asked();
+      await gate;
+      return new Response();
+    });
+    const call = d.page.fetch(compareUrl, compareInit()).catch((e: unknown) => e);
+    await underWay;
+    const held = await holdStore(d.world);
+    const seen: AuthStatus[] = [];
+    d.page.status.subscribe((s) => seen.push(s));
+    const out = d.page.signOut();
+    await vi.waitFor(() => expect(seen.at(-1)).toBe('loading'));
+    fail();
+    await call;
+    held.release();
+    await out;
+    expect(seen).toEqual(['signed-in', 'loading', 'signed-out']);
+  });
+
+  it('a server sign-out taken up after a reload marks the account change, so Back to that page loads it anew', async () => {
+    const d = await device();
+    d.sessionStorage.setItem('fc-sign-out-owed', '1');
+    const db = await d.world.inspect();
+    await db.delete('auth', 'current');
+    db.close();
+    await d.tab().start();
+    const page = d.tab({ reloaded: true });
+    await page.start();
+    const before = d.localStorage.getItem(ACCOUNT_EPOCH_KEY);
+    await page.boot();
+    expect(d.world.navigations).toHaveLength(1);
+    expect(d.localStorage.getItem(ACCOUNT_EPOCH_KEY)).not.toBe(before);
+  });
+});
+
+it('a sign-in as another person after a sign-out that left the pictures clears them first', async () => {
+  const d = await device();
+  const del = d.caches.delete.bind(d.caches);
+  d.caches.delete = () => never();
+  await d.page.signOut();
+  d.caches.delete = del;
+  expect(await d.caches.keys()).toContain(OWNED_MEDIA_CACHE);
+  await d.world.signIn(d.tab(), SUB_B);
+  expect(await d.caches.keys()).not.toContain(OWNED_MEDIA_CACHE);
+}, 20_000);

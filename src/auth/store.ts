@@ -2,7 +2,7 @@
 // in-flight login (keyed by state), tokens per sub and the current sub; the
 // `device_key` store holds one key per sub.
 import type { LocalDb } from '../storage/localDb';
-import { readTx, runTx } from '../storage/tx';
+import { readTx, runTx, runTxWithin } from '../storage/tx';
 import type { DeviceKeyRecord } from './deviceKey';
 
 export interface PendingLogin {
@@ -89,9 +89,12 @@ export class AuthStore {
     });
   }
 
-  /** Nobody is signed in from here, and no token of anyone is left. Returns what the current account held. */
-  takeSignedIn(): Promise<TokenRecord | undefined> {
-    return runTx(this.db, ['auth'], async (tx) => {
+  /**
+   * Nobody is signed in from here, and no token of anyone is left. Returns what the current account held. It writes
+   * nothing, only deletes. Rejects, with everything still there, when it is not done in `ms`.
+   */
+  takeSignedIn(ms: number): Promise<TokenRecord | undefined> {
+    return runTxWithin(this.db, ['auth'], ms, async (tx) => {
       const auth = tx.objectStore('auth');
       const sub = ((await auth.get(CURRENT)) as { sub: string } | undefined)?.sub;
       const tokens = sub === undefined ? undefined : ((await auth.get(tokensKey(sub))) as TokenRecord | undefined);

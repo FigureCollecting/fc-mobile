@@ -38,7 +38,7 @@ describe('AuthStore reads on a connection the browser closes', () => {
       store.addDeviceKey({ sub: 'user-a' } as never),
       store.getTokensAndCurrent('user-a'),
       store.signInAs(tokens),
-      store.takeSignedIn(),
+      store.takeSignedIn(1_000),
       store.dropStrayTokens(),
       store.replaceTokens(tokens, tokens),
     ];

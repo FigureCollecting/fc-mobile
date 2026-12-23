@@ -25,7 +25,9 @@ import {
   type TokenResponse,
 } from './oidc';
 import { createPkcePair, randomToken } from './pkce';
-import { applyAccountCachePolicy, holdLeftImages } from '../media/accountImages';
+import { applyAccountCachePolicy, dropImageBytes, holdLeftImages } from '../media/accountImages';
+import { holdKeptImages } from '../media/keptImages';
+import { LocalWriteError, withLimit } from '../storage/tx';
 import { moveAccountEpoch, readAccountEpoch, type AccountMove } from '../local/accountWrites';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
@@ -66,12 +68,15 @@ const EXPIRY_MARGIN_MS = 5_000;
 const DEFAULT_EXPIRES_IN_S = 300;
 /** The longest a sign-out waits for the renewal its hint may need. */
 const SIGN_OUT_RENEW_MS = 5_000;
+/** The longest a sign-out waits for each of its steps on the device: the start, the store, the tokens' delete, the images' clear. */
+const DEVICE_STEP_MS = 3_000;
 /**
  * A sign-out whose renewal fails on the network waits this long before it goes to the app's own page. A reload makes the
  * browser fail the renewal too, WebKit while the page still runs: leaving at once would take the reload's place.
  */
 const RELOAD_GRACE_MS = 1_000;
-const timedOut = (err: NetworkError): boolean => (err.cause as { name?: unknown } | null)?.name === 'TimeoutError';
+const isTimeout = (err: unknown): boolean => (err as { name?: unknown } | null)?.name === 'TimeoutError';
+const timedOut = (err: NetworkError): boolean => isTimeout(err.cause);
 /**
  * Set in the tab's sessionStorage while its page is signed out here but has not left for the server's sign-out yet, so a
  * reload of that page still ends the server's session (boot). Per tab: the other windows, which a sign-out reloads,
@@ -103,6 +108,8 @@ export class AuthSession implements DpopCredentials {
   private notedSignedIn = false;
   /** ACCT-SWITCH: the sign-out under way in this page, if any. */
   private signingOut: Promise<void> | undefined;
+  /** This page's sign-out has taken the tokens: a start still running must not sign the page in again. */
+  private tokensTaken = false;
   /** This page's renewal under way, until its answer is stored or refused: a sign-out uses its answer. */
   private renewal: { refreshToken: string; answer: Promise<TokenResponse> } | undefined;
 
@@ -139,11 +146,15 @@ export class AuthSession implements DpopCredentials {
         // What an earlier build's sign-out left, or one whose clear failed or was cut off, goes before the page shows
         // anything; a phone recorded as nobody's keeps what it holds.
         await this.imagesFor(store, null).catch(() => undefined);
-        return this.gate.settle(ticket, 'signed-out');
+        return this.tokensTaken ? this.status.peek() : this.gate.settle(ticket, 'signed-out');
       }
       // Images an earlier build kept carry no owner: forgotten before the page shows anything as signed in. A clear that
-      // fails never locks the account out: the page does without the kept images, and the next start tries again.
-      await this.imagesFor(store, sub).catch(() => holdLeftImages(this.deps.caches));
+      // fails, or does not end, never locks the account out: the page does without the kept images, and the next start
+      // tries again.
+      await this.imagesFor(store, sub).catch(() =>
+        withLimit(holdLeftImages(this.deps.caches), DEVICE_STEP_MS).catch(() => holdKeptImages(true)),
+      );
+      if (this.tokensTaken) return this.status.peek();
       this.currentSub = sub;
       const usable = tokens.reauth !== true && (tokens.refreshToken !== undefined || !this.expiring(tokens));
       return this.gate.settle(ticket, usable ? 'signed-in' : 'reauth-required');
@@ -334,38 +345,65 @@ export class AuthSession implements DpopCredentials {
    *
    * The tokens go at once, with no wait for a renewal under way (its lock could be held for 15 s, and a person who
    * closes the app in that time would stay signed in): replaceTokens refuses what that renewal brings.
+   *
+   * Every wait has a limit. It rejects only while the tokens are still there: the page is then signed in as before, and
+   * the caller tells the person. Once they are gone nothing stops it: the other pages are told first, the images go last.
    */
   private async leave(ticket: Ticket): Promise<void> {
-    await this.start();
+    // a start that does not end is no reason to stay signed in
+    await withLimit(this.start(), DEVICE_STEP_MS).catch((err: unknown) => {
+      if (!isTimeout(err)) throw err;
+    });
     const was = this.status.peek();
     this.gate.settle(ticket, 'loading');
     this.oweSignOut(true);
     let store: AuthStore;
     let tokens: TokenRecord | undefined;
     try {
-      store = await this.store();
-      tokens = await store.takeSignedIn();
+      ({ store, tokens } = await this.takeTokens());
     } catch (err) {
       // nothing was deleted: still signed in here
       this.oweSignOut(false);
       this.gate.settle(ticket, was);
       throw err;
     }
+    this.tokensTaken = true;
     const renewal = this.renewal;
     this.currentSub = undefined;
     // LGMOB-2: no trace id this page minted for the account may go in a later report
     clearTraces();
-    // A clear that fails keeps the owner's record, so the next sign-in of another account clears first.
-    await this.imagesFor(store, null).catch(() => undefined);
     this.moveEpoch('sign-out');
     // SHOWC-U6a F1: the other pages still showing this account reload, so they show and keep nothing more of it
     this.deps.announce?.();
-    const target = await this.signOutTarget(tokens, renewal);
+    const [target] = await Promise.all([
+      this.signOutTarget(tokens, renewal),
+      // A clear that fails, or does not end, keeps the owner's record: the next start or sign-in clears first.
+      withLimit(this.imagesFor(store, null), DEVICE_STEP_MS).catch(() => undefined),
+    ]);
     // Kept when the page stays on the app: a reload makes the browser fail the renewal, and this page, about to go,
     // cannot tell that from a server out of reach. The next document drops it unless it is that reload (boot).
     if (target !== postLogoutUriFor(this.deps.origin)) this.oweSignOut(false);
     this.gate.settle(ticket, 'signed-out');
     this.deps.navigate(target);
+  }
+
+  /**
+   * Take the tokens off the device. On a full disk that can fail (a delete needs some room as well, and so does opening
+   * the store again), so a failure gets a second try once the images' bytes are gone. The store itself is never deleted
+   * for it: it also holds the edits not sent yet.
+   */
+  private async takeTokens(): Promise<{ store: AuthStore; tokens: TokenRecord | undefined }> {
+    const take = async (): Promise<{ store: AuthStore; tokens: TokenRecord | undefined }> => {
+      const store = await withLimit(this.store(), DEVICE_STEP_MS);
+      return { store, tokens: await store.takeSignedIn(DEVICE_STEP_MS) };
+    };
+    try {
+      return await take();
+    } catch (err) {
+      if (isTimeout(err) || err instanceof ReloadRequiredError) throw err;
+      await withLimit(dropImageBytes(this.deps.caches), DEVICE_STEP_MS).catch(() => undefined);
+      return take();
+    }
   }
 
   /**
@@ -477,14 +515,16 @@ export class AuthSession implements DpopCredentials {
    * cache policy (src/media/accountImages.ts applyAccountCachePolicy); the owner is recorded only once it has run.
    */
   private async imagesFor(store: AuthStore, sub: string | null): Promise<void> {
-    if ((await this.clearFor(store, sub)) !== sub) await store.setImagesOwner(sub);
+    if ((await this.clearFor(store, sub, DEVICE_STEP_MS)) !== sub) await store.setImagesOwner(sub);
   }
 
-  /** The policy alone, the new owner not recorded yet; returns the one that is. */
-  private async clearFor(store: AuthStore, sub: string | null): Promise<string | null | undefined> {
+  /** The policy alone, the new owner not recorded yet; returns the one that is. Rejects when it is not done in `ms`. */
+  private async clearFor(store: AuthStore, sub: string | null, ms?: number): Promise<string | null | undefined> {
     const prev = await store.getImagesOwner();
     try {
-      await applyAccountCachePolicy(prev, sub, { caches: this.deps.caches, indexedDB: this.deps.indexedDB, localStorage: this.deps.localStorage, localDb: this.deps.db });
+      const device = { caches: this.deps.caches, indexedDB: this.deps.indexedDB, localStorage: this.deps.localStorage, localDb: this.deps.db };
+      const cleared = applyAccountCachePolicy(prev, sub, device);
+      await (ms === undefined ? cleared : withLimit(cleared, ms));
     } finally {
       // this page writes for the device's account from here: its own clear moved the epoch, if any did
       this.epoch = readAccountEpoch(this.deps.localStorage);

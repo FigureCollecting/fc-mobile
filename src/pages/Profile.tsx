@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'preact/hooks';
+import { signal } from '@preact/signals';
 import { useLocation } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { Header } from '../components/layout/Header';
@@ -20,6 +21,9 @@ import { CHANGE_PASSWORD_RETURN, TWO_FACTOR_RETURN } from '../auth/config';
 const openAccountPage = (returnTo: string): void => {
   void localSession.peek()?.signIn(returnTo).catch(() => undefined);
 };
+
+/** The last Sign Out failed and this browser is still signed in. Kept outside the page: a Sign Out leaves it at once. */
+const signOutFailed = signal(false);
 
 /** Chevron icon for list items */
 function ChevronRight() {
@@ -61,18 +65,34 @@ export function Profile() {
 
   const handleSignOut = useCallback(() => {
     // Signs out at Authentik; this user's local data stays on the device, partitioned by subject.
-    void localSession.peek()?.signOut().catch(() => undefined);
+    signOutFailed.value = false;
+    void localSession
+      .peek()
+      ?.signOut()
+      .catch(() => {
+        // it fails only while the sign-in is still on the device: back here, where it says so
+        signOutFailed.value = true;
+        setLocation('/profile');
+      });
     clearCache().catch(() => {});
     queryClient.clear();
     setSignOutSheetOpen(false);
     setLocation('/');
   }, [queryClient, setLocation]);
 
+  const signOutNotice = signOutFailed.value && (
+    <div class="profile__alert" role="alert">
+      <strong>You are still signed in.</strong> Sign Out could not remove your sign-in from this device. Free up some space on this
+      device, close other windows of the app, then press Sign Out again.
+    </div>
+  );
+
   // Not authenticated: simple sign-in prompt
   if (!isAuthenticated) {
     return (
       <div class="page-profile">
         <Header title="Profile" />
+        {signOutNotice}
         <div class="profile__centered">
           <div class="profile__avatar profile__avatar--placeholder">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--text-tertiary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -114,6 +134,7 @@ export function Profile() {
   return (
     <div class="page-profile">
       <Header title="Profile" action={settingsGear} />
+      {signOutNotice}
       <div class="profile__content">
 
         {/* User card */}
@@ -361,6 +382,17 @@ const styles = `
 
   .profile__gear-btn:active {
     background: var(--surface-tertiary);
+  }
+
+  .profile__alert {
+    margin: var(--space-4) var(--space-4) 0;
+    padding: var(--space-3);
+    border: 1px solid var(--accent-danger);
+    border-radius: var(--radius-lg);
+    background: var(--surface-secondary);
+    color: var(--text-primary);
+    font-size: var(--font-sm);
+    line-height: var(--line-height-normal);
   }
 
   .profile__content {

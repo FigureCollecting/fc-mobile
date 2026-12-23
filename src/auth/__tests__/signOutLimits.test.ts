@@ -38,13 +38,13 @@ async function tokenRows(world: World): Promise<string[]> {
 const within = (p: Promise<unknown>, ms: number): Promise<string> =>
   Promise.race([p.then(() => 'done', () => 'failed'), wait(ms).then(() => 'STILL WAITING')]);
 
-/** Another window's transaction on the auth store, kept open until release(). */
-async function holdStore(world: World): Promise<{ release: () => void; released: Promise<void> }> {
+/** Another window's transaction on the auth store, kept open until release(). A readonly one lets reads through, no write. */
+async function holdStore(world: World, mode: 'readonly' | 'readwrite' = 'readwrite'): Promise<{ release: () => void; released: Promise<void> }> {
   const raw = await new Promise<IDBDatabase>((resolve) => {
     const req = world.factory.open('fc-mobile');
     req.onsuccess = () => resolve(req.result);
   });
-  const tx = raw.transaction('auth', 'readwrite');
+  const tx = raw.transaction('auth', mode);
   let holding = true;
   const again = (): void => {
     if (holding) tx.objectStore('auth').get('current').onsuccess = again;
@@ -185,6 +185,42 @@ describe('every wait of Sign Out has a limit', () => {
     expect(page.sub()).toBeUndefined();
     holdKeptImages(false);
   }, 30_000);
+});
+
+describe('a start while another window keeps every write of the store waiting', () => {
+  it.each([false, true])('knows who is signed in at once (a token row of somebody else left: %s)', async (left) => {
+    const d = await device();
+    const stray = `tokens:${SUB_B}`;
+    if (left) {
+      const db = await d.world.inspect();
+      await db.put('auth', { ...((await db.get('auth', `tokens:${SUB_A}`)) as object), sub: SUB_B } as never, stray);
+      db.close();
+    }
+    const held = await holdStore(d.world, 'readonly');
+    const page = d.tab();
+    expect(await within(page.boot(), 1_500)).toBe('done');
+    expect(page.status.value).toBe('signed-in');
+    expect(page.sub()).toBe(SUB_A);
+    held.release();
+    await held.released;
+    await vi.waitFor(async () => expect(await tokenRows(d.world)).toEqual(['current', `tokens:${SUB_A}`]));
+  }, 20_000);
+
+  it('a token row without a current account signs nobody in', async () => {
+    const d = await device();
+    const db = await d.world.inspect();
+    await db.delete('auth', 'current');
+    await db.put('auth', { sub: null }, 'images');
+    db.close();
+    const held = await holdStore(d.world, 'readonly');
+    const page = d.tab();
+    expect(await within(page.boot(), 1_500)).toBe('done');
+    expect(page.status.value).toBe('signed-out');
+    expect(page.sub()).toBeUndefined();
+    held.release();
+    await held.released;
+    await vi.waitFor(async () => expect(await tokenRows(d.world)).toEqual([]));
+  }, 20_000);
 });
 
 describe('the disk is full', () => {

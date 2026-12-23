@@ -35,6 +35,12 @@ export const IMAGES_OWNER_KEY = IMAGES;
 /** SC-MOBILE-PREFS PR-4 (D2): the `auth` key naming the first account the device's kept theme and look went to. */
 export const LEGACY_PREFS_CLAIM_KEY = 'legacy_prefs';
 
+/** The key of the tokens that go with a CURRENT row. */
+const ownTokens = (current: unknown): string | undefined => {
+  const sub = (current as { sub: string } | undefined)?.sub;
+  return sub === undefined ? undefined : tokensKey(sub);
+};
+
 /** Every token row but `keep`. */
 async function deleteTokenRows(auth: { getAllKeys(): Promise<IDBValidKey[]>; delete(key: string): Promise<void> }, keep?: string): Promise<void> {
   for (const key of (await auth.getAllKeys()).map(String)) if (key.startsWith(tokensKey('')) && key !== keep) await auth.delete(key);
@@ -104,13 +110,24 @@ export class AuthStore {
     });
   }
 
-  /** Delete the token rows of everyone but the current account. */
-  async dropStrayTokens(): Promise<void> {
-    await runTx(this.db, ['auth'], async (tx) => {
+  /**
+   * Delete the token rows of everyone but the current account, each in a transaction of its own of `ms` at most. It only
+   * reads when there is none: a write waits for every other window's transaction, and this page's reads wait behind it.
+   */
+  async dropStrayTokens(ms: number): Promise<void> {
+    const { keys, held } = await readTx(this.db, ['auth'], async (tx) => {
       const auth = tx.objectStore('auth');
-      const sub = ((await auth.get(CURRENT)) as { sub: string } | undefined)?.sub;
-      await deleteTokenRows(auth, sub === undefined ? undefined : tokensKey(sub));
+      const [keys, held] = await Promise.all([auth.getAllKeys(), auth.get(CURRENT)]);
+      return { keys: keys.map(String), held: held as { sub: string } | undefined };
     });
+    for (const key of keys) {
+      if (!key.startsWith(tokensKey('')) || key === ownTokens(held)) continue;
+      await runTxWithin(this.db, ['auth'], ms, async (tx) => {
+        const auth = tx.objectStore('auth');
+        // read again: that person may have signed in meanwhile
+        if (key !== ownTokens(await auth.get(CURRENT))) await auth.delete(key);
+      });
+    }
   }
 
   /**

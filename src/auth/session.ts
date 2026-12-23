@@ -139,14 +139,19 @@ export class AuthSession implements DpopCredentials {
       const store = await this.store();
       const sub = await store.getCurrentSub();
       const tokens = sub === undefined ? undefined : await store.getTokens(sub);
-      // A renewal in a page of an earlier build stores its tokens even after a sign-out or another person's sign-in,
-      // which makes that page reload: they go here.
-      await store.dropStrayTokens().catch(() => undefined);
+      // The status first, from reads alone: a write would wait for as long as another window holds the store. A renewal
+      // in a page of an earlier build stores its tokens even after a sign-out or another person's sign-in, which makes
+      // that page reload: they count for nothing here, and go once the page knows who is signed in.
+      const settled = (status: AuthStatus): AuthStatus => {
+        const reported = this.gate.settle(ticket, status);
+        void store.dropStrayTokens(DEVICE_STEP_MS).catch(() => undefined);
+        return reported;
+      };
       if (sub === undefined || tokens === undefined) {
         // What an earlier build's sign-out left, or one whose clear failed or was cut off, goes before the page shows
         // anything; a phone recorded as nobody's keeps what it holds.
         await this.imagesFor(store, null).catch(() => undefined);
-        return this.gate.settle(ticket, 'signed-out');
+        return settled('signed-out');
       }
       // Images an earlier build kept carry no owner: forgotten before the page shows anything as signed in. A clear that
       // fails, or does not end, never locks the account out: the page does without the kept images, and the next start
@@ -157,7 +162,7 @@ export class AuthSession implements DpopCredentials {
       if (this.tokensTaken) return this.status.peek();
       this.currentSub = sub;
       const usable = tokens.reauth !== true && (tokens.refreshToken !== undefined || !this.expiring(tokens));
-      return this.gate.settle(ticket, usable ? 'signed-in' : 'reauth-required');
+      return settled(usable ? 'signed-in' : 'reauth-required');
     })().catch((err: unknown) => {
       // Shared while pending; a failed start is not kept, so the next call retries it.
       this.started = undefined;

@@ -39,7 +39,7 @@ describe('AuthStore reads on a connection the browser closes', () => {
       store.getTokensAndCurrent('user-a'),
       store.signInAs(tokens),
       store.takeSignedIn(1_000),
-      store.dropStrayTokens(),
+      store.dropStrayTokens(1_000),
       store.replaceTokens(tokens, tokens),
     ];
     for (const tx of made) tx.abort();

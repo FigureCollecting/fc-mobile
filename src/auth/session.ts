@@ -27,7 +27,7 @@ import {
 import { createPkcePair, randomToken } from './pkce';
 import { applyAccountCachePolicy, dropImageBytes, holdLeftImages } from '../media/accountImages';
 import { holdKeptImages } from '../media/keptImages';
-import { LocalWriteError, withLimit } from '../storage/tx';
+import { withLimit } from '../storage/tx';
 import { moveAccountEpoch, readAccountEpoch, type AccountMove } from '../local/accountWrites';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
@@ -350,10 +350,8 @@ export class AuthSession implements DpopCredentials {
    * the caller tells the person. Once they are gone nothing stops it: the other pages are told first, the images go last.
    */
   private async leave(ticket: Ticket): Promise<void> {
-    // a start that does not end is no reason to stay signed in
-    await withLimit(this.start(), DEVICE_STEP_MS).catch((err: unknown) => {
-      if (!isTimeout(err)) throw err;
-    });
+    // a start that fails or does not end is no reason to stay signed in
+    await withLimit(this.start(), DEVICE_STEP_MS).catch(() => undefined);
     const was = this.status.peek();
     this.gate.settle(ticket, 'loading');
     this.oweSignOut(true);

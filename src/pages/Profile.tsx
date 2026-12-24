@@ -13,6 +13,7 @@ import { queuedCount } from '../components/sync/QueuedBadge';
 import { clearCache } from '../storage/figureCache';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { LEGACY_SCREENS_ENABLED } from '../config/features';
+import { useSignOutEverywhere } from '../config/serverFeatures';
 import { APP_VERSION } from '../config/version';
 import { Style } from '../styles/Style';
 import { CHANGE_PASSWORD_RETURN, SIGN_OUT_EVERYWHERE_RETURN, TWO_FACTOR_RETURN } from '../auth/config';
@@ -50,6 +51,7 @@ export function Profile() {
   const [cacheClearing, setCacheClearing] = useState(false);
   const [cacheCleared, setCacheCleared] = useState(false);
   const push = usePushNotifications();
+  const everywhere = useSignOutEverywhere();
   // Authentik holds the account's name; the device holds only its subject.
   const initials = 'ME';
 
@@ -322,25 +324,27 @@ export function Profile() {
             <ChevronRight />
           </button>
 
-          {/* The sign-in server asks before it does anything, so no question here. The answer shows on the way back (AuthSession). */}
-          <button
-            class="profile__item profile__item--action"
-            type="button"
-            onClick={() => openAccountPage(SIGN_OUT_EVERYWHERE_RETURN)}
-          >
-            <div class="profile__item-left">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-secondary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="2" y="4" width="13" height="10" rx="2" />
-                <path d="M6 18h5" />
-                <rect x="17" y="9" width="5" height="11" rx="1" />
-              </svg>
-              <span class="profile__item-text">
-                <span>Sign Out Everywhere</span>{' '}
-                <span class="profile__item-sub">Opens a page that asks you first</span>
-              </span>
-            </div>
-            <ChevronRight />
-          </button>
+          {/* Only where the server offers it. The sign-in server asks before it does anything, so no question here. The answer shows on the way back (AuthSession). */}
+          {everywhere.offered && (
+            <button
+              class="profile__item profile__item--action"
+              type="button"
+              onClick={() => void everywhere.ask().then((offered) => offered && openAccountPage(SIGN_OUT_EVERYWHERE_RETURN))}
+            >
+              <div class="profile__item-left">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-secondary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="4" width="13" height="10" rx="2" />
+                  <path d="M6 18h5" />
+                  <rect x="17" y="9" width="5" height="11" rx="1" />
+                </svg>
+                <span class="profile__item-text">
+                  <span>Sign Out Everywhere</span>{' '}
+                  <span class="profile__item-sub">Opens a page that asks you first</span>
+                </span>
+              </div>
+              <ChevronRight />
+            </button>
+          )}
 
           <button
             class="profile__item profile__item--action profile__item--danger"

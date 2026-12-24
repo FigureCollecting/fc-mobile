@@ -270,11 +270,59 @@ test('a sign-in that cannot be checked: says so, stays signed in, and goes on by
   await expect(banner(page)).toHaveCount(0);
 });
 
+const EVERYWHERE = { name: 'Sign Out Everywhere Opens a page that asks you first', exact: true };
+
+/** What the web server offers now: its /features.json. The preview server has none and answers the app page. */
+async function routeFeatures(context: BrowserContext, signOutEverywhere: boolean): Promise<{ signOutEverywhere: boolean }> {
+  const said = { signOutEverywhere };
+  await context.route(/^http:\/\/localhost:\d+\/features\.json$/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(said) }));
+  return said;
+}
+
+for (const [server, offers] of [['without the file', undefined], ['that says no', false]] as const) {
+  test(`Sign Out Everywhere is not there on a server ${server}, and its address leads nowhere`, async ({ page, context }, info) => {
+    const s = await routeServers(context);
+    if (offers !== undefined) await routeFeatures(context, offers);
+    const asked = page.waitForResponse((r) => new URL(r.url()).pathname === '/features.json');
+    await openProfile(page);
+    await (await asked).finished();
+    const signOutRow = page.getByRole('button', { name: 'Sign Out', exact: true });
+    await signOutRow.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(500);
+    await expect(page.getByText('Sign Out Everywhere')).toHaveCount(0);
+    await shot(page, info, 'no-row');
+    await page.goto('/profile?then=sign-out-everywhere');
+    await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(1_000);
+    expect(new URL(page.url()).pathname).toBe('/profile');
+    expect(s.addresses.filter((a) => a.startsWith(IDP))).toEqual([]);
+  });
+}
+
+test('Sign Out Everywhere turned off after the press: the sign-in it began ends on Profile, without the row', async ({ page, context }) => {
+  const s = await routeServers(context);
+  const said = await routeFeatures(context, true);
+  await openProfile(page);
+  // no session at the sign-in server, so its page waits for the person: time enough to turn it off
+  s.session = undefined;
+  await page.getByRole('button', EVERYWHERE).click();
+  const logIn = page.getByRole('link', { name: 'Log in' });
+  await expect(logIn).toBeVisible({ timeout: 15_000 });
+  said.signOutEverywhere = false;
+  await logIn.click();
+  await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(500);
+  expect(new URL(page.url()).pathname).toBe('/profile');
+  await expect(page.getByText('Sign Out Everywhere')).toHaveCount(0);
+  expect(s.addresses.filter((a) => a.includes('fc-sign-out-everywhere'))).toEqual([]);
+});
+
 for (const [choice, signedIn] of [['Yes', false], ['No', true]] as const) {
   test(`Sign Out Everywhere, ${choice}: back in the app ${signedIn ? 'still signed in' : 'asked to sign in'}`, async ({ page, context }, info) => {
     const s = await routeServers(context);
+    await routeFeatures(context, true);
     await openProfile(page);
-    const row = page.getByRole('button', { name: 'Sign Out Everywhere Opens a page that asks you first', exact: true });
+    const row = page.getByRole('button', EVERYWHERE);
     await row.scrollIntoViewIfNeeded();
     await fits(page, '.profile__item:has(.profile__item-sub)');
     await shot(page, info, 'row');

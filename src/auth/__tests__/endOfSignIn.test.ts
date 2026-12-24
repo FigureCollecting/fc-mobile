@@ -698,6 +698,24 @@ describe('a full sign-in brings a new one each time', () => {
     expect(world.idp.logins).toBe(2);
   });
 
+  it.each([
+    ['20 seconds', 20_000],
+    ['5 minutes', 5 * MIN],
+  ])('signed out online %s after the sign-in, the tab closed before the server’s session ended: one question, a new sign-in', async (_, ms) => {
+    const { world, tab, authTime } = await signedIn();
+    const session = { ...world.idp.browser! };
+    world.t += ms;
+    await tab.signOut();
+    await vi.waitFor(() => expect(world.coord.ended).toEqual(new Set([`${SUB_A} ${authTime}`])));
+    world.idp.browser = session;
+    const next = world.tab();
+    expect((await signInFully(world, next)).map(forced)).toEqual([true]);
+    expect(world.idp.logins).toBe(2);
+    expect(world.idp.browser.authTime).toBeGreaterThan(authTime);
+    expect((await next.fetch(compareUrl, compareInit())).status).toBe(200);
+    expect(next.status.value).toBe('signed-in');
+  });
+
   it('an end one person still owes costs the next person nothing: one question per sign-in, silent while signed in', async () => {
     const { world, authTime } = await signedOutOffline();
     world.idp.browser = undefined;

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'preact/hooks';
 import { useLocation } from 'wouter';
-import { accountPageAfter } from '../auth/config';
+import { accountPageAfter, SIGN_OUT_EVERYWHERE_RETURN } from '../auth/config';
 import { LoginError, ReloadRequiredError } from '../auth/errors';
 import type { AuthStatus } from '../auth/session';
+import { signOutEverywhereOffered } from '../config/serverFeatures';
 import { reloadToLatest } from '../pwa/updates';
 import { Style } from '../styles/Style';
 
@@ -62,7 +63,11 @@ export function Callback({ session, url = window.location.href, reload = reloadL
         const { returnTo, leaving } = await session.completeSignIn(url);
         if (!live || leaving === true) return;
         const accountPage = accountPageAfter(returnTo);
-        if (accountPage !== undefined) leave(accountPage);
+        // asked again here: the address can be typed, and what was offered at the press may be off by now
+        const shut = returnTo === SIGN_OUT_EVERYWHERE_RETURN && !(await signOutEverywhereOffered());
+        if (!live) return;
+        if (shut) setLocation('/profile', { replace: true });
+        else if (accountPage !== undefined) leave(accountPage);
         else setLocation(returnTo, { replace: true });
       } catch (err) {
         let failed = err;

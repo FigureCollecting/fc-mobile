@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signal } from '@preact/signals';
 import { fireEvent, screen, waitFor } from '@testing-library/preact';
 import { Callback } from '../Callback';
@@ -35,6 +35,8 @@ function session(complete: () => Promise<{ sub: string; returnTo: string; leavin
   };
 }
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('Callback', () => {
   it('finishes the sign-in and replaces /callback with where the user started', async () => {
     const s = session(async () => ({ sub: 'a', returnTo: '/figure/7' }));
@@ -49,12 +51,39 @@ describe('Callback', () => {
     ['two-factor', TWO_FACTOR_RETURN, configuredAccountPages().mfaDevices],
     ['sign-out-everywhere', SIGN_OUT_EVERYWHERE_RETURN, configuredAccountPages().signOutEverywhere],
   ])('goes on to the %s page when the sign-in was asked for that, not to a page of the app', async (_, returnTo, page) => {
+    vi.stubGlobal('fetch', async () => new Response('{"signOutEverywhere":true}'));
     const s = session(async () => ({ sub: 'a', returnTo }));
     const leave = vi.fn();
     const view = renderWithProviders(<Callback session={s} url={URL_IN} leave={leave} />, { initialPath: '/callback' });
     await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
     expect(leave).toHaveBeenCalledWith(page);
     expect(view.currentPath()).toBe('/callback');
+  });
+
+  it.each([
+    ['says no', async () => new Response('{"signOutEverywhere":false}')],
+    ['cannot be reached', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('leads to Profile, not to the sign-out-everywhere page, when the server %s: a typed address, or turned off meanwhile', async (_, answer) => {
+    vi.stubGlobal('fetch', answer);
+    const s = session(async () => ({ sub: 'a', returnTo: SIGN_OUT_EVERYWHERE_RETURN }));
+    const leave = vi.fn();
+    const view = renderWithProviders(<Callback session={s} url={URL_IN} leave={leave} />, { initialPath: '/callback' });
+    await waitFor(() => expect(view.currentPath()).toBe('/profile'));
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('goes nowhere when the page is left while it still asks the server', async () => {
+    let answer: (r: Response) => void = () => undefined;
+    const asked = vi.fn(() => new Promise<Response>((resolve) => (answer = resolve)));
+    vi.stubGlobal('fetch', asked);
+    const s = session(async () => ({ sub: 'a', returnTo: SIGN_OUT_EVERYWHERE_RETURN }));
+    const leave = vi.fn();
+    const view = renderWithProviders(<Callback session={s} url={URL_IN} leave={leave} />, { initialPath: '/callback' });
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    view.unmount();
+    answer(new Response('{"signOutEverywhere":true}'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(leave).not.toHaveBeenCalled();
   });
 
   it.each([

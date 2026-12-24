@@ -105,17 +105,104 @@ describe('Profile page', () => {
     expect(within(account).queryByText(/change email/i)).not.toBeInTheDocument();
   });
 
-  it('offers Sign Out Everywhere by way of the sign-in: the choice is made on the sign-in server, nothing ends here yet', async () => {
-    const r = await localRig();
-    const user = userEvent.setup();
-    renderWithProviders(<Profile />, { initialPath: '/profile' });
+  describe('Sign Out Everywhere, where the server offers it', () => {
     // named by all it shows, so a voice command by either line finds it
-    const row = screen.getByRole('button', { name: 'Sign Out Everywhere Opens a page that asks you first' });
-    await user.click(row);
-    expect(vi.mocked(r.session.signIn).mock.calls).toEqual([[SIGN_OUT_EVERYWHERE_RETURN]]);
-    expect(r.session.signOut).not.toHaveBeenCalled();
-    // the plain one stays its own row, with its own question
-    expect(screen.getByRole('button', { name: 'Sign Out' })).toBeEnabled();
+    const EVERYWHERE = { name: 'Sign Out Everywhere Opens a page that asks you first' };
+    /** The web server's /features.json as it stands now; `asked` counts the reads. */
+    function features(body: unknown): { body: unknown; asked: number } {
+      const server = { body, asked: 0 };
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+        if (String(input) !== '/features.json') throw new TypeError(`unexpected fetch of ${String(input)}`);
+        server.asked += 1;
+        return server.body === undefined ? new Response(null, { status: 404 }) : new Response(JSON.stringify(server.body), { status: 200 });
+      });
+      return server;
+    }
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('opens by way of the sign-in: the choice is made on the sign-in server, nothing ends here yet', async () => {
+      features({ signOutEverywhere: true });
+      const r = await localRig();
+      const user = userEvent.setup();
+      renderWithProviders(<Profile />, { initialPath: '/profile' });
+      await user.click(await screen.findByRole('button', EVERYWHERE));
+      await waitFor(() => expect(vi.mocked(r.session.signIn).mock.calls).toEqual([[SIGN_OUT_EVERYWHERE_RETURN]]));
+      expect(r.session.signOut).not.toHaveBeenCalled();
+      // the plain one stays its own row, with its own question
+      expect(screen.getByRole('button', { name: 'Sign Out' })).toBeEnabled();
+    });
+
+    it.each([
+      ['is missing', undefined],
+      ['says no', { signOutEverywhere: false }],
+      ['does not name it', {}],
+    ])('is not there when the server’s answer %s, and the other rows are', async (_, body) => {
+      const server = features(body);
+      await localRig();
+      renderWithProviders(<Profile />, { initialPath: '/profile' });
+      await waitFor(() => expect(server.asked).toBe(1));
+      await flushAll();
+      expect(screen.queryByText('Sign Out Everywhere')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Two-Factor Authentication' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Sign Out' })).toBeEnabled();
+    });
+
+    it('turned off while the row is on screen: a press leads nowhere and takes the row away', async () => {
+      const server = features({ signOutEverywhere: true });
+      const r = await localRig();
+      const user = userEvent.setup();
+      renderWithProviders(<Profile />, { initialPath: '/profile' });
+      const row = await screen.findByRole('button', EVERYWHERE);
+      server.body = { signOutEverywhere: false };
+      await user.click(row);
+      await waitFor(() => expect(screen.queryByText('Sign Out Everywhere')).not.toBeInTheDocument());
+      expect(r.session.signIn).not.toHaveBeenCalled();
+    });
+
+    it('follows the server when the person comes back to the open app, both ways', async () => {
+      const server = features({ signOutEverywhere: true });
+      await localRig();
+      const view = renderWithProviders(<Profile />, { initialPath: '/profile' });
+      await screen.findByRole('button', EVERYWHERE);
+      server.body = { signOutEverywhere: false };
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => expect(screen.queryByText('Sign Out Everywhere')).not.toBeInTheDocument());
+      server.body = { signOutEverywhere: true };
+      document.dispatchEvent(new Event('visibilitychange'));
+      await screen.findByRole('button', EVERYWHERE);
+      const asked = server.asked;
+      view.unmount();
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(server.asked).toBe(asked);
+    });
+
+    it('asks nothing as the app goes to the background', async () => {
+      const server = features({ signOutEverywhere: true });
+      await localRig();
+      renderWithProviders(<Profile />, { initialPath: '/profile' });
+      await screen.findByRole('button', EVERYWHERE);
+      const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      hidden.mockRestore();
+      expect(server.asked).toBe(1);
+    });
+
+    it('goes by the later question when an earlier one is answered last', async () => {
+      await localRig();
+      const answers: ((offered: boolean) => void)[] = [];
+      vi.stubGlobal('fetch', () => new Promise((resolve) => answers.push((offered) => resolve(new Response(JSON.stringify({ signOutEverywhere: offered }))))));
+      renderWithProviders(<Profile />, { initialPath: '/profile' });
+      await waitFor(() => expect(answers).toHaveLength(1));
+      // not there before the server has answered at all
+      expect(screen.queryByText('Sign Out Everywhere')).not.toBeInTheDocument();
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => expect(answers).toHaveLength(2));
+      answers[1]!(false);
+      await flushAll();
+      answers[0]!(true);
+      await flushAll();
+      expect(screen.queryByText('Sign Out Everywhere')).not.toBeInTheDocument();
+    });
   });
 
   it.each(['reauth-required', 'offline', 'unconfirmed'] as const)('keeps the same rows while the session is %s: the app session does not gate them', async (status) => {

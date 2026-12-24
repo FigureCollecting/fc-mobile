@@ -68,8 +68,8 @@ async function otherWindow(world: World): Promise<(mode: 'readonly' | 'readwrite
   };
 }
 
-/** The store of a full disk: a transaction that deletes a token row fails with `error()` while it returns one. */
-function fullDisk(db: LocalDb, error: () => DOMException | undefined): LocalDb {
+/** The store of a full disk: a transaction that deletes a token row (or puts an `ends:` one) fails with `error(its op)` while it returns one. */
+function fullDisk(db: LocalDb, error: (op: 'delete' | 'put') => DOMException | undefined): LocalDb {
   const refuse = <T extends object>(target: T): T =>
     new Proxy(target, {
       get(t, prop) {
@@ -78,8 +78,13 @@ function fullDisk(db: LocalDb, error: () => DOMException | undefined): LocalDb {
         if (prop === 'transaction' || prop === 'objectStore') return (...a: unknown[]) => refuse(value.apply(t, a) as object);
         if (prop === 'delete')
           return (key: unknown) => {
-            const refused = String(key).startsWith('tokens:') ? error() : undefined;
+            const refused = String(key).startsWith('tokens:') ? error('delete') : undefined;
             return refused === undefined ? (value.call(t, key) as unknown) : Promise.reject(refused);
+          };
+        if (prop === 'put')
+          return (...row: unknown[]) => {
+            const refused = String(row[1]).startsWith('ends:') ? error('put') : undefined;
+            return refused === undefined ? (value.apply(t, row) as unknown) : Promise.reject(refused);
           };
         return value.bind(t) as unknown;
       },
@@ -243,6 +248,30 @@ describe('the disk is full', () => {
     expect(await tokenRows(d.world)).toEqual([]);
     expect(d.page.status.value).toBe('signed-out');
     expect(d.world.navigations).toHaveLength(1);
+  });
+
+  it.each([
+    ['ever', () => true, []],
+    ['until the tokens are gone', (puts: number) => puts <= 1, [true]],
+  ] as const)('no room to note the end of the sign-in %s: the tokens go, and the pictures only as at every sign-out', async (_, refuses, noted) => {
+    let puts = 0;
+    const d = await device({ db: async (open) => fullDisk(await open(), (op) => (op === 'put' && refuses((puts += 1)) ? quota() : undefined)) });
+    d.world.net.offline = true;
+    const deletes = vi.spyOn(d.caches, 'delete');
+    let rowsAtClear: string[] | undefined;
+    deletes.mockImplementation(async () => {
+      rowsAtClear ??= await tokenRows(d.world);
+      return true;
+    });
+    await d.page.signOut();
+    expect(puts).toBe(2);
+    expect(rowsAtClear?.filter((k) => k.startsWith('tokens:')) ?? []).toEqual([]);
+    expect(await tokenRows(d.world)).toEqual([]);
+    expect(d.page.status.value).toBe('signed-out');
+    const db = await d.world.inspect();
+    const row = (await db.get('auth', `ends:${SUB_A}`)) as { ends: { owed: boolean }[] } | undefined;
+    db.close();
+    expect((row?.ends ?? []).map((e) => e.owed)).toEqual(noted);
   });
 
   it('no room to be made: it fails, still signed in, the unsynced edits kept, nobody told, and it works once there is room', async () => {

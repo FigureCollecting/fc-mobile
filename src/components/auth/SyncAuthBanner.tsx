@@ -15,7 +15,7 @@ export interface SyncAuthBannerProps {
 export function SyncAuthBanner({ session, reload }: SyncAuthBannerProps) {
   const [location] = useLocation();
   const status = session.status.value;
-  if (status !== 'signed-out' && status !== 'reauth-required' && status !== 'reload-required') return null;
+  if (status !== 'signed-out' && status !== 'unconfirmed' && status !== 'reauth-required' && status !== 'reload-required') return null;
 
   return (
     <div class="sync-auth-banner" role="status" aria-live="polite">
@@ -24,9 +24,12 @@ export function SyncAuthBanner({ session, reload }: SyncAuthBannerProps) {
           ? 'This page needs a reload to keep syncing. Your changes are kept on this device.'
           : status === 'reauth-required'
             ? 'Sign in to sync. Your changes are kept on this device until then.'
-            : 'Sign in to sync your collection.'}
+            : status === 'unconfirmed'
+              ? "We can't check your sign-in right now. Your changes are kept on this device, and the app keeps trying."
+              : 'Sign in to sync your collection.'}
       </span>
-      {status === 'reload-required' ? (
+      {/* unconfirmed: still signed in, and the app asks again by itself */}
+      {status === 'unconfirmed' ? null : status === 'reload-required' ? (
         <button type="button" class="sync-auth-banner__button" onClick={reload}>
           Reload
         </button>

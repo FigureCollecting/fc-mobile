@@ -5,7 +5,7 @@
 import type { ReadonlySignal } from '@preact/signals';
 import type { LocalDb } from '../storage/localDb';
 import { ServerClock } from './clock';
-import { postLogoutUriFor, redirectUriFor, type OidcConfig } from './config';
+import { postLogoutUriFor, redirectUriFor, SIGN_OUT_EVERYWHERE_RETURN, type OidcConfig } from './config';
 import { generateDeviceKey, type DeviceKeyRecord } from './deviceKey';
 import { createDpopFetch, ENROL_PATH, type DpopCredentials, type DpopFetch } from './dpopFetch';
 import { AuthRequiredError, EnrolmentError, LoginError, NetworkError, ReloadRequiredError } from './errors';
@@ -14,12 +14,15 @@ import {
   answerWithin,
   authorizeUrl,
   exchangeCode,
+  fullSignInMaxAge,
   idTokenClaims,
   namesAccount,
+  NEW_KEY_MAX_AGE_S,
   refreshGrant,
   revokeRefreshToken,
   sameIdentity,
   serverAnswers,
+  signInClaims,
   signOutUrl,
   TOKEN_TIMEOUT_MS,
   TokenError,
@@ -30,6 +33,7 @@ import { applyAccountCachePolicy, dropImageBytes, holdLeftImages } from '../medi
 import { holdKeptImages } from '../media/keptImages';
 import { isTimeout, withLimit } from '../storage/tx';
 import { moveAccountEpoch, readAccountEpoch, type AccountMove } from '../local/accountWrites';
+import { ruleFor } from './signInRules';
 import { StatusGate, type AuthStatus, type Ticket } from './statusGate';
 import { AuthStore, type TokenRecord } from './store';
 import { clearTraces } from '../report/traces';
@@ -83,6 +87,24 @@ const timedOut = (err: NetworkError): boolean => isTimeout(err.cause);
  * never take it up. It names nobody and holds no token.
  */
 const SIGN_OUT_OWED = 'fc-sign-out-owed';
+/**
+ * Set in the tab's sessionStorage as it leaves for the sign-in server's "Sign out everywhere". The way back says nothing
+ * of the choice made there, so the page that finds it asks once for a new token, which does.
+ */
+const SIGN_IN_TO_CHECK = 'fc-sign-in-to-check';
+
+/** Ends the sign-in of the token it is sent with. */
+const END_PATH = '/api/auth/session/end';
+/** Ends an earlier sign-in of the same account, named by its auth_time. */
+const END_EARLIER_PATH = '/api/auth/session/end-earlier';
+const SESSION_PATH = '/api/auth/session';
+
+/** The coordinator took the end of a sign-in; `current`: of the one it was asked with. */
+async function endTaken(res: Response): Promise<{ current: boolean } | undefined> {
+  if (res.status !== 200) return undefined;
+  const body = (await res.json().catch(() => undefined)) as { ended?: unknown; current?: unknown } | null | undefined;
+  return body?.ended === true ? { current: body.current === true } : undefined;
+}
 
 /** Only a same-origin path, so /callback can never be turned into an open redirect. */
 const safeReturnTo = (target: string): string => (/^\/(?![/\\])/.test(target) ? target : '/');
@@ -114,6 +136,8 @@ export class AuthSession implements DpopCredentials {
   private renewal: { refreshToken: string; answer: Promise<TokenResponse> } | undefined;
   /** The refresh tokens this page has asked the server to revoke: each is sent once. */
   private readonly revoked = new Set<string>();
+  /** The coordinator's nonce, also for the one call a sign-out makes with the tokens it took. */
+  private readonly nonce: { value?: string } = {};
 
   constructor(deps: AuthSessionDeps) {
     this.deps = deps;
@@ -123,7 +147,11 @@ export class AuthSession implements DpopCredentials {
     this.timeoutMs = deps.timeoutMs ?? TOKEN_TIMEOUT_MS;
     this.epoch = readAccountEpoch(deps.localStorage);
     this.clock = new ServerClock(this.now);
-    this.fetch = createDpopFetch({ credentials: this, clock: this.clock, fetch: deps.fetch, origin: deps.origin, now: this.now });
+    this.fetch = this.fetchAs(this);
+  }
+
+  private fetchAs(credentials: DpopCredentials, send = this.deps.fetch): DpopFetch {
+    return createDpopFetch({ credentials, clock: this.clock, fetch: send, origin: this.deps.origin, now: this.now, nonce: this.nonce });
   }
 
   sub(): string | undefined {
@@ -186,7 +214,8 @@ export class AuthSession implements DpopCredentials {
     } catch {
       return this.gate.settle(ticket, 'reload-required');
     }
-    if (status === 'reload-required' || this.signingOut !== undefined || !this.owesSignOut()) return status;
+    if (status === 'signed-in') void this.afterStart(ticket).catch(() => undefined);
+    if (status === 'reload-required' || this.signingOut !== undefined || !this.marked(SIGN_OUT_OWED)) return status;
     if (status !== 'signed-out' || this.deps.reloaded !== true) {
       // somebody signed in in another window since, or the sign-out itself came here as it could not reach the server
       this.oweSignOut(false);
@@ -218,21 +247,90 @@ export class AuthSession implements DpopCredentials {
     this.signingOut = undefined;
   }
 
-  private owesSignOut(): boolean {
+  private marked(name: string): boolean {
     try {
-      return this.deps.sessionStorage?.getItem(SIGN_OUT_OWED) != null;
+      return this.deps.sessionStorage?.getItem(name) != null;
     } catch {
       return false;
     }
   }
 
-  private oweSignOut(owed: boolean): void {
+  private mark(name: string, on: boolean): void {
     try {
-      if (owed) this.deps.sessionStorage?.setItem(SIGN_OUT_OWED, '1');
-      else this.deps.sessionStorage?.removeItem(SIGN_OUT_OWED);
+      if (on) this.deps.sessionStorage?.setItem(name, '1');
+      else this.deps.sessionStorage?.removeItem(name);
     } catch {
-      // sessionStorage unavailable: a reload during the wait then leaves the server's session
+      // sessionStorage unavailable: a reload during a sign-out's wait then leaves the server's session, and a way back
+      // from "Sign out everywhere" shows with the next token
     }
+  }
+
+  private oweSignOut(owed: boolean): void {
+    this.mark(SIGN_OUT_OWED, owed);
+  }
+
+  /** What a signed-in page still has to settle with the servers. Nothing waits for it. */
+  private async afterStart(ticket: Ticket): Promise<void> {
+    if (this.marked(SIGN_IN_TO_CHECK)) await this.checkSignIn(ticket);
+    await this.reportEnds(ticket);
+  }
+
+  /**
+   * Back from the sign-in server's "Sign out everywhere": a renewed token says whether this sign-in is still good. If
+   * not, the coordinator sees that token once, so it knows for the other devices too, and the person signs in again.
+   * With no answer the next load of the page asks.
+   */
+  private async checkSignIn(ticket: Ticket): Promise<void> {
+    const sub = await this.requireSub(ticket);
+    const held = await this.requireTokens(sub, ticket);
+    if (held.refreshToken !== undefined) {
+      try {
+        await this.refresh(held.accessToken, ticket, sub);
+      } catch (err) {
+        if (!(err instanceof AuthRequiredError)) return;
+      }
+    }
+    this.mark(SIGN_IN_TO_CHECK, false);
+    const tokens = await this.requireTokens(sub, ticket);
+    if (tokens.reauth === true || !signInClaims(tokens).ended) return;
+    await answerWithin(this.fetch(SESSION_PATH, { account: sub }), this.signOutWaitMs()).catch(() => undefined);
+    await this.endHere(await this.requireTokens(sub, ticket), ticket);
+  }
+
+  /**
+   * Tells the coordinator of this account's sign-ins that ended here without it hearing: signed out with no connection,
+   * say. Asked after a start, a sign-in and a renewal, one window at a time. One it did not take waits for the next time.
+   */
+  private async reportEnds(ticket: Ticket): Promise<void> {
+    const sub = this.currentSub;
+    if (sub === undefined || !(await (await this.store()).getEnds(sub)).some((e) => e.owed)) return;
+    await this.locks.request(`fc-auth-ends:${sub}`, async () => {
+      const store = await this.store();
+      for (const { authTime, owed } of await store.getEnds(sub)) {
+        if (!owed) continue;
+        const res = await this.fetch(END_EARLIER_PATH, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ authTime }),
+          signal: AbortSignal.timeout(this.timeoutMs),
+          // that account's credentials or none
+          account: sub,
+        });
+        const refused = res.status === 400 && ((await res.json().catch(() => undefined)) as { error?: unknown } | undefined)?.error;
+        if (refused === 'invalid_auth_time') {
+          await store.dropEnd(sub, authTime);
+          continue;
+        }
+        const taken = await endTaken(res);
+        if (taken === undefined) return;
+        await store.putEnd(sub, { authTime, owed: false });
+        if (taken.current) {
+          const { tokens } = await store.getTokensAndCurrent(sub);
+          if (tokens !== undefined && signInClaims(tokens).authTime === authTime) await this.endHere(tokens, ticket);
+          return;
+        }
+      }
+    });
   }
 
   private signOutWaitMs(): number {
@@ -252,24 +350,49 @@ export class AuthSession implements DpopCredentials {
    * ACCT-SWITCH: refused (no navigation) while this page signs out, checked as it is asked and again right before it
    * navigates. The later of two navigations wins, so an authorize asked inside the sign-out would replace the end-session
    * while the IdP still holds the last account's session, and could sign the next person in as that account.
+   *
+   * Silent where the sign-in server still knows the person, unless the device's store asks for a full one
+   * (AuthStore.beforeSignIn). With no live key here it must be a recent one (NEW_KEY_MAX_AGE_S). `second`: a full one in
+   * place of one that was of no use, `replacesAge` seconds old by the servers' clock if that is known.
    */
-  async signIn(returnTo = '/', loginHint?: string): Promise<void> {
+  async signIn(returnTo = '/', loginHint?: string, second?: { replacesAge?: number }): Promise<void> {
     if (this.signingOut !== undefined) return;
     const { verifier, challenge } = await createPkcePair();
     const state = randomToken();
     const nonce = randomToken();
     const redirectUri = redirectUriFor(this.deps.origin);
     const store = await this.store();
-    await store.putPending({ state, verifier, nonce, redirectUri, returnTo: safeReturnTo(returnTo), createdAt: this.now() });
+    const before = await store.beforeSignIn();
+    const lastEndedAge = before.lastEnded === undefined ? undefined : this.nowSeconds() - before.lastEnded;
+    const maxAge =
+      second !== undefined || before.full
+        ? fullSignInMaxAge(second?.replacesAge ?? lastEndedAge)
+        : before.liveKey
+          ? undefined
+          : NEW_KEY_MAX_AGE_S;
+    const pending = { state, verifier, nonce, redirectUri, returnTo: safeReturnTo(returnTo), createdAt: this.now() };
+    await store.putPending(second === undefined ? pending : { ...pending, second: true });
     if (this.signingOut !== undefined) return;
     // chosen instead of a sign-out still owed: /callback must not leave for that one
     this.oweSignOut(false);
     this.deps.navigate(
-      authorizeUrl(this.config, { redirectUri, state, challenge, nonce, ...(loginHint === undefined ? {} : { loginHint }) }),
+      authorizeUrl(this.config, {
+        redirectUri,
+        state,
+        challenge,
+        nonce,
+        ...(maxAge === undefined ? {} : { maxAge }),
+        ...(loginHint === undefined ? {} : { loginHint }),
+      }),
     );
   }
 
-  async completeSignIn(callbackUrl: string): Promise<{ sub: string; returnTo: string }> {
+  /**
+   * The /callback leg. `leaving`: the sign-in it brought is of no use (from a session the sign-in server still held: it
+   * has ended already, or is too long ago for the key this device needs), so the page leaves at once for a full one. That
+   * is the second try and the last: known here as ended, or its key refused, it is an error.
+   */
+  async completeSignIn(callbackUrl: string): Promise<{ sub: string; returnTo: string; leaving?: true }> {
     const ticket = this.gate.ticket();
     await this.start();
     const params = new URL(callbackUrl).searchParams;
@@ -305,6 +428,17 @@ export class AuthSession implements DpopCredentials {
     }
     // A fresh handle: the browser may have closed the store during the exchange.
     const store = await this.store();
+    const { authTime, age, ended } = signInClaims({ accessToken: tokens.access_token, ...(tokens.id_token === undefined ? {} : { idToken: tokens.id_token }) });
+    const known = authTime !== undefined && (await store.getEnds(sub)).some((e) => e.authTime === authTime);
+    const tooOldForKey = age !== undefined && age > NEW_KEY_MAX_AGE_S && (await store.getDeviceKey(sub))?.deviceId === undefined;
+    const again = age === undefined ? {} : { replacesAge: age };
+    // The second try is not judged by what its token says of it: whether that ends anything is the coordinator's to say.
+    if (known || ((ended || tooOldForKey) && pending.second !== true)) {
+      this.revoke(tokens.refresh_token);
+      if (pending.second === true) throw new LoginError('signin_ended', undefined, back);
+      await this.signIn(back, undefined, again);
+      return { sub, returnTo: back, leaving: true };
+    }
     // Another account's images go before this account is stored or current, so none of its calls finds them.
     try {
       await this.clearFor(store, sub);
@@ -330,7 +464,16 @@ export class AuthSession implements DpopCredentials {
     } catch {
       // Offline or refused: enrolment is retried before the next coordinator call.
     }
-    return { sub, returnTo: pending.returnTo };
+    // read anew; a store a newer build has just taken says nothing (the page then asks for its reload)
+    const held = await this.store().then((s) => s.getTokens(sub)).catch(() => undefined);
+    if (held?.full === true) {
+      if (pending.second === true) throw new LoginError('device_refused', undefined, back);
+      await this.signIn(back, undefined, again);
+      return { sub, returnTo: back, leaving: true };
+    }
+    this.mark(SIGN_IN_TO_CHECK, back === SIGN_OUT_EVERYWHERE_RETURN);
+    void this.reportEnds(ticket).catch(() => undefined);
+    return { sub, returnTo: back };
   }
 
   /**
@@ -376,6 +519,7 @@ export class AuthSession implements DpopCredentials {
     const renewal = this.renewal;
     // At once, before anything below is waited for; a token the server's sign-out needs first goes after it (signOutTarget).
     if (tokens !== undefined && this.hintOf(tokens) !== undefined) this.revoke(tokens.refreshToken);
+    const told = tokens === undefined ? undefined : this.tellEnd(store, tokens);
     this.currentSub = undefined;
     // LGMOB-2: no trace id this page minted for the account may go in a later report
     clearTraces();
@@ -384,6 +528,7 @@ export class AuthSession implements DpopCredentials {
     this.deps.announce?.();
     const [target] = await Promise.all([
       this.signOutTarget(tokens, renewal),
+      told,
       // The current account's row and other people's tokens. Limited as a whole, its first read as well; one that ends
       // later checks each row again before it deletes it, and one that fails is left to a later start.
       withLimit(store.dropStrayTokens(DEVICE_STEP_MS), DEVICE_STEP_MS).catch(() => undefined),
@@ -393,8 +538,50 @@ export class AuthSession implements DpopCredentials {
     // Kept when the page stays on the app: a reload makes the browser fail the renewal, and this page, about to go,
     // cannot tell that from a server out of reach. The next document drops it unless it is that reload (boot).
     if (target !== postLogoutUriFor(this.deps.origin)) this.oweSignOut(false);
+    // the trace id of the call that told the coordinator was the account's too
+    clearTraces();
     this.gate.settle(ticket, 'signed-out');
     this.deps.navigate(target);
+  }
+
+  /**
+   * Tell the coordinator that the sign-in just taken off the device has ended, with the token it had. An expired token is not renewed for it. The end is noted as owed already, without the token (takeTokens), and
+   * the answer strikes it; one that does not come leaves it to this account's next sign-in (reportEnds).
+   *
+   * Settles once the request is on its way, or there is none to send: the page may leave then, and no server is waited
+   * for. Never rejects.
+   */
+  private async tellEnd(store: AuthStore, tokens: TokenRecord): Promise<void> {
+    const { sub, accessToken } = tokens;
+    const { authTime } = signInClaims(tokens);
+    const tell = async (leaves: () => void): Promise<void> => {
+      const key = this.expiring(tokens) ? undefined : await store.getDeviceKey(sub);
+      if (key?.deviceId === undefined) return;
+      const refused = (): Promise<never> => Promise.reject(new AuthRequiredError('signed_out'));
+      const nothing = async (): Promise<undefined> => undefined;
+      const credentials: DpopCredentials = {
+        accessToken: async () => accessToken,
+        deviceKey: async () => key,
+        refreshAfterReject: refused,
+        requireReauth: nothing,
+        signInEnded: nothing,
+        signInChecked: nothing,
+      };
+      const send = this.fetchAs(credentials, (input, init) => {
+        const answer = this.deps.fetch(input, init);
+        leaves();
+        return answer;
+      });
+      const taken = await endTaken(await send(END_PATH, { method: 'POST', keepalive: true }));
+      if (taken !== undefined && authTime !== undefined) await store.putEnd(sub, { authTime, owed: false });
+    };
+    const left = new Promise<void>((resolve) => void tell(resolve).catch(() => undefined).finally(resolve));
+    await withLimit(left, DEVICE_STEP_MS).catch(() => undefined);
+    // a disk too full to note it as the tokens went may have room by now
+    const noted = async (): Promise<void> => {
+      if (!(await store.getEnds(sub)).some((e) => e.authTime === authTime)) await store.noteSignOut(sub, authTime);
+    };
+    await withLimit(noted(), DEVICE_STEP_MS).catch(() => undefined);
   }
 
   /**
@@ -405,7 +592,7 @@ export class AuthSession implements DpopCredentials {
   private async takeTokens(): Promise<{ store: AuthStore; tokens: TokenRecord | undefined }> {
     const take = async (): Promise<{ store: AuthStore; tokens: TokenRecord | undefined }> => {
       const store = await withLimit(this.store(), DEVICE_STEP_MS);
-      return { store, tokens: await store.takeSignedIn(DEVICE_STEP_MS) };
+      return { store, tokens: await store.takeSignedIn(DEVICE_STEP_MS, (held) => signInClaims(held).authTime) };
     };
     try {
       return await take();
@@ -472,7 +659,7 @@ export class AuthSession implements DpopCredentials {
     const ticket = this.gate.ticket();
     const sub = await this.requireSub(ticket, account);
     const tokens = await this.requireTokens(sub, ticket);
-    return this.expiring(tokens) ? this.refresh(tokens.accessToken, ticket, account) : tokens.accessToken;
+    return tokens.reauth === true || this.expiring(tokens) ? this.refresh(tokens.accessToken, ticket, account) : tokens.accessToken;
   }
 
   async refreshAfterReject(rejected: string, account?: string): Promise<string> {
@@ -484,9 +671,13 @@ export class AuthSession implements DpopCredentials {
     const sub = await this.requireSub(ticket, account);
     return this.locks.request(this.refreshLock(sub), async () => {
       const tokens = await this.requireTokens(sub, ticket);
+      if (tokens.reauth === true) {
+        this.settleAs(ticket, sub, 'reauth-required');
+        throw new AuthRequiredError('reauth');
+      }
       // Another tab or call refreshed while this one waited for the lock.
       if (tokens.accessToken !== rejected && !this.expiring(tokens)) return tokens.accessToken;
-      if (tokens.reauth === true || tokens.refreshToken === undefined) return this.reauth(tokens, ticket);
+      if (tokens.refreshToken === undefined) return this.reauth(tokens, ticket);
       const { refreshToken } = tokens;
       const renewal = { refreshToken, answer: refreshGrant(this.config, this.deps.fetch, refreshToken, this.timeoutMs) };
       this.renewal = renewal;
@@ -502,9 +693,12 @@ export class AuthSession implements DpopCredentials {
           return (await this.requireTokens(sub, ticket)).accessToken;
         }
         this.settleAs(ticket, sub, 'signed-in');
+        void this.reportEnds(ticket).catch(() => undefined);
         return answer.access_token;
       } catch (err) {
-        if (err instanceof TokenError && err.error === 'invalid_grant') return await this.reauth(tokens, ticket);
+        const rule = err instanceof TokenError ? ruleFor('sign-in server', err.status, err.error) : undefined;
+        if (rule === 'two-tries') return await this.reauth(tokens, ticket);
+        if (rule === 'wait') this.settleAs(ticket, sub, 'unconfirmed');
         if (err instanceof NetworkError) this.settleAs(ticket, sub, 'offline');
         throw err;
       } finally {
@@ -524,6 +718,20 @@ export class AuthSession implements DpopCredentials {
     await this.reauth(await this.requireTokens(sub, ticket), ticket).catch(() => undefined);
   }
 
+  async signInEnded(rejected: string, account?: string): Promise<string | undefined> {
+    const ticket = this.gate.ticket();
+    const sub = await this.requireSub(ticket, account);
+    const tokens = await this.requireTokens(sub, ticket);
+    return tokens.accessToken === rejected ? this.endHere(tokens, ticket) : tokens.accessToken;
+  }
+
+  async signInChecked(possible: boolean, account?: string): Promise<void> {
+    const ticket = this.gate.ticket();
+    const sub = await this.requireSub(ticket, account);
+    if (!possible) this.settleAs(ticket, sub, 'unconfirmed');
+    else if (this.status.peek() === 'unconfirmed') this.settleAs(ticket, sub, 'signed-in');
+  }
+
   async deviceKey(enrolment: boolean, account?: string): Promise<DeviceKeyRecord> {
     const ticket = this.gate.ticket();
     const sub = await this.requireSub(ticket, account);
@@ -532,7 +740,7 @@ export class AuthSession implements DpopCredentials {
     if (enrolment || key.deviceId !== undefined) return key;
     let pending = this.enrolling.get(sub);
     if (pending === undefined) {
-      pending = this.enrol(store, key).finally(() => this.enrolling.delete(sub));
+      pending = this.enrol(store, key, ticket).finally(() => this.enrolling.delete(sub));
       this.enrolling.set(sub, pending);
     }
     return pending;
@@ -572,7 +780,8 @@ export class AuthSession implements DpopCredentials {
     return !this.notedSignedIn || readAccountEpoch(this.deps.localStorage) === this.epoch;
   }
 
-  private async enrol(store: AuthStore, key: DeviceKeyRecord): Promise<DeviceKeyRecord> {
+  private async enrol(store: AuthStore, key: DeviceKeyRecord, ticket: Ticket): Promise<DeviceKeyRecord> {
+    const asked = signInClaims(await this.requireTokens(key.sub, ticket)).authTime;
     const res = await this.fetch(`${this.deps.origin}${ENROL_PATH}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -582,7 +791,14 @@ export class AuthSession implements DpopCredentials {
       // ACCT-SWITCH: as the key's own account only, so another account's deviceId never lands on this key's record
       account: key.sub,
     });
-    const body = (await res.json().catch(() => ({}))) as { deviceId?: unknown; enrolledAt?: unknown };
+    const body = (await res.json().catch(() => ({}))) as { deviceId?: unknown; enrolledAt?: unknown; error?: unknown };
+    if (ruleFor('new device key', res.status, body.error) === 'full-sign-in') {
+      const tokens = await this.requireTokens(key.sub, ticket);
+      // signed in anew in another window meanwhile: the refusal is not about that one, and the next call asks for its key
+      if (signInClaims(tokens).authTime !== asked) throw new EnrolmentError(res.status);
+      if (await store.replaceTokens(tokens, { ...tokens, reauth: true, full: true })) this.settleAs(ticket, key.sub, 'reauth-required');
+      throw new AuthRequiredError('reauth');
+    }
     if ((res.status !== 200 && res.status !== 201) || typeof body.deviceId !== 'string') throw new EnrolmentError(res.status);
     const next: DeviceKeyRecord = {
       ...key,
@@ -594,8 +810,22 @@ export class AuthSession implements DpopCredentials {
   }
 
   /**
-   * The refresh token is dead: keep everything else, and wait for an interactive sign-in. Answers only when the tokens
-   * were replaced meanwhile (a new sign-in of this account): with the access token held now.
+   * The sign-in of `tokens` has ended at the servers: remembered, so a silent sign-in that brings it back is known for
+   * what it is, and the person signs in again when they choose to. The collection and the edits not sent yet stay.
+   * Returns the access token held now if a new sign-in replaced `tokens` meanwhile.
+   */
+  private async endHere(tokens: TokenRecord, ticket: Ticket): Promise<string | undefined> {
+    const { authTime } = signInClaims(tokens);
+    if (authTime !== undefined) await (await this.store()).putEnd(tokens.sub, { authTime, owed: false }).catch(() => undefined);
+    return this.reauth(tokens, ticket).catch((err: unknown) => {
+      if (err instanceof AuthRequiredError) return undefined;
+      throw err;
+    });
+  }
+
+  /**
+   * The refresh token is dead: keep everything else, and wait for an interactive sign-in; no call goes out until then.
+   * Answers only when the tokens were replaced meanwhile (a new sign-in of this account): with the access token held now.
    */
   private async reauth(tokens: TokenRecord, ticket: Ticket): Promise<string> {
     const { refreshToken: _dropped, ...rest } = tokens;

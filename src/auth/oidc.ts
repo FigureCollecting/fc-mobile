@@ -34,9 +34,29 @@ export class IdTokenError extends Error {
   }
 }
 
+/**
+ * How old the sign-in may be (max_age, seconds) when this device has no live key yet: the coordinator takes a new one only
+ * within 10 minutes of the sign-in, and the way back to the app takes time too. A younger one is not asked for again.
+ */
+export const NEW_KEY_MAX_AGE_S = 300;
+const FULL_MAX_AGE_S = { most: 60, least: 10 } as const;
+
+/**
+ * The max_age that makes a sign-in a full one: under the age of the sign-in to be replaced (`replacesAge`, seconds), so
+ * the server asks, and over the time the way back from its sign-in page takes, or it asks again: it judges the address
+ * once more then. An age that is not known, or cannot be (a device clock that is behind), counts as an old one.
+ *
+ * Without prompt=login, measured on Authentik 2026.8.7: with no session there it asks the person twice, and in a session
+ * that has seen one already it asks nothing. And never 0: 2026.8.7 reads it as not set, 2026.11.1 as prompt=login.
+ */
+export function fullSignInMaxAge(replacesAge?: number): number {
+  const { most, least } = FULL_MAX_AGE_S;
+  return replacesAge === undefined || replacesAge < 0 ? most : Math.min(most, Math.max(least, replacesAge - 2));
+}
+
 export function authorizeUrl(
   cfg: OidcConfig,
-  p: { redirectUri: string; state: string; challenge: string; nonce: string; loginHint?: string },
+  p: { redirectUri: string; state: string; challenge: string; nonce: string; loginHint?: string; maxAge?: number },
 ): string {
   const url = new URL(cfg.authorizationEndpoint);
   const params: Record<string, string> = {
@@ -50,6 +70,7 @@ export function authorizeUrl(
     code_challenge_method: 'S256',
   };
   if (p.loginHint !== undefined) params['login_hint'] = p.loginHint;
+  if (p.maxAge !== undefined) params['max_age'] = String(p.maxAge);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   return url.toString();
 }
@@ -215,6 +236,27 @@ export function idTokenClaims(
   if (p.nonce !== undefined && claims['nonce'] !== p.nonce) throw new IdTokenError('nonce');
   if (typeof claims.sub !== 'string' || claims.sub === '') throw new IdTokenError('subject');
   return { sub: claims.sub };
+}
+
+/**
+ * What a token set says of its sign-in: when it was made (auth_time, whole seconds; every renewal keeps it, so it names
+ * the sign-in), how many seconds before the token that was, and whether the sign-in server calls it ended (signin_ok
+ * false; absent says nothing).
+ */
+export function signInClaims(tokens: { accessToken?: string; idToken?: string }): { authTime?: number; age?: number; ended: boolean } {
+  for (const token of [tokens.accessToken, tokens.idToken]) {
+    if (token === undefined) continue;
+    try {
+      const claims = decodeJwt(token);
+      const at = claims['auth_time'];
+      if (!Number.isInteger(at)) continue;
+      const age = typeof claims.iat === 'number' ? { age: claims.iat - (at as number) } : {};
+      return { authTime: at as number, ...age, ended: claims['signin_ok'] === false };
+    } catch {
+      // no JWT: the other token may be one
+    }
+  }
+  return { ended: false };
 }
 
 /** Whether the ID token names this configuration's issuer and audience, and this subject. Its expiry is not checked. */

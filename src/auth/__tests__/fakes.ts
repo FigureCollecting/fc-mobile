@@ -72,7 +72,17 @@ interface CodeGrant {
   nonce: string | null;
   sub: string;
   scope: string;
+  /** When the person signed in at the IdP (seconds); every token of the grant and of its renewals names it. */
+  authTime: number;
   used: boolean;
+}
+
+/** The browser's session at the IdP: who, since when, and the login a prompt=login last asked to be replaced. */
+interface IdpBrowserSession {
+  sub: string;
+  authTime: number;
+  uid: number;
+  lastLoginUid?: number;
 }
 
 export interface TokenCall {
@@ -96,9 +106,19 @@ export class FakeIdp {
   /** The tokens it was asked to revoke, in order. */
   readonly revocations: string[] = [];
   now: () => number = () => T0;
+  /** Keep the browser's session between sign-ins, so one without prompt=login or max_age is silent. Off: each is new. */
+  keepsBrowser = false;
+  browser: IdpBrowserSession | undefined;
+  /** Every sign-in the person had to do at the IdP; a silent one is none. */
+  logins = 0;
+  private lastLogin = 0;
+  /** How long the browser takes from the IdP's sign-in page back to the authorize address. */
+  wayBackSeconds = 0;
+  /** Accounts whose sign-ins before this second have ended: the tokens then say signin_ok false. */
+  readonly notBefore = new Map<string, number>();
   private readonly codes = new Map<string, CodeGrant>();
-  private readonly refresh = new Map<string, { sub: string; scope: string; state: 'active' | 'rotated' | 'revoked' }>();
-  private readonly access = new Map<string, { sub: string; exp: number }>();
+  private readonly refresh = new Map<string, { sub: string; scope: string; authTime: number; state: 'active' | 'rotated' | 'revoked' }>();
+  private readonly access = new Map<string, { sub: string; exp: number; authTime: number; ok: boolean }>();
   private counter = 0;
 
   private readonly key: CryptoKey;
@@ -120,19 +140,52 @@ export class FakeIdp {
     if (q.get('client_id') !== this.config.clientId) throw new Error('client_id');
     if (q.get('response_type') !== 'code') throw new Error('response_type');
     if (q.get('code_challenge_method') !== 'S256') throw new Error('S256 required');
+    const session = this.browserSession(q, sub);
     const code = `code-${++this.counter}`;
     this.codes.set(code, {
       challenge: q.get('code_challenge') ?? '',
       redirectUri: q.get('redirect_uri') ?? '',
       nonce: q.get('nonce'),
-      sub,
+      sub: session.sub,
       scope: q.get('scope') ?? '',
+      authTime: session.authTime,
       used: false,
     });
     const back = new URL(q.get('redirect_uri') ?? '');
     back.searchParams.set('code', code);
     back.searchParams.set('state', q.get('state') ?? '');
     return back.toString();
+  }
+
+  /**
+   * As Authentik 2026.8.7 authorize.py get, measured on a local one: no session asks; an exceeded max_age asks; and
+   * prompt=login asks while no login is noted, or the noted one is still the session's. After each login the browser comes
+   * back to the same address, which is judged again. So prompt=login asks twice where there was no session, and only once
+   * per session after that (the next login of the same person keeps the note).
+   */
+  private browserSession(q: URLSearchParams, sub: string): IdpBrowserSession {
+    const seconds = Math.floor(this.now() / 1000);
+    const maxAge = Number(q.get('max_age') ?? 0);
+    let held = this.keepsBrowser ? this.browser : undefined;
+    let age = held === undefined ? 0 : seconds - held.authTime;
+    for (let asked = 0; asked < 6; asked++) {
+      const uid = held?.uid;
+      const again = held === undefined || (maxAge > 0 && age > maxAge);
+      const prompted = q.get('prompt') === 'login' && (held?.lastLoginUid === undefined || held.lastLoginUid === uid);
+      if (held !== undefined && !again && !prompted) return held;
+      this.logins += 1;
+      // nobody signs in twice in one second, though a test's clock may stand still
+      this.lastLogin = Math.max(seconds, this.lastLogin + 1);
+      held = { sub, authTime: this.lastLogin, uid: this.logins, ...(uid === undefined ? {} : { lastLoginUid: uid }) };
+      this.browser = held;
+      age = this.wayBackSeconds;
+    }
+    throw new Error('the sign-in server asks again and again');
+  }
+
+  /** What the coordinator reads in an access token. */
+  accessClaims(token: string): { sub: string; authTime: number; ok: boolean } | undefined {
+    return this.access.get(token);
   }
 
   revokeAll(sub: string): void {
@@ -153,9 +206,14 @@ export class FakeIdp {
     return this.tokenCalls.filter((c) => c.grantType === 'refresh_token' && c.outcome === 'ok').length;
   }
 
-  idToken(sub: string, issuer: string, nonce: string | null = null): Promise<string> {
+  private signInOk(sub: string, authTime: number): boolean {
+    return authTime >= (this.notBefore.get(sub) ?? 0);
+  }
+
+  idToken(sub: string, issuer: string, nonce: string | null = null, authTime = Math.floor(this.now() / 1000)): Promise<string> {
     const iat = Math.floor(this.now() / 1000);
-    return new SignJWT({ ...(nonce === null ? {} : { nonce }), email: 'a@test' })
+    const signIn = { auth_time: authTime, signin_ok: this.signInOk(sub, authTime) };
+    return new SignJWT({ ...(nonce === null ? {} : { nonce }), email: 'a@test', ...signIn })
       .setProtectedHeader({ alg: 'RS256' })
       .setIssuer(issuer)
       .setAudience(this.config.clientId)
@@ -165,10 +223,11 @@ export class FakeIdp {
       .sign(this.key);
   }
 
-  private async issue(origin: string, sub: string, scope: string, nonce: string | null): Promise<Record<string, unknown>> {
+  private async issue(origin: string, grant: { sub: string; scope: string; authTime: number }, nonce: string | null): Promise<Record<string, unknown>> {
+    const { sub, scope, authTime } = grant;
     const accessToken = `at-${++this.counter}-${sub.slice(0, 4)}`;
-    this.access.set(accessToken, { sub, exp: this.now() + this.accessTtlSeconds * 1000 });
-    const idToken = await this.idToken(sub, oidcConfig(origin).issuer, nonce);
+    this.access.set(accessToken, { sub, exp: this.now() + this.accessTtlSeconds * 1000, authTime, ok: this.signInOk(sub, authTime) });
+    const idToken = await this.idToken(sub, oidcConfig(origin).issuer, nonce, authTime);
     const body: Record<string, unknown> = {
       access_token: accessToken,
       token_type: 'Bearer',
@@ -178,7 +237,7 @@ export class FakeIdp {
     };
     if (this.offlineAccess && scope.split(' ').includes('offline_access')) {
       const refresh = `rt-${++this.counter}`;
-      this.refresh.set(refresh, { sub, scope, state: 'active' });
+      this.refresh.set(refresh, { sub, scope, authTime, state: 'active' });
       body['refresh_token'] = refresh;
     }
     return body;
@@ -216,13 +275,13 @@ export class FakeIdp {
       if ((await b64sha256(form.get('code_verifier') ?? '')) !== grant.challenge) return fail('invalid_grant');
       grant.used = true;
       this.tokenCalls.push({ grantType, outcome: 'ok' });
-      return json(200, await this.issue(url.origin, grant.sub, grant.scope, grant.nonce));
+      return json(200, await this.issue(url.origin, grant, grant.nonce));
     }
     if (grantType === 'refresh_token') {
       const grant = this.refresh.get(form.get('refresh_token') ?? '');
       if (grant === undefined || grant.state !== 'active') return fail('invalid_grant');
       this.tokenCalls.push({ grantType, outcome: 'ok' });
-      const body = await this.issue(url.origin, grant.sub, grant.scope, null);
+      const body = await this.issue(url.origin, grant, null);
       if (this.bareRefresh) this.refresh.delete(String(body['refresh_token']));
       if (this.bareRefresh) return json(200, { access_token: body['access_token'], token_type: 'Bearer' });
       grant.state = 'rotated';
@@ -247,6 +306,19 @@ export class FakeCoordinator {
   readonly reports: string[] = [];
   /** LGMOB-2: what the next Submits answer, in order; none left answers 200 {}. */
   readonly reportAnswers: { status: number; body: unknown }[] = [];
+  /**
+   * What it does about ended sign-ins: 'absent' has no such route and never asks, 'off' has the
+   * routes and stores, 'enforce' refuses an ended sign-in as well.
+   */
+  signInCheck: 'absent' | 'off' | 'enforce' = 'absent';
+  /** It cannot tell whether a sign-in is still good: 503 signin_unconfirmed. */
+  unconfirmed = false;
+  /** The sign-ins it was told have ended, as `<sub> <auth_time>`. */
+  readonly ended = new Set<string>();
+  /** The next end-earlier calls answer these, in order; none left: as a coordinator does. */
+  readonly earlierAnswers: { status: number; body: unknown }[] = [];
+  /** Answers the other Connect calls (the sync tests), as the account of the token. */
+  service: ((path: string, body: unknown, sub: string) => Promise<{ status: number; body: unknown } | undefined>) | undefined;
   /** Server clock; the client's clock may differ from it. */
   serverNow: () => number = () => T0;
   private nonce = crypto.randomUUID();
@@ -306,9 +378,41 @@ export class FakeCoordinator {
       entry.status = status;
       return json(status, body, headers);
     };
+    const { sub, authTime, ok: good } = this.idp.accessClaims(token)!;
+    if (this.signInCheck !== 'absent') {
+      const unconfirmed = (): Response => {
+        entry.error = 'signin_unconfirmed';
+        return ok(503, { error: 'signin_unconfirmed' });
+      };
+      // ending one's own sign-in is never refused for its state (fc-coordinator routes.ts endsOwnSignIn)
+      if (url.pathname === '/api/auth/session/end' && req.method === 'POST') {
+        this.ended.add(`${sub} ${authTime}`);
+        return ok(200, { ended: true, current: true });
+      }
+      if (this.unconfirmed) return unconfirmed();
+      if (this.signInCheck === 'enforce' && (!good || this.ended.has(`${sub} ${authTime}`))) {
+        entry.status = 401;
+        entry.error = 'signin_ended';
+        return json(401, { error: 'signin_ended' }, { ...headers, 'www-authenticate': 'DPoP error="invalid_token", algs="ES256"' });
+      }
+      if (url.pathname === '/api/auth/session/end-earlier' && req.method === 'POST') {
+        const next = this.earlierAnswers.shift();
+        if (next !== undefined) return ok(next.status, next.body);
+        const named = ((await req.json()) as { authTime?: unknown }).authTime;
+        if (typeof named !== 'number' || !Number.isInteger(named) || named > authTime) return ok(400, { error: 'invalid_auth_time' });
+        this.ended.add(`${sub} ${named}`);
+        return ok(200, { ended: true, current: named === authTime });
+      }
+    }
     if (enrolling && req.method === 'POST') {
       const existing = this.devices.get(jkt);
       if (existing !== undefined) return ok(200, { deviceId: existing, jkt, created: false });
+      // a new key only within 10 minutes of the sign-in itself (fc-coordinator signIn.ts signedInJustNow)
+      if (this.signInCheck === 'enforce' && now - authTime > 600) {
+        entry.status = 401;
+        entry.error = 'signin_ended';
+        return json(401, { error: 'signin_ended' }, { ...headers, 'www-authenticate': 'DPoP error="invalid_token", algs="ES256"' });
+      }
       const deviceId = `00000000-0000-4000-8000-${String(++this.counter).padStart(12, '0')}`;
       this.devices.set(jkt, deviceId);
       return ok(201, { deviceId, jkt, enrolledAt: new Date(this.serverNow()).toISOString(), created: true });
@@ -324,6 +428,8 @@ export class FakeCoordinator {
       const answer = this.reportAnswers.shift() ?? { status: 200, body: {} };
       return ok(answer.status, answer.body);
     }
+    const served = await this.service?.(url.pathname, await req.clone().json().catch(() => ({})), sub);
+    if (served !== undefined) return ok(served.status, served.body);
     return ok(404, { error: 'not_found' });
   };
 }

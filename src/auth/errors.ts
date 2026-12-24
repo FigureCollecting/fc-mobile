@@ -38,6 +38,17 @@ export class NetworkError extends Error {
 }
 
 /**
+ * Nobody can tell right now whether the sign-in is still good: the coordinator said so, or a call was held back because
+ * it did a moment ago. Nothing about the session changed; the app tries again by itself (src/auth/dpopFetch.ts).
+ */
+export class SignInUnconfirmedError extends Error {
+  constructor() {
+    super('the sign-in cannot be checked right now');
+    this.name = 'SignInUnconfirmedError';
+  }
+}
+
+/**
  * The /callback leg failed; `code` is the OAuth error or one of ours. `returnTo` is set only
  * when the reply matched a login this device started (a safe same-origin path).
  */

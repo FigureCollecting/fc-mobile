@@ -68,7 +68,11 @@ export class World {
       config: options.config ?? this.idp.config,
       origin: APP_ORIGIN,
       fetch: this.net.fetch,
-      navigate: (url) => this.navigations.push(url),
+      navigate: (url) => {
+        this.navigations.push(url);
+        // a sign-out that reaches the sign-in server ends its session in this browser
+        if (new URL(url).pathname === '/flows/-/cancel/' && !this.net.offline) this.idp.browser = undefined;
+      },
       ...(options.locks === null ? {} : { locks: options.locks ?? this.locks }),
       now: () => this.t + (options.skewMs ?? 0),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),

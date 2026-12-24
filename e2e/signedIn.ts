@@ -54,6 +54,7 @@ export async function stubOffMachine(context: BrowserContext): Promise<string[]>
 }
 
 export interface SeededTokens {
+  accessToken?: string;
   expiresAt?: number;
   refreshToken?: string;
   idToken?: string;

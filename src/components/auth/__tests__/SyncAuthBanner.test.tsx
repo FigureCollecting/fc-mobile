@@ -34,6 +34,14 @@ describe('SyncAuthBanner', () => {
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
   });
 
+  it('says that the sign-in cannot be checked right now, asks nothing of the person, and goes by itself', async () => {
+    const { session } = setup('unconfirmed');
+    expect(screen.getByRole('status')).toHaveTextContent(/^We can't check your sign-in right now\. Your changes are kept on this device, and the app keeps trying\.$/);
+    expect(screen.queryAllByRole('button')).toEqual([]);
+    session.status.value = 'signed-in';
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  });
+
   it('asks for a reload, not a sign-in, when this page cannot use the local store', async () => {
     const { session, reload } = setup('reload-required', '/figure/7');
     expect(screen.getByRole('status')).toHaveTextContent(/reload/i);

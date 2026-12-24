@@ -5,7 +5,7 @@ import { SyncOp, importItemKey } from '@figurecollecting/fc-api-contract';
 
 vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
 
-import { CHANGE_PASSWORD_RETURN, TWO_FACTOR_RETURN } from '../../auth/config';
+import { CHANGE_PASSWORD_RETURN, SIGN_OUT_EVERYWHERE_RETURN, TWO_FACTOR_RETURN } from '../../auth/config';
 import { Profile } from '../Profile';
 import { ReloadRequiredError } from '../../auth/errors';
 import { flushAll, renderWithProviders } from '../../test/testUtils';
@@ -105,7 +105,20 @@ describe('Profile page', () => {
     expect(within(account).queryByText(/change email/i)).not.toBeInTheDocument();
   });
 
-  it.each(['reauth-required', 'offline'] as const)('keeps the same rows while the session is %s: the app session does not gate them', async (status) => {
+  it('offers Sign Out Everywhere by way of the sign-in: the choice is made on the sign-in server, nothing ends here yet', async () => {
+    const r = await localRig();
+    const user = userEvent.setup();
+    renderWithProviders(<Profile />, { initialPath: '/profile' });
+    // named by all it shows, so a voice command by either line finds it
+    const row = screen.getByRole('button', { name: 'Sign Out Everywhere Opens a page that asks you first' });
+    await user.click(row);
+    expect(vi.mocked(r.session.signIn).mock.calls).toEqual([[SIGN_OUT_EVERYWHERE_RETURN]]);
+    expect(r.session.signOut).not.toHaveBeenCalled();
+    // the plain one stays its own row, with its own question
+    expect(screen.getByRole('button', { name: 'Sign Out' })).toBeEnabled();
+  });
+
+  it.each(['reauth-required', 'offline', 'unconfirmed'] as const)('keeps the same rows while the session is %s: the app session does not gate them', async (status) => {
     await localRig({ status });
     renderWithProviders(<Profile />, { initialPath: '/profile' });
     const account = screen.getByRole('heading', { level: 3, name: 'Account' }).parentElement as HTMLElement;
@@ -123,7 +136,7 @@ describe('Profile page', () => {
     const r = await localRig();
     const user = userEvent.setup();
     renderWithProviders(<Profile />, { initialPath: '/profile' });
-    await user.click(screen.getByRole('button', { name: /sign out/i }));
+    await user.click(screen.getByRole('button', { name: 'Sign Out' }));
     const confirm = (await screen.findByText('Sign Out?')).closest('.sign-out-confirm') as HTMLElement;
     await user.click(within(confirm).getByRole('button', { name: /^sign out$/i }));
     await waitFor(() => expect(r.session.signOut).toHaveBeenCalled());
@@ -135,7 +148,7 @@ describe('Profile page', () => {
     const user = userEvent.setup();
     vi.mocked(r.session.signOut).mockRejectedValueOnce(new ReloadRequiredError());
     const { currentPath } = renderWithProviders(<Profile />, { initialPath: '/profile' });
-    await user.click(screen.getByRole('button', { name: /sign out/i }));
+    await user.click(screen.getByRole('button', { name: 'Sign Out' }));
     const confirm = (await screen.findByText('Sign Out?')).closest('.sign-out-confirm') as HTMLElement;
     await user.click(within(confirm).getByRole('button', { name: /^sign out$/i }));
     await waitFor(() => expect(currentPath()).toBe('/'));
@@ -163,7 +176,7 @@ describe('Profile page', () => {
     window.history.replaceState(null, '', '/profile');
     renderWithProviders(<Profile />, { initialPath: '/profile' });
     const press = async () => {
-      await user.click(screen.getByRole('button', { name: /sign out/i }));
+      await user.click(screen.getByRole('button', { name: 'Sign Out' }));
       const confirm = (await screen.findByText('Sign Out?')).closest('.sign-out-confirm') as HTMLElement;
       await user.click(within(confirm).getByRole('button', { name: /^sign out$/i }));
     };

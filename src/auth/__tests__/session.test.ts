@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import { unwrap } from 'idb';
 import { forceCloseDatabase } from 'fake-indexeddb';
@@ -360,8 +360,9 @@ describe('refresh', () => {
     world.t += TEN_MIN;
     world.idp.failNextWith = 503;
     await expect(tab.fetch(compareUrl, compareInit())).rejects.toBeInstanceOf(TokenError);
-    expect(tab.status.value).toBe('signed-in');
+    expect(tab.status.value).toBe('unconfirmed');
     expect((await tab.fetch(compareUrl, compareInit())).status).toBe(200);
+    expect(tab.status.value).toBe('signed-in');
   });
 
   it('refuses a refresh that comes back for another user', async () => {
@@ -614,12 +615,20 @@ describe('timeouts', () => {
 
   it('a coordinator that never answers enrolment does not hold /callback', async () => {
     const world = await World.create();
-    const tab = world.tab({ timeoutMs: 50 });
+    // Only a request to the silent server gets the short limit: one that is to be answered must not race a busy machine.
+    const limit = AbortSignal.timeout.bind(AbortSignal);
+    let signals = 0;
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => limit(++signals === 2 ? 50 : ms));
+    const tab = world.tab();
     world.net.hanging.add(APP_ORIGIN);
     expect(await world.signIn(tab)).toMatchObject({ sub: SUB_A });
+    // the code exchange, then the enrolment that was given up on
+    expect(signals).toBe(2);
+    expect(world.net.calls.at(-1)).toBe(`POST ${APP_ORIGIN}/api/auth/devices`);
     expect((await (await world.inspect()).get('device_key', SUB_A))?.['deviceId']).toBeUndefined();
     world.net.hanging.clear();
     expect((await tab.fetch(compareUrl, compareInit())).status).toBe(200);
+    vi.restoreAllMocks();
   });
 
   it('gives up on a hung code exchange as a network failure', async () => {

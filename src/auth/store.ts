@@ -2,7 +2,7 @@
 // in-flight login (keyed by state), tokens per sub and the current sub; the
 // `device_key` store holds one key per sub.
 import type { LocalDb } from '../storage/localDb';
-import { readTx, runTx, runTxWithin } from '../storage/tx';
+import { LocalWriteError, readTx, runTx, runTxWithin } from '../storage/tx';
 import type { DeviceKeyRecord } from './deviceKey';
 
 export interface PendingLogin {
@@ -12,6 +12,14 @@ export interface PendingLogin {
   redirectUri: string;
   returnTo: string;
   createdAt: number;
+  /** The second try, after a sign-in that was of no use: there is no third. */
+  second?: boolean;
+}
+
+/** A sign-in of an account that has ended, by its auth_time (oidc.ts signInClaims); `owed`: the coordinator is not told yet. */
+export interface EndedSignIn {
+  authTime: number;
+  owed: boolean;
 }
 
 export interface TokenRecord {
@@ -22,13 +30,34 @@ export interface TokenRecord {
   refreshToken?: string;
   idToken?: string;
   scope: string;
-  /** The refresh token was refused: only an interactive sign-in can continue. */
+  /** Only an interactive sign-in can continue: the refresh token was refused, or the sign-in has ended. */
   reauth?: boolean;
+  /** With `reauth`: the sign-in is good, but too long ago for this device's new key. Only a full sign-in helps. */
+  full?: boolean;
 }
 
 const pendingKey = (state: string): string => `pending:${state}`;
 const tokensKey = (sub: string): string => `tokens:${sub}`;
+/** The ended sign-ins of one account. They outlive its tokens and other people's sign-ins, and hold no token. */
+const endsKey = (sub: string): string => `ends:${sub}`;
+/** How many ended sign-ins the coordinator knows of are remembered per account; one it is still owed is never dropped. */
+const ENDS_KEPT = 20;
+const endsOf = (row: unknown): EndedSignIn[] => (row as { ends: EndedSignIn[] } | undefined)?.ends ?? [];
+
+/** `ends` with `end` in it, oldest first. One the coordinator knows of is not owed again. */
+function withEnd(ends: EndedSignIn[], end: EndedSignIn): EndedSignIn[] {
+  const known = ends.some((e) => e.authTime === end.authTime && !e.owed);
+  const next = [...ends.filter((e) => e.authTime !== end.authTime), known ? { ...end, owed: false } : end].sort((a, b) => a.authTime - b.authTime);
+  const told = next.filter((e) => !e.owed);
+  const dropped = new Set(told.slice(0, Math.max(0, told.length - ENDS_KEPT)));
+  return next.filter((e) => !dropped.has(e));
+}
 const CURRENT = 'current';
+/**
+ * Somebody has signed out here. The sign-in server may hold that person's session still (the sign-out had no connection,
+ * say), so a sign-in is a full one while nobody is signed in. Never read while somebody is, so nothing takes it away.
+ */
+const SIGNED_OUT = 'signed_out';
 const IMAGES = 'images';
 /** The `auth` key of the image caches' owner record (getImagesOwner), for a reader inside another transaction. */
 export const IMAGES_OWNER_KEY = IMAGES;
@@ -100,14 +129,85 @@ export class AuthStore {
    * transaction: on a full disk Chromium commits one small delete where it refuses several together. That one decides:
    * it rejects, with everything still there, when it fails or is not done in `ms`. The rest is dropStrayTokens' work:
    * the caller goes on with the sign-out first.
+   *
+   * With `signInTime` the end of that sign-in is noted as owed in the same transaction, so an app closed right after
+   * still reports it. A disk too full for the note gives the tokens' delete alone a second go.
    */
-  takeSignedIn(ms: number): Promise<TokenRecord | undefined> {
-    return runTxWithin(this.db, ['auth'], ms, async (tx) => {
+  async takeSignedIn(ms: number, signInTime?: (held: TokenRecord) => number | undefined): Promise<TokenRecord | undefined> {
+    const take = (note: boolean): Promise<TokenRecord | undefined> =>
+      runTxWithin(this.db, ['auth'], ms, async (tx) => {
+        const auth = tx.objectStore('auth');
+        const key = ownTokens(await auth.get(CURRENT));
+        const held = key === undefined ? undefined : ((await auth.get(key)) as TokenRecord | undefined);
+        if (key === undefined || held === undefined) return undefined;
+        await auth.delete(key);
+        if (!note) return held;
+        const authTime = signInTime?.(held);
+        if (authTime !== undefined) {
+          const ends = withEnd(endsOf(await auth.get(endsKey(held.sub))), { authTime, owed: true });
+          await auth.put({ ends }, endsKey(held.sub));
+        }
+        await auth.put({}, SIGNED_OUT);
+        return held;
+      });
+    if (signInTime === undefined) return take(false);
+    try {
+      return await take(true);
+    } catch (err) {
+      if (err instanceof LocalWriteError) return take(false);
+      throw err;
+    }
+  }
+
+  /** The sign-ins of `sub` known to have ended, oldest first. */
+  async getEnds(sub: string): Promise<EndedSignIn[]> {
+    return endsOf(await this.db.get('auth', endsKey(sub)));
+  }
+
+  async putEnd(sub: string, end: EndedSignIn): Promise<void> {
+    await runTx(this.db, ['auth'], async (tx) => {
       const auth = tx.objectStore('auth');
-      const key = ownTokens(await auth.get(CURRENT));
-      const held = key === undefined ? undefined : ((await auth.get(key)) as TokenRecord | undefined);
-      if (key !== undefined && held !== undefined) await auth.delete(key);
-      return held;
+      await auth.put({ ends: withEnd(endsOf(await auth.get(endsKey(sub))), end) }, endsKey(sub));
+    });
+  }
+
+  /** What takeSignedIn notes of a sign-out, later. */
+  async noteSignOut(sub: string, authTime: number | undefined): Promise<void> {
+    await runTx(this.db, ['auth'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      if (authTime !== undefined) await auth.put({ ends: withEnd(endsOf(await auth.get(endsKey(sub))), { authTime, owed: true }) }, endsKey(sub));
+      await auth.put({}, SIGNED_OUT);
+    });
+  }
+
+  /** Forget an end the coordinator will never take. */
+  async dropEnd(sub: string, authTime: number): Promise<void> {
+    await runTx(this.db, ['auth'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      await auth.put({ ends: endsOf(await auth.get(endsKey(sub))).filter((e) => e.authTime !== authTime) }, endsKey(sub));
+    });
+  }
+
+  /**
+   * What the next sign-in must know.
+   * full: nobody is signed in and somebody has signed out here (SIGNED_OUT), or the account signed in here needs a full
+   * one for its key. An end still owed is no reason: it waits for its own person, and is nobody else's concern.
+   * lastEnded: the latest sign-in known here to have ended, whoever's.
+   * liveKey: the account signed in here has an enrolled key; with nobody signed in, any account has.
+   */
+  beforeSignIn(): Promise<{ full: boolean; lastEnded: number | undefined; liveKey: boolean }> {
+    return readTx(this.db, ['auth', 'device_key'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      const current = (await auth.get(CURRENT)) as { sub: string } | undefined;
+      const held = current === undefined ? undefined : ((await auth.get(tokensKey(current.sub))) as TokenRecord | undefined);
+      const ends: EndedSignIn[] = [];
+      for (const key of (await auth.getAllKeys()).map(String)) if (key.startsWith(endsKey(''))) ends.push(...endsOf(await auth.get(key)));
+      const keys = (await tx.objectStore('device_key').getAll()) as unknown as DeviceKeyRecord[];
+      return {
+        full: held === undefined ? (await auth.get(SIGNED_OUT)) !== undefined : held.full === true,
+        lastEnded: ends.length === 0 ? undefined : Math.max(...ends.map((e) => e.authTime)),
+        liveKey: keys.some((k) => k.deviceId !== undefined && (held === undefined || k.sub === held.sub)),
+      };
     });
   }
 

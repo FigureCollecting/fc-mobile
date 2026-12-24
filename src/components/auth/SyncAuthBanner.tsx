@@ -53,6 +53,8 @@ export function SyncAuthBanner({ session, reload }: SyncAuthBannerProps) {
           flex-shrink: 0;
         }
         .sync-auth-banner__button {
+          flex-shrink: 0;
+          white-space: nowrap;
           padding: 4px 12px;
           border-radius: 999px;
           border: 1px solid currentColor;

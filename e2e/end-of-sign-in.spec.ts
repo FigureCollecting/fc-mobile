@@ -245,7 +245,20 @@ test('an ended sign-in never leaves the page by itself; pressed, it tries once s
   await page.waitForTimeout(1_000);
   expect(new URL(page.url()).pathname).toBe('/profile');
   expect(s.authorizes).toEqual([]);
-  await shot(page, info, 'ended');
+  await expect(page.getByRole('heading', { name: 'Signed out' })).toBeVisible();
+  // the button's words on one line and all of the strip on screen, on a narrow phone too
+  for (const width of [320, 360]) {
+    await page.setViewportSize({ width, height: 780 });
+    await fits(page, '.sync-auth-banner');
+    const lines = (el: Element): number => {
+      const words = document.createRange();
+      words.selectNodeContents(el);
+      return new Set([...words.getClientRects()].map((r) => Math.round(r.top))).size;
+    };
+    expect(await page.locator('.sync-auth-banner__button').evaluate(lines), `button at ${width}`).toBe(1);
+    expect(await page.locator('.sync-auth-banner > span').evaluate(lines), `text at ${width}`).toBeGreaterThan(1);
+    await shot(page, info, `ended-${width}`);
+  }
   await banner(page).getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('link', { name: 'Log in' }).click();
   await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
@@ -336,6 +349,8 @@ for (const [choice, signedIn] of [['Yes', false], ['No', true]] as const) {
       expect(s.ended.size).toBe(0);
     } else {
       await expect(banner(page)).toContainText('Your changes are kept on this device until then.', { timeout: 15_000 });
+      // this device holds no figure
+      await expect(page.getByText('Sign in to see your collection.')).toBeVisible();
       await shot(page, info, 'back');
     }
     expect(s.authorizes).toEqual([false]);

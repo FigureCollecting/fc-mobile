@@ -150,7 +150,8 @@ export function Profile() {
             <span class="profile__initials">{initials}</span>
           </div>
           <div class="profile__user-info">
-            <h2 class="profile__name">Signed in</h2>
+            {/* an ended sign-in keeps the account's data here, and the strip above asks for a new one */}
+            <h2 class="profile__name">{localSession.value?.status.value === 'reauth-required' ? 'Signed out' : 'Signed in'}</h2>
             <p class="profile__email">{sub === undefined ? '' : `Account ${sub.slice(0, 8)}`}</p>
           </div>
         </div>

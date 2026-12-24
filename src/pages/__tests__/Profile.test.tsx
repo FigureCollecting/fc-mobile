@@ -28,6 +28,22 @@ describe('Profile page', () => {
     await waitFor(() => expect(document.querySelector('.collection-stats__count')?.textContent).toBe('3'));
   });
 
+  it('says Signed out over the account once its sign-in has ended, and Signed in again after the next one', async () => {
+    const r = await localRig({ status: 'reauth-required' });
+    renderWithProviders(<Profile />, { initialPath: '/profile' });
+    expect(screen.getByRole('heading', { name: 'Signed out' })).toBeInTheDocument();
+    expect(screen.queryByText('Signed in')).not.toBeInTheDocument();
+    expect(screen.getByText('Account user-a')).toBeInTheDocument();
+    r.status.value = 'signed-in';
+    expect(await screen.findByRole('heading', { name: 'Signed in' })).toBeInTheDocument();
+  });
+
+  it.each(['unconfirmed', 'offline', 'reload-required'] as const)('still says Signed in while the session is %s', async (status) => {
+    await localRig({ status });
+    renderWithProviders(<Profile />, { initialPath: '/profile' });
+    expect(screen.getByRole('heading', { name: 'Signed in' })).toBeInTheDocument();
+  });
+
   it('prompts sign-in for guests', async () => {
     await localRig({ status: 'signed-out' });
     renderWithProviders(<Profile />, { initialPath: '/profile' });

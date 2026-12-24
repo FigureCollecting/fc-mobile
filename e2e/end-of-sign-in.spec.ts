@@ -136,17 +136,21 @@ async function routeServers(context: BrowserContext): Promise<Servers> {
 
 /** Signed in since FIRST, on Profile, the device enrolled. */
 async function openProfile(page: Page): Promise<void> {
-  const enrolled = page.waitForResponse((r) => r.url().endsWith('/api/auth/devices') && r.status() === 201);
   // an hour-long token, as seedSignedIn writes it, that names its sign-in
   await seedSignedIn(page, { accessToken: jwt(FIRST, true), refreshToken: `rt-${FIRST}`, idToken: jwt(FIRST, true) });
-  await enrolled;
+  // Enrolled once the key is stored, not when the answer is seen: a page that leaves in between has no key, another case.
+  await expect.poll(async () => (await stored<{ deviceId?: string }>(page, 'device_key', E2E_SUB))?.deviceId, { timeout: 20_000 }).toBeDefined();
   await page.goto('/profile');
   await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
 }
 
 /** The noted ends of the account's sign-ins on the device. */
-function notedEnds(page: Page): Promise<{ authTime: number; owed: boolean }[]> {
-  return page.evaluate(async (sub) => {
+const notedEnds = async (page: Page): Promise<{ authTime: number; owed: boolean }[]> =>
+  (await stored<{ ends?: { authTime: number; owed: boolean }[] }>(page, 'auth', `ends:${E2E_SUB}`))?.ends ?? [];
+
+/** A row of the app's store on the device. */
+function stored<T>(page: Page, table: string, key: string): Promise<T | undefined> {
+  return page.evaluate(async ({ table, key }) => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const req = indexedDB.open('fc-mobile');
       req.onsuccess = () => resolve(req.result);
@@ -154,14 +158,14 @@ function notedEnds(page: Page): Promise<{ authTime: number; owed: boolean }[]> {
     });
     try {
       return await new Promise<never>((resolve, reject) => {
-        const req = db.transaction('auth').objectStore('auth').get(`ends:${sub}`);
-        req.onsuccess = () => resolve(((req.result as { ends?: unknown } | undefined)?.ends ?? []) as never);
+        const req = db.transaction(table).objectStore(table).get(key);
+        req.onsuccess = () => resolve(req.result as never);
         req.onerror = () => reject(req.error);
       });
     } finally {
       db.close();
     }
-  }, E2E_SUB);
+  }, { table, key });
 }
 
 async function signOut(page: Page): Promise<void> {
@@ -213,11 +217,13 @@ test('signed out with no connection: the next sign-in is a full one, and then th
   const s = await routeServers(context);
   await openProfile(page);
   s.offline = true;
+  // the page leaves for the sign-in server and gets nowhere
+  const left = page.waitForEvent('requestfailed', { predicate: (r) => r.isNavigationRequest() && r.url().startsWith(IDP), timeout: 20_000 });
   await signOut(page);
-  await expect.poll(() => page.url(), { timeout: 20_000 }).not.toContain('/profile');
-  await page.waitForTimeout(500);
+  await left;
   s.offline = false;
-  await page.goto('/');
+  // again if the browser's own error page is still on its way
+  await expect(() => page.goto('/')).toPass({ timeout: 15_000 });
   await expect(banner(page)).toHaveText(/Sign in to sync your collection\./, { timeout: 15_000 });
   expect(await notedEnds(page)).toEqual([{ authTime: FIRST, owed: true }]);
   await banner(page).getByRole('button', { name: 'Sign in' }).click();

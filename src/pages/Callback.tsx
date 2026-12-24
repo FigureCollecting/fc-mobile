@@ -11,7 +11,7 @@ export interface CallbackProps {
   session: {
     /** `leaving`: the page is on its way to a second, full sign-in. */
     completeSignIn(url: string): Promise<{ returnTo: string; leaving?: true }>;
-    signIn(returnTo?: string, loginHint?: string, second?: object): Promise<void>;
+    signIn(returnTo?: string): Promise<void>;
     start(): Promise<AuthStatus>;
   };
   url?: string;
@@ -26,8 +26,6 @@ interface Failure {
   returnTo: string;
   /** A newer build owns the local store: only a reload helps, not another sign-in. */
   reload?: true;
-  /** An ended sign-in came back, or this device's key was refused: only a full sign-in helps. */
-  fresh?: true;
 }
 
 const reloadLatest = (): void => void reloadToLatest();
@@ -42,10 +40,10 @@ function failureOf(err: unknown): Failure {
   if (err.code === 'unknown_state') return { detail: 'This sign-in link has expired or was already used.', returnTo: '/' };
   if (err.code === 'signin_ended') {
     // the server may pass a sign-in only seconds old: a press a little later brings a new one
-    return { detail: 'That sign-in has already ended. Wait a few seconds, then try again.', returnTo: err.returnTo ?? '/', fresh: true };
+    return { detail: 'That sign-in has already ended. Wait a few seconds, then try again.', returnTo: err.returnTo ?? '/' };
   }
   if (err.code === 'device_refused') {
-    return { detail: 'This device could not be added to your account. Please try again.', returnTo: err.returnTo ?? '/', fresh: true };
+    return { detail: 'This device could not be added to your account. Please try again.', returnTo: err.returnTo ?? '/' };
   }
   return { detail: err.message, returnTo: err.returnTo ?? '/' };
 }
@@ -91,9 +89,9 @@ export function Callback({ session, url = window.location.href, reload = reloadL
     };
   }, [session, url, setLocation, leave]);
 
-  const retry = ({ returnTo, fresh }: Failure): void => {
-    const asked = fresh === true ? session.signIn(returnTo, undefined, {}) : session.signIn(returnTo);
-    void asked.catch((err: unknown) => setFailure(failureOf(err)));
+  // Always a first try: what forces a full sign-in is noted on the device, and the second try learns the age from the server.
+  const retry = ({ returnTo }: Failure): void => {
+    void session.signIn(returnTo).catch((err: unknown) => setFailure(failureOf(err)));
   };
 
   return (

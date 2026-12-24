@@ -270,8 +270,11 @@ describe('the disk is full', () => {
     expect(d.page.status.value).toBe('signed-out');
     const db = await d.world.inspect();
     const row = (await db.get('auth', `ends:${SUB_A}`)) as { ends: { owed: boolean }[] } | undefined;
+    const { full } = await new AuthStore(db).beforeSignIn();
     db.close();
     expect((row?.ends ?? []).map((e) => e.owed)).toEqual(noted);
+    // noted a moment late, it still makes the next sign-in a full one: nobody gets the last person's session at the sign-in server
+    expect(full).toBe(noted.length > 0);
   });
 
   it('no room to be made: it fails, still signed in, the unsynced edits kept, nobody told, and it works once there is room', async () => {

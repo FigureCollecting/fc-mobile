@@ -118,7 +118,7 @@ describe('Callback', () => {
   it.each([
     ['has ended already', 'signin_ended', 'That sign-in has already ended. Wait a few seconds, then try again.'],
     ['is refused for this device', 'device_refused', 'This device could not be added to your account. Please try again.'],
-  ])('says when the sign-in it brought %s, starts no other by itself, and then asks for a full one', async (_, code, words) => {
+  ])('says when the sign-in it brought %s, starts no other by itself, and a press begins anew with both tries', async (_, code, words) => {
     const s = session(async () => {
       throw new LoginError(code, undefined, '/figure/7');
     });
@@ -126,7 +126,7 @@ describe('Callback', () => {
     expect(await screen.findByText(words)).toBeInTheDocument();
     expect(s.signIn).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(s.signIn).toHaveBeenCalledWith('/figure/7', undefined, {});
+    expect(vi.mocked<(...args: unknown[]) => unknown>(s.signIn).mock.calls).toEqual([['/figure/7']]);
   });
 
   it('goes home when the callback is reloaded after a sign-in that already finished', async () => {

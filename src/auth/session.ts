@@ -545,8 +545,9 @@ export class AuthSession implements DpopCredentials {
   }
 
   /**
-   * Tell the coordinator that the sign-in just taken off the device has ended, with the token it had. An expired token is not renewed for it. The end is noted as owed already, without the token (takeTokens), and
-   * the answer strikes it; one that does not come leaves it to this account's next sign-in (reportEnds).
+   * Tell the coordinator that the sign-in just taken off the device has ended, with the token it had. An expired token is
+   * not renewed for it. The end is noted as owed already, without the token (takeTokens), and the answer strikes it; one
+   * that does not come leaves it to this account's next sign-in (reportEnds).
    *
    * Settles once the request is on its way, or there is none to send: the page may leave then, and no server is waited
    * for. Never rejects.

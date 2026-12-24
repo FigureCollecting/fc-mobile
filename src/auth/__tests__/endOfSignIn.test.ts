@@ -339,6 +339,49 @@ describe('an end that could not be sent', () => {
     expect(again.status.value).toBe('signed-in');
   });
 
+  it.each([
+    [429, { error: 'too_many_reported' }],
+    [503, { error: 'signin_unconfirmed' }],
+  ])('with two of them, answered %d %o at the first: the second is not sent either, and both stay owed', async (status, body) => {
+    const { world, authTime } = await signedOutOffline();
+    const db = await world.inspect();
+    await db.put('auth', { ends: [{ authTime: authTime - 60, owed: true }, { authTime, owed: true }] } as never, `ends:${SUB_A}`);
+    db.close();
+    world.coord.earlierAnswers.push({ status, body });
+    await signInFully(world, world.tab());
+    await vi.waitFor(() => expect(reports(world)).toBe(1));
+    await wait(50);
+    expect(reports(world)).toBe(1);
+    expect(await owed(world)).toEqual([authTime - 60, authTime]);
+  });
+
+  it('one that was the sign-in in use as it was sent, another window having signed in anew by the answer: the new one stays', async () => {
+    const { world, authTime } = await signedIn();
+    const db = await world.inspect();
+    await db.put('auth', { ends: [{ authTime, owed: true }] } as never, `ends:${SUB_A}`);
+    db.close();
+    world.t += 5 * MIN;
+    const coord = world.coord.handler;
+    const other = world.tab();
+    let answered = false;
+    world.net.route(APP_ORIGIN, async (req) => {
+      if (answered || !req.url.endsWith('/end-earlier')) return coord(req);
+      const answer = await coord(req);
+      if (answer.status !== 200) return answer;
+      answered = true;
+      await signInFully(world, other);
+      return answer;
+    });
+    const next = world.tab();
+    await next.boot();
+    await vi.waitFor(async () => expect(await owed(world)).toEqual([]));
+    await wait(50);
+    expect([answered, world.idp.logins]).toEqual([true, 2]);
+    expect(((await rows(world))[`tokens:${SUB_A}`] as { reauth?: boolean }).reauth).toBeUndefined();
+    expect([next.status.value, other.status.value]).toEqual(['signed-in', 'signed-in']);
+    expect((await next.fetch(compareUrl, compareInit())).status).toBe(200);
+  });
+
   it('one that is the sign-in now used after all ends it: the coordinator says so', async () => {
     const { world, tab, authTime } = await signedIn();
     const db = await world.inspect();
@@ -411,6 +454,27 @@ describe('the coordinator says the sign-in has ended', () => {
     const asked = await signInFully(world, tab);
     expect(asked.map(forced)).toEqual([false, true]);
     expect((await tab.fetch(compareUrl, compareInit())).status).toBe(200);
+  });
+
+  it('the full one leads back to the page the person was on', async () => {
+    const { world, tab, authTime } = await signedIn();
+    world.coord.ended.add(`${SUB_A} ${authTime}`);
+    world.t += 5 * MIN;
+    await tab.fetch(compareUrl, compareInit());
+    await tab.signIn('/figure/7');
+    expect(await tab.completeSignIn(world.idp.authorize(world.navigations[0]!))).toEqual({ sub: SUB_A, returnTo: '/figure/7', leaving: true });
+    expect(await tab.completeSignIn(world.idp.authorize(world.navigations[1]!))).toEqual({ sub: SUB_A, returnTo: '/figure/7' });
+  });
+
+  it('a call whose token is replaced each time it is refused goes out twice, not for ever', async () => {
+    const { world, tab, authTime } = await signedIn();
+    world.coord.ended.add(`${SUB_A} ${authTime}`);
+    const held = await tab.accessToken();
+    let asked = 0;
+    vi.spyOn(tab, 'signInEnded').mockImplementation(async () => ((asked += 1) < 6 ? held : undefined));
+    const from = world.coord.log.length;
+    expect((await tab.fetch(compareUrl, compareInit())).status).toBe(401);
+    expect([world.statuses(from), asked]).toEqual([[401, 401], 2]);
   });
 
   it('never a third: a full sign-in that brings the ended one again stops with an error', async () => {
@@ -573,6 +637,13 @@ describe('a new device key needs a sign-in made just now', () => {
     for (let i = 0; i < 5; i++) await expect(tab.fetch(compareUrl, compareInit())).rejects.toBeInstanceOf(AuthRequiredError);
     await wait(20);
     expect([refusals, world.navigations.length, tab.status.value]).toEqual([2, 2, 'reauth-required']);
+    // the server takes the key again: a press a minute later is a full sign-in from the first try on, and works
+    world.net.route(APP_ORIGIN, coord);
+    world.t += MIN + 5_000;
+    const logins = world.idp.logins;
+    expect((await signInFully(world, tab)).map(forced)).toEqual([true]);
+    expect(world.idp.logins - logins).toBe(1);
+    expect((await tab.fetch(compareUrl, compareInit())).status).toBe(200);
   });
 
   it('the first try failed and the next comes 11 minutes later: asked for a full sign-in, nothing deleted, and then it works', async () => {
@@ -666,13 +737,15 @@ describe('a full sign-in brings a new one each time', () => {
     for (let i = 0; i < 3; i++) expect(await again(world, i === 0 ? tab : world.tab(), ms)).toBe(1);
   });
 
-  it('one only 3 seconds old may come back: it says so after two tries, and works at a press once it is older', async () => {
-    const { world, tab } = await signedIn();
+  // The press is the "Try again" of /callback, a first try: its second one goes by the age the servers' clock gives, not this device's.
+  it.each([0, 3, 10, 3_600, -3, -3_600])('one only 3 seconds old may come back: it says so after two tries, and works at a press once it is older, the device’s clock %d s ahead', async (ahead) => {
+    const skewMs = ahead * 1_000;
+    const { world, tab } = await signedIn({ skewMs });
     world.t += 3_000;
     world.net.offline = true;
     await tab.signOut();
     world.net.offline = false;
-    const next = world.tab();
+    const next = world.tab({ skewMs });
     const from = world.navigations.length;
     await next.signIn();
     expect(await next.completeSignIn(world.idp.authorize(world.navigations[from]!))).toMatchObject({ leaving: true });
@@ -680,8 +753,8 @@ describe('a full sign-in brings a new one each time', () => {
     expect(failed).toMatchObject({ code: 'signin_ended' });
     expect(world.navigations).toHaveLength(from + 2);
     world.t += 10_000;
-    await next.signIn('/', undefined, {});
-    await next.completeSignIn(world.idp.authorize(world.navigations.at(-1)!));
+    await next.signIn('/');
+    for (let at = from + 2; at < world.navigations.length; at++) await next.completeSignIn(world.idp.authorize(world.navigations[at]!));
     expect(next.status.value).toBe('signed-in');
     expect(world.idp.logins).toBe(2);
   });
@@ -749,6 +822,21 @@ describe('a full sign-in brings a new one each time', () => {
     await signInFully(world, next);
     expect(world.idp.logins - logins).toBe(1);
     expect((await next.fetch(compareUrl, compareInit())).status).toBe(200);
+  });
+
+  it('in a window that knows the servers’ time, a device clock an hour ahead costs no second way to the sign-in server', async () => {
+    const skewMs = 60 * MIN;
+    const { world, tab } = await signedIn({ skewMs });
+    const other = world.tab({ skewMs });
+    await other.boot();
+    expect((await other.fetch(compareUrl, compareInit())).status).toBe(200);
+    world.t += 20_000;
+    world.net.offline = true;
+    await tab.signOut();
+    world.net.offline = false;
+    const asked = await signInFully(world, other);
+    expect(asked.map((u) => u.searchParams.get('max_age'))).toEqual(['18']);
+    expect(world.idp.logins).toBe(2);
   });
 
   it('a silent sign-in 20 seconds old that its token calls ended, unknown here: the full one is a new one', async () => {
@@ -854,6 +942,45 @@ describe('the coordinator cannot check the sign-in', () => {
     world.coord.unconfirmed = false;
     expect((await tab.fetch(compareUrl, compareInit())).status).toBe(200);
     expect(world.coord.devices.size).toBe(1);
+  });
+
+  it('a device clock set back an hour meanwhile does not make the wait longer: the next call asks', async () => {
+    const options = { skewMs: 0 };
+    const { world, tab } = await signedIn(options);
+    world.coord.unconfirmed = true;
+    for (let i = 0; i < 2; i++) await tab.fetch(compareUrl, compareInit()).catch(() => undefined);
+    world.coord.unconfirmed = false;
+    options.skewMs = -60 * MIN;
+    expect((await tab.fetch(compareUrl, compareInit())).status).toBe(200);
+    expect(tab.status.value).toBe('signed-in');
+  });
+
+  it('once it can again, nothing is held any more, and a later fault starts from the beginning', async () => {
+    const { world, tab } = await signedIn();
+    world.coord.unconfirmed = true;
+    for (let i = 0; i < 2; i++) await tab.fetch(compareUrl, compareInit()).catch(() => undefined);
+    world.t += 31_000;
+    world.coord.unconfirmed = false;
+    expect((await tab.fetch(compareUrl, compareInit())).status).toBe(200);
+    const together = await Promise.all(Array.from({ length: 5 }, () => tab.fetch(compareUrl, compareInit()).then((r) => r.status, (e: Error) => e.name)));
+    expect(together).toEqual([200, 200, 200, 200, 200]);
+    world.coord.unconfirmed = true;
+    await tab.fetch(compareUrl, compareInit()).catch(() => undefined);
+    world.coord.unconfirmed = false;
+    // the first fault holds nothing back
+    expect((await tab.fetch(compareUrl, compareInit())).status).toBe(200);
+  });
+
+  it('a fault of the service behind it says nothing of the sign-in: still not checked, until an answer that is one', async () => {
+    const { world, tab } = await signedIn();
+    world.coord.unconfirmed = true;
+    await tab.fetch(compareUrl, compareInit()).catch(() => undefined);
+    world.coord.unconfirmed = false;
+    world.coord.service = async () => ({ status: 502, body: { code: 'unavailable' } });
+    expect((await tab.fetch(`${APP_ORIGIN}/api/x.v1.S/M`, compareInit())).status).toBe(502);
+    expect(tab.status.value).toBe('unconfirmed');
+    expect((await tab.fetch(compareUrl, compareInit())).status).toBe(200);
+    expect(tab.status.value).toBe('signed-in');
   });
 
   it('a 503 of the service behind it is no such answer', async () => {

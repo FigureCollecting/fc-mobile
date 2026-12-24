@@ -115,7 +115,7 @@ describe('Sign Out revokes the refresh token', () => {
     expect(await storedRefreshToken(world)).toBeUndefined();
     expect(await newBuild(world).start()).toBe('signed-out');
     expect(world.navigations).toHaveLength(1);
-    expect(world.net.sent.slice(before).filter((r) => r.url.startsWith(OLD))).toEqual([]);
+    expect(world.net.sent.slice(before).filter((r) => new URL(r.url).origin === OLD)).toEqual([]);
   });
 
   it('sends nothing when there is no refresh token to revoke', async () => {

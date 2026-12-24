@@ -424,7 +424,8 @@ export class AuthSession implements DpopCredentials {
    * without one (kept from before the server's move) is renewed for it first, by this page's renewal under way if there
    * is one: the server takes a refresh token once only. When that fails, the sign-out goes without
    * hint and return address and ends on the server's own page; when the server cannot be reached, it ends in the app.
-   * The refresh token the renewal leaves is revoked: the new one as it arrives, however late, else the one it had.
+   * The refresh token the renewal leaves is revoked: the new one if its answer arrives while the page is still open,
+   * else the one it had.
    */
   private async signOutTarget(tokens: TokenRecord | undefined, renewal: AuthSession['renewal']): Promise<string> {
     const home = postLogoutUriFor(this.deps.origin);

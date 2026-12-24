@@ -500,7 +500,8 @@ test('sign-out with the previous host’s ID token renews first and lands back o
   expect(hints).toEqual([state.issuer.issuer]);
   await hooks(page);
   await expect.poll(() => status(page)).toBe('signed-out');
-  expect(await issuerSince(issuerFrom)).toEqual(['refresh_token:ok']);
+  // The app does not wait for the answer to the revocation, so it may arrive later than the page.
+  await expect.poll(() => issuerSince(issuerFrom)).toEqual(['refresh_token:ok', 'revoke:ok']);
   expect((await snapshot(page)).tokens).toBeNull();
 });
 

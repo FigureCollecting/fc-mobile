@@ -2,7 +2,7 @@
 // in-flight login (keyed by state), tokens per sub and the current sub; the
 // `device_key` store holds one key per sub.
 import type { LocalDb } from '../storage/localDb';
-import { readTx, runTx, runTxWithin, withLimit } from '../storage/tx';
+import { readTx, runTx, runTxWithin } from '../storage/tx';
 import type { DeviceKeyRecord } from './deviceKey';
 
 export interface PendingLogin {
@@ -98,20 +98,17 @@ export class AuthStore {
   /**
    * Nobody is signed in from here. Returns the tokens the current account held. Their row goes first, alone in its
    * transaction: on a full disk Chromium commits one small delete where it refuses several together. That one decides:
-   * it rejects, with everything still there, when it fails or is not done in `ms`; the rest is left to a later start
-   * when it fails.
+   * it rejects, with everything still there, when it fails or is not done in `ms`. The rest is dropStrayTokens' work:
+   * the caller goes on with the sign-out first.
    */
-  async takeSignedIn(ms: number): Promise<TokenRecord | undefined> {
-    const tokens = await runTxWithin(this.db, ['auth'], ms, async (tx) => {
+  takeSignedIn(ms: number): Promise<TokenRecord | undefined> {
+    return runTxWithin(this.db, ['auth'], ms, async (tx) => {
       const auth = tx.objectStore('auth');
       const key = ownTokens(await auth.get(CURRENT));
       const held = key === undefined ? undefined : ((await auth.get(key)) as TokenRecord | undefined);
       if (key !== undefined && held !== undefined) await auth.delete(key);
       return held;
     });
-    // limited as a whole, its first read as well; one that ends later checks each row again before it deletes it
-    await withLimit(this.dropStrayTokens(ms), ms).catch(() => undefined);
-    return tokens;
   }
 
   /**
@@ -156,8 +153,16 @@ export class AuthStore {
     });
   }
 
-  async getCurrentSub(): Promise<string | undefined> {
-    return ((await this.db.get('auth', CURRENT)) as { sub: string } | undefined)?.sub;
+  /**
+   * Who is signed in on this device. An account named here without its tokens is nobody: a sign-out deletes them first,
+   * and its row can stand a while longer.
+   */
+  getCurrentSub(): Promise<string | undefined> {
+    return readTx(this.db, ['auth'], async (tx) => {
+      const auth = tx.objectStore('auth');
+      const current = (await auth.get(CURRENT)) as { sub: string } | undefined;
+      return current !== undefined && (await auth.get(tokensKey(current.sub))) !== undefined ? current.sub : undefined;
+    });
   }
 
   /**

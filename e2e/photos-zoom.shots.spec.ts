@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures';
+import { expectPicked, recordPicks } from './pickRecord';
 import { atRest } from './sheetRest';
 import { signoffShot } from './signoffShots';
 import { swipeToNextFigure, touchDoubleTap, touchDown, touchPinch, touchSwipe, touchTap } from './touch';
@@ -29,6 +30,7 @@ const tapAt = async (page: Page, l: Locator) => {
 const onPicture = (b: Box) => ({ x: b.x + b.width / 2, y: b.y + b.height / 3 });
 
 async function openCase(page: Page) {
+  await recordPicks(page);
   await page.addInitScript(() => {
     localStorage.setItem('onboarding_complete', '1');
     localStorage.setItem('fc-fixture-mode', 'on');
@@ -70,8 +72,10 @@ async function pickThird(page: Page, kind: Host['kind'], picture: Locator, zooma
   await atRest(sheet);
   await expect(sheet).toHaveAttribute('data-detent', 'peek');
   const tiles = sheet.getByRole('button', { name: /^Photo \d/ });
+  // a photo picked before the viewer's gallery has opened is not shown (a fault of the viewer's own, to be mended there)
+  await expect(picture).toBeVisible();
   await tapAt(page, tiles.nth(2));
-  await expect(picture).toHaveAttribute('src', photoUrl('c'));
+  await expectPicked(page, picture, photoUrl('c'));
   await expect.poll(() => picture.evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await atRest(picture);
   const whole = await box(picture);

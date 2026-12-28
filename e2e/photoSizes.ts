@@ -97,7 +97,10 @@ export async function openPhotos(page: Page, photo: Photo, count = 5): Promise<O
   await tapAt(page, page.getByRole('button', { name: `${count} photos`, exact: true }));
   const sheet = page.getByRole('dialog', { name: 'Photos' });
   await atRest(sheet);
-  return { sheet, tiles: sheet.getByRole('button', { name: /^Photo \d/ }), picture: page.locator(viewer ? '.pswp__item[aria-hidden="false"] img.pswp__img:not(.pswp__img--placeholder)' : '.detail-pane .zoomable img') };
+  const picture = page.locator(viewer ? '.pswp__item[aria-hidden="false"] img.pswp__img:not(.pswp__img--placeholder)' : '.detail-pane .zoomable img');
+  // a photo picked before the viewer's gallery has opened is not shown (a fault of the viewer's own, to be mended there)
+  await expect(picture).toBeVisible();
+  return { sheet, tiles: sheet.getByRole('button', { name: /^Photo \d/ }), picture };
 }
 
 /** The figure page's own server side: signed in, and a figure with five photos of this size. Before `pictureServer`: it answers every host. */

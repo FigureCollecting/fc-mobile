@@ -28,6 +28,26 @@ describe('Collection page', () => {
     expect(await screen.findByText('Sign in to see your collection')).toBeInTheDocument();
   });
 
+  it('an ended sign-in on a device that holds nothing: asks to sign in, and does not call the collection empty', async () => {
+    const r = await localRig({ status: 'reauth-required' });
+    renderWithProviders(<Collection />, { initialPath: '/' });
+    expect(await screen.findByText('Sign in to see your collection.')).toBeInTheDocument();
+    expect(screen.queryByText(/collection is empty/)).not.toBeInTheDocument();
+    r.status.value = 'signed-in';
+    expect(await screen.findByText('Your collection is empty. Add figures to get started!')).toBeInTheDocument();
+  });
+
+  it('an ended sign-in on a device that holds figures: they stay on screen, and an empty holding says what it is', async () => {
+    const r = await localRig({ status: 'reauth-required' });
+    await seedFigures(r, [{ title: 'A owned' }]);
+    const { container, unmount } = renderWithProviders(<Collection />, { initialPath: '/?layout=rows' });
+    await waitFor(() => expect(tiles(container)).toHaveLength(1));
+    expect(screen.getByRole('button', { name: 'A owned' })).toBeInTheDocument();
+    unmount();
+    renderWithProviders(<Collection />, { initialPath: '/?layout=rows&status=ordered' });
+    expect(await screen.findByText('Nothing ordered yet.')).toBeInTheDocument();
+  });
+
   it('shows the shelf skeleton until the session is known', () => {
     const { container } = renderWithProviders(<Collection />, { initialPath: '/' });
     expect(container.querySelector('.skeleton-shelves')).not.toBeNull();

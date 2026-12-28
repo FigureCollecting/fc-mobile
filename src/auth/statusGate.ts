@@ -3,7 +3,8 @@
 // before a newer build took the store is dropped instead of replacing 'reload-required'.
 import { computed, signal, type ReadonlySignal } from '@preact/signals';
 
-export type AuthStatus = 'loading' | 'signed-out' | 'signed-in' | 'offline' | 'reauth-required' | 'reload-required';
+/** unconfirmed: signed in, but nobody can check the sign-in right now; calls wait and go on by themselves. */
+export type AuthStatus = 'loading' | 'signed-out' | 'signed-in' | 'offline' | 'unconfirmed' | 'reauth-required' | 'reload-required';
 
 declare const ticketBrand: unique symbol;
 /** Only ticket() makes one, so a write cannot be made without one. */

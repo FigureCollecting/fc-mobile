@@ -42,7 +42,7 @@ describe('every place the app keeps something is known to the account policy', (
       'app.tsx ONBOARDING_KEY', // the device's
       'auth/diagIds.ts DIAG_IDS_CLEAR_KEY', // the device's
       'auth/diagIds.ts DIAG_IDS_KEY', // the device's
-      'auth/session.ts SIGN_OUT_OWED', // the browser tab's own (sessionStorage): the server's sign-out is still to come, for nobody named
+      'auth/session.ts name', // the browser tab's own marks (sessionStorage), each sorted below
       'components/display/casePrefs.ts CASE_PREFS_KEY', // the device's look
       'dev-fixtures/fixtures.ts FIXTURE_MODE_KEY', // development only
       'hooks/useFigureListParams.ts key', // the device's layout and density
@@ -57,6 +57,11 @@ describe('every place the app keeps something is known to the account policy', (
       'report/sender.ts PAUSE_KEY', // the device's: until when error reports wait (the server's limit is per device)
       'stores/navHint.ts key', // the device's
       'stores/theme.ts STORAGE_KEY', // the device's look
+    ]);
+    // the marks AuthSession.mark writes: a bare "1" each, for nobody named
+    expect(found(/this\.mark\(([^,)]+),/g)).toEqual([
+      'auth/session.ts SIGN_IN_TO_CHECK', // back from the sign-in server's page: this sign-in is to be asked about once
+      'auth/session.ts SIGN_OUT_OWED', // the server's sign-out is still to come
     ]);
   });
 

@@ -58,5 +58,8 @@ COPY --from=carry --chown=root:root --chmod=0644 /app/asset-history.tsv /usr/sha
 COPY --chown=root:root --chmod=0644 deploy/nginx/holding.html /usr/share/nginx/html/holding.html
 COPY --chown=root:root --chmod=0755 deploy/nginx/40-fc-holding.sh /docker-entrypoint.d/40-fc-holding.sh
 ENV HOLDING=0
+# SIGN_OUT_EVERYWHERE=1 lets the app offer it (deploy/nginx/45-fc-features.sh).
+COPY --chown=root:root --chmod=0755 deploy/nginx/45-fc-features.sh /docker-entrypoint.d/45-fc-features.sh
+ENV SIGN_OUT_EVERYWHERE=0
 USER 101
 EXPOSE 8080

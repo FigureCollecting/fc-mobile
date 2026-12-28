@@ -426,7 +426,7 @@ test("(d) user B signing in on the same browser sees none of A's items, and A's 
   expect(queuedBefore).toContain(`uf/${HEADS[0]!.headId}/note`);
 
   await navigate(page, '/profile');
-  await page.getByRole('button', { name: /sign out/i }).first().click();
+  await page.getByRole('button', { name: 'Sign Out', exact: true }).click();
   await page.locator('.sign-out-confirm').getByRole('button', { name: /^sign out$/i }).click();
   await expect.poll(() => page.url(), { timeout: 30_000 }).toBe(HOME);
   await hooksReady(page);

@@ -144,41 +144,67 @@ test('a catalog that cannot answer says so; the Add sheet offers "Find or add a 
 
 /**
  * B1 (challenge round 1): a double tap on a catalog row. The first tap opens the preview, whose Add to Owned comes to rest
- * under the finger; the second, at an ordinary double-tap gap, must not add a copy nobody chose.
+ * under the finger; the second, at an ordinary double-tap gap, must not add a copy nobody chose. The sheet rightly takes a
+ * press ARM_MS after it opened (Discover's ADD_ARM_MS), and a busy machine can press that late whatever the wait here: so
+ * the page itself times the press, from the click that opens the sheet. A later one, or one that met none of the sheet's
+ * Add buttons, proves nothing: it does not count and is tried again.
  */
+const ARM_MS = 350;
+const TRIES = 5;
 const GHOST_ROWS = Array.from({ length: 30 }, (_, i) => ({ headId: `5eed0000-0000-4000-8000-${String(i).padStart(12, '0')}`, title: text(`Row ${i} Coreful`), manufacturer: text('Taito') }));
 
 for (const gap of [120, 180, 240, 320]) {
   test(`B1: a double tap on a catalog row (${gap} ms apart) adds no copy`, async ({ page, context }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     await stubOffMachine(context);
     await coordinator(context, false, GHOST_ROWS);
     await seedSignedIn(page);
-    await page.goto('/discover');
-    await page.getByPlaceholder(FIELD).fill('coreful');
-    const list = page.getByRole('list', { name: 'Catalog results' });
-    await list.getByRole('button', { name: 'Row 29 Coreful' }).waitFor();
-    await page.getByPlaceholder(FIELD).blur();
-    // Where the preview's Add to Owned rests: measured from a sheet opened and closed.
-    await list.getByRole('listitem').nth(10).getByRole('button', { name: 'Add to collection' }).click();
-    const sheet = page.getByRole('group', { name: /^Add Row / });
-    await expect(sheet).toHaveAttribute('data-armed', 'true');
-    const rest = (await sheet.getByRole('button', { name: 'Add to Owned' }).boundingBox())!;
-    await page.getByRole('button', { name: 'Close' }).click();
-    await expect(sheet).toHaveCount(0);
-    await page.waitForTimeout(500);
-    const [x, y] = [rest.x + 40, rest.y + rest.height / 2];
-    const rowUnder = await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest('li')?.textContent ?? null, [x, y]);
-    expect(rowUnder, 'a catalog row lies under the point').toMatch(/Row \d+ Coreful/);
+    await page.addInitScript(() => {
+      const w = window as unknown as { __taps: { clicks: number[]; presses: { at: number; under: string | null }[] } };
+      w.__taps = { clicks: [], presses: [] };
+      // the click before the app hears it, the press after: the time between is never shorter than the app's own
+      addEventListener('click', () => w.__taps.clicks.push(performance.now()), true);
+      addEventListener('pointerdown', (e) => w.__taps.presses.push({ at: performance.now(), under: (e.target as Element).closest('.add-sheet__kind')?.textContent ?? null }));
+    });
+    let counted = false;
+    for (let n = 1; n <= TRIES && !counted; n++) {
+      await page.goto('/discover');
+      await page.getByPlaceholder(FIELD).fill('coreful');
+      const list = page.getByRole('list', { name: 'Catalog results' });
+      await list.getByRole('button', { name: 'Row 29 Coreful' }).waitFor();
+      await page.getByPlaceholder(FIELD).blur();
+      // Where the preview's Add to Owned rests: measured from a sheet opened and closed.
+      await list.getByRole('listitem').nth(10).getByRole('button', { name: 'Add to collection' }).click();
+      const sheet = page.getByRole('group', { name: /^Add Row / });
+      await expect(sheet).toHaveAttribute('data-armed', 'true');
+      const owned = sheet.getByRole('button', { name: 'Add to Owned' });
+      await owned.click({ trial: true }); // presses nothing: waits until the button has stopped moving
+      const rest = (await owned.boundingBox())!;
+      await page.getByRole('button', { name: 'Close' }).click();
+      await expect(sheet).toHaveCount(0);
+      await page.waitForTimeout(500);
+      const [x, y] = [rest.x + 40, rest.y + rest.height / 2];
+      const rowUnder = await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest('li')?.textContent ?? null, [x, y]);
+      expect(rowUnder, 'a catalog row lies under the point').toMatch(/Row \d+ Coreful/);
+      // Every copy on the device ('' matches any head); a try that did not count may have made one.
+      const before = await copiesOf(page, '');
+      await page.evaluate(() => {
+        const { clicks, presses } = (window as unknown as { __taps: { clicks: number[]; presses: unknown[] } }).__taps;
+        clicks.length = presses.length = 0;
+      });
 
-    await page.touchscreen.tap(x, y);
-    await page.waitForTimeout(gap);
-    const second = await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest('button')?.textContent ?? null, [x, y]);
-    await page.touchscreen.tap(x, y);
-    await page.waitForTimeout(1_500);
-    // Every copy on the device ('' matches any head): none was made.
-    const copies = await copiesOf(page, '');
-    console.log(`B1 gap=${gap} ms: under the finger at the second tap ${JSON.stringify(second)}; copies on the device: ${copies}`);
-    expect(copies).toBe(0);
+      await page.touchscreen.tap(x, y);
+      await page.waitForTimeout(gap);
+      await page.touchscreen.tap(x, y);
+      await page.waitForTimeout(1_500);
+      const { clicks, presses } = await page.evaluate(() => (window as unknown as { __taps: { clicks: number[]; presses: { at: number; under: string | null }[] } }).__taps);
+      expect(presses, 'two taps').toHaveLength(2);
+      const after = presses[1]!.at - clicks[0]!;
+      const made = (await copiesOf(page, '')) - before;
+      counted = after < ARM_MS && presses[1]!.under !== null;
+      console.log(`B1 gap=${gap} ms, try ${n} ${counted ? 'counts' : 'does not count'}: pressed ${Math.round(after)} ms after the first tap's click, on ${presses[1]!.under ?? 'none of the Add buttons'}; copies made: ${made}`);
+      if (counted) expect(made).toBe(0);
+    }
+    expect(counted, `one of ${TRIES} tries pressed an Add button within ${ARM_MS} ms`).toBe(true);
   });
 }

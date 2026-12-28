@@ -145,6 +145,36 @@ describe('ZoomableImage by size', () => {
     expect(Math.abs(y(wide) - y({ width: 512, height: 341 }))).toBeGreaterThan(0.05);
   });
 
+  it('the frame grows (the phone turned, the window wider): the copy that covers it now is asked for', async () => {
+    let grown = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) {
+        grown = callback;
+      }
+      observe() {}
+      disconnect() {}
+    });
+    render(<ZoomableImage src={A.url} photo={A} alt="Rem" />);
+    await aside[0]!.ok();
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 900, width: 900, height: 900, toJSON: () => ({}) } as DOMRect);
+    act(() => grown());
+    expect(aside.map((a) => a.src).slice(1)).toEqual([`${A.url}/2048`]);
+  });
+
+  it('while two fingers zoom nothing is asked for; once they let go, what the zoom needs', async () => {
+    render(<ZoomableImage src={A.url} photo={A} alt="Rem" />);
+    await aside[0]!.ok();
+    const frame = screen.getByRole('group');
+    fireEvent.pointerDown(frame, { pointerId: 1, clientX: 180, clientY: 200, button: 0 });
+    fireEvent.pointerDown(frame, { pointerId: 2, clientX: 220, clientY: 200, button: 0 });
+    fireEvent.pointerMove(frame, { pointerId: 2, clientX: 300, clientY: 200, button: 0 });
+    expect(zoom().k).toBeGreaterThan(2);
+    expect(aside).toHaveLength(1);
+    fireEvent.pointerUp(frame, { pointerId: 2, clientX: 300, clientY: 200, button: 0 });
+    fireEvent.pointerUp(frame, { pointerId: 1, clientX: 180, clientY: 200, button: 0 });
+    expect(aside.map((a) => a.src).slice(1)).toEqual([`${A.url}/2048`]);
+  });
+
   it('without a photo by size it is the one <img> it was: its src, no style, nothing aside', () => {
     render(<ZoomableImage src={A.url} alt="Rem" />);
     expect(src()).toBe(A.url);

@@ -693,7 +693,7 @@ describe('FigureViewer: the photos chip', () => {
   // IMG-S1-D: the picked photo by size in the gallery: the tile's copy at once, sharper files decoded aside and put into the same <img>
   describe('a picked photo by size', () => {
     const photoUrl = (c: string) => `https://images.figurecollecting.com/d/${c.repeat(64)}`;
-    let aside: { src: string; crossOrigin: string | null; ok: () => Promise<void> }[];
+    let aside: { src: string; crossOrigin: string | null; ok: () => Promise<void>; fail: () => Promise<void> }[];
     beforeEach(() => {
       aside = [];
       pictureSizes.value = true;
@@ -701,7 +701,9 @@ describe('FigureViewer: the photos chip', () => {
       Object.defineProperty(HTMLImageElement.prototype, 'decode', {
         configurable: true,
         value(this: HTMLImageElement) {
-          return new Promise<void>((resolve) => aside.push({ src: this.src, crossOrigin: this.crossOrigin, ok: () => act(async () => resolve()) }));
+          return new Promise<void>((resolve, reject) =>
+            aside.push({ src: this.src, crossOrigin: this.crossOrigin, ok: () => act(async () => resolve()), fail: () => act(async () => reject(new DOMException('no', 'EncodingError'))) }),
+          );
         },
       });
     });
@@ -783,6 +785,18 @@ describe('FigureViewer: the photos chip', () => {
       await user.click(screen.getByRole('button', { name: 'Close photos' }));
       expect(slide().src).toBe((figures as { imageUrl: string }[])[0]!.imageUrl);
       expect(slide().photo).toBeUndefined();
+    });
+
+    it('a photo whose sharper files failed is asked for again when its own tile is tapped again', async () => {
+      const { user, sheet, drawn, slide } = await pickThird('4800x6400');
+      drawn(444, 592);
+      await aside[0]!.fail();
+      await aside[1]!.fail();
+      expect(aside.map((a) => a.src)).toEqual([`${photoUrl('c')}/2048`, photoUrl('c')]);
+      await user.click(within(sheet).getAllByRole('button', { name: /^Photo \d/ })[2]!);
+      expect(aside.slice(2).map((a) => a.src)).toEqual([`${photoUrl('c')}/2048`]);
+      await aside[2]!.ok();
+      expect(slide().src).toBe(`${photoUrl('c')}/2048`);
     });
 
     it('the next photo asks for nothing by the last one\'s zoom', async () => {

@@ -169,7 +169,12 @@ registerRoute(isDerivativeRequest, async (options: { request: Request; event: Ex
     const owned = await (await self.caches.open(OWNED_MEDIA_CACHE)).match(photo, IGNORE_VARY);
     if (owned !== undefined) return forThePage(owned);
     if (request.destination !== 'image') return forThePage(await fetch(request, NO_STORE));
-    if (url !== photo && (hasNoSizes(photo) || (await (await self.caches.open(BROWSED_MEDIA_CACHE)).match(photo, IGNORE_VARY)) !== undefined)) url = photo;
+    // the photo stands in for a size where it is stored, or where one of its sizes was missing and this one is not stored
+    // either: the small ones are made first, so a tile's may be here while a larger one is not made yet
+    if (url !== photo) {
+      const missing = hasNoSizes(photo) && (await (await self.caches.open(SIZED_MEDIA_CACHE)).match(url, IGNORE_VARY)) === undefined;
+      if (missing || (await (await self.caches.open(BROWSED_MEDIA_CACHE)).match(photo, IGNORE_VARY)) !== undefined) url = photo;
+    }
     const underWay = downloads.get(url);
     // no await from here to downloads.set: of two that waited for a download that failed, one asks and the other waits for it
     if (underWay !== undefined) {

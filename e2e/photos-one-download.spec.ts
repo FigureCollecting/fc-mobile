@@ -26,15 +26,18 @@ const OPEN = { width: 870, height: 657 };
 const answer = (route: Route) => route.fulfill({ status: 200, contentType: 'image/png', body: PICTURE, headers: HEADERS });
 
 /** The picture server: each request for the third photo waits in `asked` for the test's own answer; any other is answered at once. */
-async function pictureServer(context: BrowserContext): Promise<{ asked: Route[]; down: () => void }> {
+async function pictureServer(context: BrowserContext): Promise<{ asked: Route[]; at: number[]; down: () => void }> {
   const asked: Route[] = [];
+  /** When each came. */
+  const at: number[] = [];
   let up = true;
   await context.route(/^https:\/\/images\.figurecollecting\.com\//, async (route) => {
     if (!up) return route.abort('internetdisconnected');
     if (route.request().url() !== THIRD) return answer(route);
     asked.push(route);
+    at.push(Date.now());
   });
-  return { asked, down: () => void (up = false) };
+  return { asked, at, down: () => void (up = false) };
 }
 
 const tapAt = async (page: Page, l: Locator) => {
@@ -90,12 +93,13 @@ for (const [name, size] of [['the cover viewer', COVER], ['the pane', OPEN]] as 
     await expect(picture).toHaveAttribute('src', THIRD);
     // time enough for a second request to leave
     await page.waitForTimeout(1500);
-    const asked = server.asked.length;
     for (const route of server.asked) await answer(route);
     await expect.poll(() => drawn(picture)).toBe(true);
     await expect(tiles.nth(2)).toHaveAttribute('data-state', 'loaded');
-    expect(asked, 'requests for the photo while its tile loaded').toBe(1);
-    expect(server.asked.length, 'requests for the photo in all').toBe(1);
+    // on a slow machine all this may take longer than the 5 s of silence after which the worker asks again (SILENCE_MS): such a
+    // request is right, any before it is the fault this test is for
+    const early = server.at.filter((t) => t - server.at[0]! < 4900);
+    expect(early, 'requests for the photo while its first download may still answer').toHaveLength(1);
 
     // it is kept: in a fresh document, the picture server gone, the photo opens again from the device
     await expect.poll(() => kept(page)).toContain(THIRD);

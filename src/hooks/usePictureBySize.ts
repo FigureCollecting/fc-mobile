@@ -18,7 +18,8 @@ export interface Aimed {
 export function aimedAt(photo: SizedPicture | undefined, own: string | undefined): Aimed | undefined {
   if (photo === undefined) return undefined;
   const bySize = pictureSizes.value && photo.url !== own && sizesOf(photo).length > 0;
-  return bySize ? { url: photo.url, photo } : { url: photo.url };
+  // each pick an object of its own, the same photo's too: what failed is then asked for again (usePictureBySize)
+  return bySize ? { url: photo.url, photo: { ...photo } } : { url: photo.url };
 }
 
 export interface PictureBySize {
@@ -42,7 +43,7 @@ const wholeFile = ({ url, width, height }: SizedPicture): PictureSize => ({ url,
 export function usePictureBySize(photo: SizedPicture | undefined, drawn: Drawn | undefined, cors = true): PictureBySize {
   const neededPx = drawn !== undefined && drawn.photo === photo?.url ? drawn.px : 0;
   const [shown, setShown] = useState<{ photo: string; file: PictureSize }>();
-  // the files that did not come: not asked for again until the network is back or the photo is picked anew
+  // the files that did not come: not asked for again until the network is back or a photo is picked, this one again too
   const [missed, setMissed] = useState<readonly string[]>([]);
   const file = photo === undefined ? undefined : shown?.photo === photo.url ? shown.file : firstFile(photo);
   const next = photo === undefined || file === undefined ? undefined : nextFile(photo, file.px, neededPx);
@@ -71,7 +72,7 @@ export function usePictureBySize(photo: SizedPicture | undefined, drawn: Drawn |
     anew();
     window.addEventListener('online', anew);
     return () => window.removeEventListener('online', anew);
-  }, [photo?.url]);
+  }, [photo]);
 
   return {
     src: file?.url,

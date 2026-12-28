@@ -238,6 +238,33 @@ describe('DetailPane: the photos chip', () => {
     }
   });
 
+  it('a picked photo whose sharper files failed is asked for again when its own tile is tapped again', async () => {
+    fixturePhotos(5);
+    pictureSizes.value = true;
+    vi.stubGlobal('devicePixelRatio', 2);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 400, bottom: 400, width: 400, height: 400, toJSON: () => ({}) } as DOMRect);
+    const asked: string[] = [];
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value(this: HTMLImageElement) { asked.push(this.src); return Promise.reject(new DOMException('no', 'EncodingError')); } });
+    try {
+      const user = userEvent.setup();
+      renderWithProviders(<DetailPane figure={local} index={0} total={7} onClose={() => {}} />);
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      const third = within(await screen.findByRole('dialog', { name: 'Photos' })).getAllByRole('button', { name: /^Photo \d/ })[2]!;
+      const c = `https://images.figurecollecting.com/d/${'c'.repeat(64)}`;
+      await user.click(third);
+      await waitFor(() => expect(asked).toHaveLength(2));
+      expect(asked).toEqual([`${c}/1024`, c]);
+      await user.click(third);
+      await waitFor(() => expect(asked).toHaveLength(4));
+      expect(asked.slice(2)).toEqual([`${c}/1024`, c]);
+    } finally {
+      pictureSizes.value = false;
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      delete (HTMLImageElement.prototype as Partial<HTMLImageElement>).decode;
+    }
+  });
+
   // PHOTOS-ZOOM U2 item 4 (pane): with the sheet at its strip, a swipe across the pane's picture steps the PHOTO; closed, a
   // swipe does nothing (the pane has no figures to step)
   it('U2: with the sheet open, a swipe across the picture steps the photos; closed, a swipe changes nothing', async () => {

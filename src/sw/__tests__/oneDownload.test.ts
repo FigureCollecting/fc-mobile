@@ -569,6 +569,31 @@ describe('a size of a photo (IMG-S1-D)', () => {
     expect(stored()).toEqual([]);
   });
 
+  // the small copies are made first: 512 is there while 1024 is still a 404
+  it('a copy already stored answers though a larger one was missing: at once while the photo is on its way, and with no connection', async () => {
+    const LARGER = `${PHOTO}/1024`;
+    const tile = show(img(SMALL));
+    await quiet();
+    asked[0]!.answer(picture('small'));
+    expect(await tile).toBe('small');
+    await quiet();
+    const large = show(img(LARGER, 'no-cors'));
+    await quiet();
+    asked[1]!.answer(none());
+    await quiet();
+    expect(urls()).toEqual([SMALL, LARGER, PHOTO]);
+    // the photo still on its way: the tile does not wait for it
+    expect(await show(img(SMALL))).toBe('small');
+    asked[2]!.fail();
+    expect(await large).toBe('refused');
+    await quiet();
+    expect(await show(img(SMALL))).toBe('small');
+    expect(asked).toHaveLength(3);
+    // a withheld photo's stored copy is refused all the same
+    await withhold(PHOTO);
+    expect(await show(img(SMALL))).toBe('refused');
+  });
+
   it('a size missing once is asked for again after ten minutes: they are made photo by photo', async () => {
     const now = vi.spyOn(performance, 'now');
     const start = performance.now();

@@ -496,6 +496,82 @@ describe('what changes while a request waits', () => {
     expect(stored()).toEqual([]);
   });
 
+  /**
+   * The account cleared before the k-th cache read or write of the first request and those that wait for it, the first
+   * answered or failed: whether it was cleared at all, whether every request had come by then and had noted its account, and
+   * whether the picture was kept. (One that comes after the change is the next account's own: its picture may be kept.)
+   */
+  async function clearedBefore(k: number, waiting: number, firstFails: boolean): Promise<{ cleared: boolean; come: boolean; noted: boolean; kept: boolean }> {
+    const raw = storage.open;
+    let step = 0;
+    let notes = 0;
+    const all: Promise<string>[] = [];
+    const seen = { cleared: false, come: false, noted: false, kept: false };
+    storage.open = async (name) => {
+      const cache = await raw(name);
+      const before = async () => {
+        step += 1;
+        if (step !== k) return;
+        const generation = await raw(ACCOUNT_GENERATION_CACHE);
+        // read off right at the write: requests go on while a clear is on its way
+        Object.assign(seen, { cleared: true, come: all.length > waiting, noted: notes > waiting });
+        await generation.put('/__fc/account-generation', new Response(`moved ${k}`));
+        await (await raw(BROWSED_MEDIA_CACHE)).delete(PHOTO, { ignoreVary: true });
+      };
+      return {
+        match: async (r: RequestInfo, o?: CacheQueryOptions) => {
+          await before();
+          // the requests' own notes are the first reads of this cache: the store checks read it only once an answer is here
+          if (name === ACCOUNT_GENERATION_CACHE) notes += 1;
+          return cache.match(r, o);
+        },
+        put: async (r: RequestInfo, res: Response) => (await before(), cache.put(r, res)),
+        delete: async (r: RequestInfo, o?: CacheQueryOptions) => (await before(), cache.delete(r, o)),
+      } as unknown as Cache;
+    };
+    const from = asked.length;
+    all.push(show(img(PHOTO)));
+    await quiet();
+    for (let i = 0; i < waiting; i++) all.push(show(img(PHOTO, 'no-cors')));
+    await quiet();
+    for (let i = from; i <= from + waiting; i++) {
+      if (firstFails && i === from) asked[i]!.fail();
+      else asked[i]?.answer(picture());
+      await quiet();
+    }
+    expect(await Promise.all(all)).toEqual([firstFails ? 'refused' : 'bytes', ...Array<string>(waiting).fill('bytes')]);
+    await quiet();
+    seen.kept = stored().includes(PHOTO);
+    storage.open = raw;
+    await (await raw(BROWSED_MEDIA_CACHE)).delete(PHOTO, { ignoreVary: true });
+    return seen;
+  }
+
+  for (const waiting of [1, 2]) {
+    for (const firstFails of [false, true]) {
+      it(`the account, before any single read or write of ${waiting + 1} requests, the first ${firstFails ? 'failed' : 'answered'}: never kept once each has noted its account`, async () => {
+        const keptAt: number[] = [];
+        const keptBeforeANote: number[] = [];
+        let places = 0;
+        for (let k = 1; ; k++) {
+          const { cleared, come, noted, kept } = await clearedBefore(k, waiting, firstFails);
+          if (!cleared) {
+            // the control: no change of account, so the picture is kept
+            expect(kept).toBe(true);
+            break;
+          }
+          places += 1;
+          if (kept && come) (noted ? keptAt : keptBeforeANote).push(k);
+        }
+        expect(places).toBeGreaterThan(10);
+        expect(keptAt, `kept after the notes, of ${places} places`).toEqual([]);
+        // the one gap left: the account changes after a request reached the worker and before that request's own first read
+        // (two that come together read in turn, so the second's gap spans the first's reads)
+        expect(keptBeforeANote.length, `kept before a note, at ${keptBeforeANote.join()}`).toBeLessThanOrEqual(2 * waiting - 1);
+      }, 60_000);
+    }
+  }
+
   it('the account and a sync that withheld the picture: refused, not asked for again', async () => {
     const first = show(img(PHOTO));
     await quiet();

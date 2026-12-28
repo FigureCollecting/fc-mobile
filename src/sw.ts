@@ -34,8 +34,9 @@ registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), { deny
 // a route turns that cache off. A document also draws again, without a request, an image it already
 // decoded (measured outside the suite too). The <img>s of the case view, the figure page, JustifiedRows
 // and DetailPane set crossorigin (their tests pin it). PhotoSwipe's <img> in the Collection's
-// FigureViewer does not, so it asks in no-cors mode; the worker asks the origin for it in CORS mode all
-// the same (asCors), so its answer is copied, stored and served offline like any other. Only a no-cors
+// FigureViewer does not, and the case's CSS background photos (CabinetScene) cannot, so they ask in
+// no-cors mode; the worker asks the origin for them in CORS mode all the same (asCors), so their answers
+// are copied, stored (in the browsed cache's 200 at most) and served offline like any other. Only a no-cors
 // fetch() of the page's own could still get an opaque answer, which cannot be copied and goes as it is.
 // One picture is downloaded once: a second <img> request for an address under way waits for that
 // download and is then answered from what it stored (downloads). src/sw/__tests__/sw.test.ts pins the refusal, the

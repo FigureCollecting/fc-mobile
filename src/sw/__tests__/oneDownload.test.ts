@@ -503,6 +503,22 @@ describe('a size of a photo (IMG-S1-D)', () => {
     expect(asked).toHaveLength(2);
   });
 
+  it('there is none, and the photo is withheld while another request waits for it: that one is refused', async () => {
+    const tile = show(img(SMALL));
+    await quiet();
+    asked[0]!.answer(none());
+    await quiet();
+    const large = show(img(MIDDLE, 'no-cors'));
+    await quiet();
+    await withhold(PHOTO);
+    asked[1]!.answer(picture('whole'));
+    expect(await tile).toBe('whole');
+    expect(await large).toBe('refused');
+    await quiet();
+    expect(urls()).toEqual([SMALL, PHOTO]);
+    expect(stored()).toEqual([]);
+  });
+
   it('there is none, and no photo either: the photo\'s own 404 is the answer, nothing kept', async () => {
     const tile = show(img(SMALL));
     await quiet();

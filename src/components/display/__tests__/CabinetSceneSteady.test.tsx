@@ -129,7 +129,7 @@ describe('CabinetScene, steadyLayout: after the first layout the wall holds', ()
     expect(Object.values(arts(container)).every((k) => k === 'masked')).toBe(true);
   });
 
-  it('a picture that would draw wider than its place stays a plate there, and no other figure moves for it', () => {
+  it('a picture that would draw wider than its place is drawn there all the same, no plate, and no other figure moves for it', () => {
     const { container, rerender } = laidOutAsPlates();
     const placed = places(container);
     // an opaque-sided 4:1 picture draws 4 x its height wide, far past the 0.75 a plate packs by
@@ -137,7 +137,8 @@ describe('CabinetScene, steadyLayout: after the first layout the wall holds', ()
     measured.margins.set(maskOf(FIGURES[2]), SOLID);
     rerender(<CabinetScene {...props({ imageFor: wide, imagesComplete: false })} />);
     expect(places(container)).toEqual(placed);
-    expect(arts(container)['Figure 2']).toBe('plate');
+    expect(arts(container)['Figure 2']).toBe('masked');
+    expect(buttons(container).find((b) => b.dataset.figureId === 'f2')!.querySelector('.cab-figure__plate')).toBeNull();
   });
 
   it('lays out again at once for an explicit change: a new filter or order', () => {

@@ -6,6 +6,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
 import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from '../../media/keptImages';
+import { photoOf } from '../../media/address';
 import { ACCOUNT_GENERATION_CACHE, moveAccountGeneration } from '../accountGeneration';
 
 const registerRoute = vi.hoisted(() => vi.fn());
@@ -535,6 +536,18 @@ describe('a size of a photo (IMG-S1-D)', () => {
     await quiet();
     expect(urls().slice(3)).toEqual([SMALL]);
   });
+
+  it('remembers a thousand photos without sizes, then starts anew rather than grow for ever', async () => {
+    const nth = (i: number) => `https://images.figurecollecting.com/d/${i.toString(16).padStart(64, '0')}`;
+    vi.mocked(fetch).mockImplementation(async (r) => (photoOf((r as Request).url) === (r as Request).url ? new Response('gone', { status: 404 }) : (asked.push({ request: r as Request } as Asked), none())));
+    for (let i = 0; i <= 1000; i++) await show(img(`${nth(i)}/512`));
+    expect(asked).toHaveLength(1001);
+    // the last is remembered still, the first no more
+    await show(img(`${nth(1000)}/1024`));
+    expect(asked).toHaveLength(1001);
+    await show(img(`${nth(0)}/1024`));
+    expect(asked).toHaveLength(1002);
+  }, 60_000);
 
   it('a failure that is no 404 (the link, a 5xx) is the size\'s own: the whole photo is not loaded for it', async () => {
     const broken = show(img(SMALL));

@@ -14,7 +14,10 @@ export interface Photo {
 export interface PictureServer {
   /** What was asked of it, in order: a photo's letter, and `/<size>` for a size of it. */
   asked: string[];
+  /** Whether it has the photos' sizes. */
   sizes: boolean;
+  /** Whether the app's server says so (/features.json). */
+  switchedOn: boolean;
   up: boolean;
   /** Held answers: a request it matches waits for `release`. */
   hold: RegExp | undefined;
@@ -31,6 +34,7 @@ export async function pictureServer(context: BrowserContext, photo: Photo, switc
   const server: PictureServer = {
     asked: [],
     sizes: true,
+    switchedOn,
     up: true,
     hold: undefined,
     release: () => {
@@ -39,7 +43,7 @@ export async function pictureServer(context: BrowserContext, photo: Photo, switc
       held = [];
     },
   };
-  await context.route('**/features.json', (route) => (server.up ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ signOutEverywhere: false, pictureSizes: switchedOn }) }) : route.abort('internetdisconnected')));
+  await context.route('**/features.json', (route) => (server.up ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ signOutEverywhere: false, pictureSizes: server.switchedOn }) }) : route.abort('internetdisconnected')));
   await context.route(/^https:\/\/images\.figurecollecting\.com\//, async (route: Route) => {
     if (!server.up) return route.abort('internetdisconnected');
     const name = nameOf(route.request().url());

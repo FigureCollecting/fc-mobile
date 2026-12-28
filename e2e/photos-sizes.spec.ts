@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures';
+import { blockHandsOff } from './handsOff';
 import { kept, openPhotos, pictureServer, tapAt } from './photoSizes';
 import { atRest } from './sheetRest';
 import { touchPinch } from './touch';
@@ -123,6 +124,7 @@ for (const [host, viewport, deviceScaleFactor, sizes] of [
       const looks: { box: number[]; zoomed: string }[][] = [];
       for (const switchedOn of [false, true]) {
         const context = await browser.newContext({ viewport, hasTouch: true, isMobile: true, deviceScaleFactor, serviceWorkers: 'allow' });
+        await blockHandsOff(context);
         try {
           await pictureServer(context, size, switchedOn);
           const page = await context.newPage();
@@ -207,8 +209,7 @@ test('the whole photo on the phone: tile and big photo stand from it, online wit
   const first = await openPhotos(page, PHOTO);
   await tapAt(page, first.tiles.nth(2));
   await expect.poll(() => kept(page)).toContain('c');
-  await context.unroute('**/features.json');
-  await context.route('**/features.json', (route) => (server.up ? route.fulfill({ status: 200, contentType: 'application/json', body: '{"pictureSizes":true}' }) : route.abort('internetdisconnected')));
+  server.switchedOn = true;
   for (const up of [true, false]) {
     server.asked.length = 0;
     const { tiles, picture } = await openPhotos(page, PHOTO);
@@ -258,8 +259,7 @@ test('the switch turned off again: copies kept from before are not used, and no 
   const server = await pictureServer(context, PHOTO);
   const first = await openPhotos(page, PHOTO);
   await expect.poll(() => tilesNow(first.tiles)).toEqual(Array(5).fill({ state: 'loaded', enough: true }));
-  await context.unroute('**/features.json');
-  await context.route('**/features.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{"pictureSizes":false}' }));
+  server.switchedOn = false;
   server.asked.length = 0;
   const { tiles, picture } = await openPhotos(page, PHOTO);
   await expect.poll(() => tilesNow(tiles)).toEqual(Array(5).fill({ state: 'loaded', enough: true }));

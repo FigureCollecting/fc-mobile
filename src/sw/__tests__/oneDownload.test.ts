@@ -331,6 +331,20 @@ describe('what changes while a request waits', () => {
     expect(stored()).toEqual([]);
   });
 
+  it('the account and a sync that withheld the picture: refused, not asked for again', async () => {
+    const first = show(img(PHOTO));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    await moveAccountGeneration(storage);
+    await withhold(PHOTO);
+    asked[0]!.fail();
+    await first;
+    await quiet();
+    expect(asked).toHaveLength(1);
+    expect(await second).toBe('refused');
+  });
+
   it('an account that cannot be read counts as changed: answered, not kept', async () => {
     const open = storage.open;
     storage.open = async (name) => {

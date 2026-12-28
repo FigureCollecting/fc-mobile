@@ -67,8 +67,8 @@ const browsed = new CacheFirst({
     new CacheableResponsePlugin({ statuses: [200] }),
     // A picture a sync withheld while it was on its way is not kept. After the write: that is when its last byte is here.
     {
-      cacheDidUpdate: async ({ cacheName, request }) => {
-        if (await isWithheld(request.url)) await (await self.caches.open(cacheName)).delete(request, IGNORE_VARY);
+      cacheDidUpdate: async ({ request }) => {
+        if (await isWithheld(request.url)) await (await self.caches.open(BROWSED_MEDIA_CACHE)).delete(request, IGNORE_VARY);
       },
     },
     new ExpirationPlugin({ maxEntries: 200, purgeOnQuotaError: true }),
@@ -87,20 +87,22 @@ registerRoute(isDerivativeRequest, async (options: { request: Request }) => {
   const { request } = options;
   const { url } = request;
   let account: string | null = null;
+  let accountMoved = false;
   for (;;) {
     // read again after each wait: a sync may have withheld the picture, or kept it, meanwhile
     if (await isWithheld(url)) return Response.error();
     const owned = await (await self.caches.open(OWNED_MEDIA_CACHE)).match(request, IGNORE_VARY);
     if (owned !== undefined) return forThePage(owned);
     if (request.destination !== 'image') return forThePage(await fetch(request, NO_STORE));
+    // ACCT-SWITCH: asked before the account changed, so answered but never kept (the strategy would note the new account)
+    if (accountMoved) return forThePage(await fetch(asCors(request), NO_STORE));
     const underWay = downloads.get(url);
     // no await from here to downloads.set: of two that waited for a download that failed, one asks and the other waits for it
     if (underWay === undefined) break;
     account ??= await readAccountGeneration(self.caches);
     await Promise.race([underWay, new Promise((resolve) => setTimeout(resolve, DOWNLOAD_WAIT_MS))]);
     if (downloads.get(url) === underWay) downloads.delete(url);
-    // ACCT-SWITCH: asked before the account changed, so answered but never kept (the strategy would note the new account)
-    if (account === null || (await readAccountGeneration(self.caches)) !== account) return forThePage(await fetch(asCors(request), NO_STORE));
+    accountMoved = account === null || (await readAccountGeneration(self.caches)) !== account;
   }
   const [response, done] = browsed.handleAll({ ...options, request: asCors(request) } as never);
   const download: Promise<void> = done

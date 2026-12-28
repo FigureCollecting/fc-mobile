@@ -10,7 +10,7 @@
 //  - an explicit change (a filter or sort, a figure added or removed): at once, the very render, as the user asked;
 //  - once, when everything has arrived (the pictures all kept, none left unmeasured): the one tidy-up;
 //  - once, after a quiet spell with something arrived and the rest stalled.
-// A picture that arrives between moments draws in the place its figure already has, when it fits (CabinetScene).
+// A picture that arrives between moments draws in the place its figure already has, smaller when it is too wide for it (CabinetScene).
 import { useEffect, useRef, useState } from 'preact/hooks';
 
 /** The longest the first layout waits for what is still arriving, from when there was something to lay out. */

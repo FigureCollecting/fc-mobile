@@ -29,8 +29,23 @@ describe('deploy/nginx/45-fc-features.sh', () => {
   it('SIGN_OUT_EVERYWHERE=1 offers it', () => {
     const r = run({ SIGN_OUT_EVERYWHERE: '1' });
     expect(r.status).toBe(0);
-    expect(r.body).toEqual({ signOutEverywhere: true });
+    expect(r.body).toEqual({ signOutEverywhere: true, pictureSizes: false });
     expect(r.stdout).toContain('SIGN_OUT_EVERYWHERE is on');
+  });
+
+  it('PICTURE_SIZES=1 lets the app ask for photos by size, each switch on its own', () => {
+    const r = run({ PICTURE_SIZES: '1' });
+    expect(r.status).toBe(0);
+    expect(r.body).toEqual({ signOutEverywhere: false, pictureSizes: true });
+    expect(r.stdout).toContain('PICTURE_SIZES is on');
+    expect(run({ PICTURE_SIZES: '1', SIGN_OUT_EVERYWHERE: '1' }).body).toEqual({ signOutEverywhere: true, pictureSizes: true });
+  });
+
+  it.each([[{ PICTURE_SIZES: '' }], [{ PICTURE_SIZES: '0' }], [{ PICTURE_SIZES: 'true' }], [{ PICTURE_SIZES: "1'; }" }]])('any other PICTURE_SIZES is off: %j', (env) => {
+    const r = run(env);
+    expect(r.status).toBe(0);
+    expect(r.body).toEqual({ signOutEverywhere: false, pictureSizes: false });
+    expect(r.stdout).toContain('PICTURE_SIZES is off');
   });
 
   it.each([[{}], [{ SIGN_OUT_EVERYWHERE: '' }], [{ SIGN_OUT_EVERYWHERE: '0' }], [{ SIGN_OUT_EVERYWHERE: 'true' }], [{ SIGN_OUT_EVERYWHERE: "1'; }" }]])(
@@ -38,7 +53,7 @@ describe('deploy/nginx/45-fc-features.sh', () => {
     (env) => {
       const r = run(env);
       expect(r.status).toBe(0);
-      expect(r.body).toEqual({ signOutEverywhere: false });
+      expect(r.body).toEqual({ signOutEverywhere: false, pictureSizes: false });
       expect(r.stdout).toContain('SIGN_OUT_EVERYWHERE is off');
     },
   );
@@ -53,5 +68,6 @@ describe('the image wires it in', () => {
     expect(web).toContain(copy);
     expect(web.indexOf(copy)).toBeLessThan(web.indexOf('USER 101'));
     expect(web).toMatch(/^ENV SIGN_OUT_EVERYWHERE=0$/m);
+    expect(web).toMatch(/^ENV PICTURE_SIZES=0$/m);
   });
 });

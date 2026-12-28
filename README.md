@@ -239,6 +239,12 @@ lets Profile offer "Sign Out Everywhere". `deploy/nginx/45-fc-features.sh`
 writes it at start as `/features.json`, which the app asks for while it runs:
 an open app follows on the next look at Profile or the next press.
 
+`PICTURE_SIZES=1` (container env, default `0`; any other value is off) lets the
+app ask for a photo's smaller copies, `<photo address>/<128 to 2048>`, in the
+same `/features.json`. Turn it on only once the image address answers those
+paths, a missing copy as a 404 with the CORS header: the app then loads the
+photo itself. An open app follows the next time the person comes back to it.
+
 `vite preview` sends the same headers, so the e2e suite runs under the CSP and
 fails on any `securitypolicyviolation`. Component CSS therefore goes through
 `<Style css={...} />` (constructed stylesheets), never a `<style>` element or

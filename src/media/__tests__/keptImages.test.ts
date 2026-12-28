@@ -1545,6 +1545,29 @@ describe('syncKeptImages and the worker\'s browsed cache (src/sw.ts)', () => {
     expect([...(storage.stores.get(OWNED_MEDIA_CACHE)?.keys() ?? [])]).toEqual([url('c')]);
   });
 
+  // IMG-S1-D: a size is named by its photo, and goes with it
+  const sizesOnPhone = (c: string) => [128, 256, 512, 1024, 2048].map((n) => `${url(c)}/${n}`);
+
+  it('deletes with a withheld photo or mask every size of it, and leaves the sizes of what stays', async () => {
+    const storage = device();
+    await syncKeptImages(['h1'], lists({ h1: [img('a', { primary: true, mask: mask('f') }), img('b')] }), { storage });
+    for (const u of [...sizesOnPhone('a'), ...sizesOnPhone('f'), ...sizesOnPhone('b'), ...sizesOnPhone('z')]) await shown(storage, u);
+    await syncKeptImages(['h1'], lists({ h1: [img('b', { primary: true })] }), { storage });
+    expect(browsed(storage)).toEqual([...sizesOnPhone('b'), ...sizesOnPhone('z')].sort());
+    // refilled after the sync that withheld it (a download that ended late): gone at the next
+    await shown(storage, `${url('a')}/512`);
+    await syncKeptImages(['h1'], lists({ h1: [img('b', { primary: true })] }), { storage });
+    expect(browsed(storage)).toEqual([...sizesOnPhone('b'), ...sizesOnPhone('z')].sort());
+  });
+
+  it('deletes there the sizes of a figure\'s photo when the figure left the collection', async () => {
+    const storage = device();
+    await syncKeptImages(['h1', 'h2'], lists({ h1: [img('a', { primary: true })], h2: [img('c', { primary: true })] }), { storage });
+    for (const u of [...sizesOnPhone('a'), ...sizesOnPhone('c')]) await shown(storage, u);
+    await syncKeptImages(['h1'], lists({ h1: [img('a', { primary: true })] }), { storage });
+    expect(browsed(storage)).toEqual(sizesOnPhone('a').sort());
+  });
+
   it('deletes there too the images of a figure that left the collection', async () => {
     const storage = device();
     await syncKeptImages(['h1', 'h2'], lists({ h1: [img('a', { primary: true })], h2: [img('c', { primary: true })] }), { storage });

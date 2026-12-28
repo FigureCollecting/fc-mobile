@@ -61,5 +61,7 @@ ENV HOLDING=0
 # SIGN_OUT_EVERYWHERE=1 lets the app offer it (deploy/nginx/45-fc-features.sh).
 COPY --chown=root:root --chmod=0755 deploy/nginx/45-fc-features.sh /docker-entrypoint.d/45-fc-features.sh
 ENV SIGN_OUT_EVERYWHERE=0
+# PICTURE_SIZES=1 lets the app ask for photos by size (the same script).
+ENV PICTURE_SIZES=0
 USER 101
 EXPOSE 8080

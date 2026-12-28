@@ -54,7 +54,7 @@
 // an immutable image for a later document of that tab past an eviction here (measured outside the
 // suite: src/sw.ts says why); an opaque answer cannot be copied and goes as it is.
 import type { ProductImage } from '@figurecollecting/fc-api-contract';
-import { isMediaUrl } from './address';
+import { isMediaUrl, photoOf } from './address';
 import type { PhotoChoices } from './photoChoice';
 
 /** The kept bytes. Named when only owned figures were kept; unchanged, so what a device kept stays valid. */
@@ -1555,13 +1555,13 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
       }
     }
     // From the worker's browsed cache: every address gone since the last sync, and every withheld one
-    // remembered, so a refill after the sync that withheld it goes at the next.
+    // remembered, so a refill after the sync that withheld it goes at the next. A size goes with its photo (IMG-S1-D).
     const sweep = new Set([...before].filter((u) => !fresh.has(u)));
     for (const u of recorded) sweep.add(u);
     if (sweep.size > 0) {
       const browsed = await storage.open(BROWSED_MEDIA_CACHE);
       for (const key of await browsed.keys()) {
-        if (!sweep.has(key.url)) continue;
+        if (!sweep.has(photoOf(key.url))) continue;
         await touch();
         await browsed.delete(key, IGNORE_VARY);
       }

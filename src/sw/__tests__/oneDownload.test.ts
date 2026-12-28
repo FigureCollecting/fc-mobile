@@ -425,6 +425,218 @@ describe('how long a request waits: as long as the first download shows signs of
   });
 });
 
+describe('a size of a photo (IMG-S1-D)', () => {
+  const SMALL = `${PHOTO}/512`;
+  const MIDDLE = `${PHOTO}/2048`;
+  const none = () => new Response('no such size', { status: 404 });
+  const urls = () => asked.map((a) => a.request.url);
+
+  it('is asked for, kept under its own address and answered from there, as a photo is', async () => {
+    const first = show(img(SMALL));
+    await quiet();
+    expect(asked.map((a) => [a.request.url, a.init])).toEqual([[SMALL, { cache: 'no-store' }]]);
+    asked[0]!.answer(picture('small'));
+    expect(await first).toBe('small');
+    await quiet();
+    expect(stored()).toEqual([SMALL]);
+    expect(await show(img(SMALL, 'no-cors'))).toBe('small');
+    expect(asked).toHaveLength(1);
+  });
+
+  it('one download for one size; another size is another picture', async () => {
+    const two = [show(img(SMALL)), show(img(SMALL, 'no-cors'))];
+    const other = show(img(MIDDLE));
+    await quiet();
+    expect(urls().sort()).toEqual([MIDDLE, SMALL]);
+    for (const a of asked) a.answer(picture(a.request.url === SMALL ? 'small' : 'middle'));
+    expect(await Promise.all([...two, other])).toEqual(['small', 'small', 'middle']);
+  });
+
+  it('is not asked for when the photo itself is on the phone, kept or shown before: the photo answers', async () => {
+    await (await storage.open(OWNED_MEDIA_CACHE)).put(PHOTO, picture('kept photo'));
+    expect(await show(img(SMALL))).toBe('kept photo');
+    await (await storage.open(OWNED_MEDIA_CACHE)).delete(PHOTO);
+    await (await storage.open(BROWSED_MEDIA_CACHE)).put(PHOTO, picture('shown photo'));
+    expect(await show(img(SMALL))).toBe('shown photo');
+    expect(await show(img(MIDDLE, 'no-cors'))).toBe('shown photo');
+    expect(asked).toEqual([]);
+    expect(stored()).toEqual([PHOTO]);
+  });
+
+  it('a photo asked for whole is never answered with a size', async () => {
+    await (await storage.open(BROWSED_MEDIA_CACHE)).put(SMALL, picture('small'));
+    const whole = show(img(PHOTO));
+    await quiet();
+    expect(urls()).toEqual([PHOTO]);
+    asked[0]!.answer(picture('whole'));
+    expect(await whole).toBe('whole');
+  });
+
+  it('there is none (404): the photo is answered, kept under its own address only, and no size of it is asked for again', async () => {
+    const tile = show(img(SMALL));
+    await quiet();
+    asked[0]!.answer(none());
+    await quiet();
+    expect(urls()).toEqual([SMALL, PHOTO]);
+    expect(asked[1]!.init).toEqual({ cache: 'no-store' });
+    // the large picture asks for its own size while the photo is still on its way
+    const large = show(img(MIDDLE, 'no-cors'));
+    await quiet();
+    expect(urls()).toEqual([SMALL, PHOTO]);
+    asked[1]!.answer(picture('whole'));
+    expect(await Promise.all([tile, large])).toEqual(['whole', 'whole']);
+    await quiet();
+    expect(stored()).toEqual([PHOTO]);
+    expect(await show(img(SMALL))).toBe('whole');
+    expect(asked).toHaveLength(2);
+  });
+
+  it('there is none, and two waited for it: one 404 and one photo for all three', async () => {
+    const all = [show(img(SMALL)), show(img(SMALL, 'no-cors')), show(img(SMALL))];
+    await quiet();
+    asked[0]!.answer(none());
+    await quiet();
+    expect(urls()).toEqual([SMALL, PHOTO]);
+    asked[1]!.answer(picture('whole'));
+    expect(await Promise.all(all)).toEqual(['whole', 'whole', 'whole']);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('there is none, and no photo either: the photo\'s own 404 is the answer, nothing kept', async () => {
+    const tile = show(img(SMALL));
+    await quiet();
+    asked[0]!.answer(none());
+    await quiet();
+    asked[1]!.answer(new Response('gone', { status: 404 }));
+    expect(await tile).toBe('gone');
+    await quiet();
+    expect(stored()).toEqual([]);
+  });
+
+  it('a size missing once is asked for again after ten minutes: they are made photo by photo', async () => {
+    const now = vi.spyOn(performance, 'now');
+    const start = performance.now();
+    const at = (ms: number) => now.mockReturnValue(start + ms);
+    at(0);
+    const tile = show(img(SMALL));
+    await quiet();
+    asked[0]!.answer(none());
+    await quiet();
+    asked[1]!.answer(new Response('gone', { status: 404 }));
+    await tile;
+    at(9 * 60_000);
+    void show(img(SMALL));
+    await quiet();
+    expect(urls().slice(2)).toEqual([PHOTO]);
+    asked[2]!.answer(new Response('gone', { status: 404 }));
+    await quiet();
+    at(11 * 60_000);
+    void show(img(SMALL));
+    await quiet();
+    expect(urls().slice(3)).toEqual([SMALL]);
+  });
+
+  it('a failure that is no 404 (the link, a 5xx) is the size\'s own: the whole photo is not loaded for it', async () => {
+    const broken = show(img(SMALL));
+    await quiet();
+    asked[0]!.fail();
+    expect(await broken).toBe('refused');
+    const busy = show(img(SMALL));
+    await quiet();
+    asked[1]!.answer(new Response('busy', { status: 503 }));
+    expect(await busy).toBe('busy');
+    expect(urls()).toEqual([SMALL, SMALL]);
+    await quiet();
+    expect(stored()).toEqual([]);
+  });
+
+  it('of a withheld photo is refused, from no cache and with no request, whether it or the photo is on the phone', async () => {
+    await (await storage.open(BROWSED_MEDIA_CACHE)).put(SMALL, picture('small'));
+    await (await storage.open(BROWSED_MEDIA_CACHE)).put(PHOTO, picture('whole'));
+    await withhold(PHOTO);
+    for (const request of [img(SMALL), img(MIDDLE, 'no-cors'), new Request(SMALL)]) expect(await show(request)).toBe('refused');
+    expect(asked).toEqual([]);
+  });
+
+  it.each([['served', true], ['missing', false]])('the photo withheld, or the account changed, before any single cache step of two requests (the size %s): never kept, never asked for again once withheld', async (_, served) => {
+    /** One run, the event before the k-th cache step. */
+    const run = async (kind: 'withheld' | 'account', k: number) => {
+      const raw = storage.open;
+      let step = 0;
+      let notes = 0;
+      let begun = 0;
+      const seen = { came: false, after: Infinity, open: false };
+      storage.open = async (name) => {
+        const cache = await raw(name);
+        const before = async () => {
+          step += 1;
+          if (step !== k) return;
+          if (kind === 'withheld') {
+            await withhold(PHOTO);
+            Object.assign(seen, { came: true, after: asked.length });
+          } else {
+            const generation = await raw(ACCOUNT_GENERATION_CACHE);
+            // a request that came and had not noted its account yet, or one that is still to come: the next account's
+            Object.assign(seen, { came: true, open: begun < 2 || notes < 2 });
+            await generation.put('/__fc/account-generation', new Response(`moved ${k}`));
+          }
+          for (const u of [PHOTO, SMALL]) await (await raw(BROWSED_MEDIA_CACHE)).delete(u, { ignoreVary: true });
+        };
+        return {
+          match: async (r: RequestInfo, o?: CacheQueryOptions) => {
+            await before();
+            if (name === ACCOUNT_GENERATION_CACHE) notes += 1;
+            return cache.match(r, o);
+          },
+          put: async (r: RequestInfo, res: Response) => (await before(), cache.put(r, res)),
+          delete: async (r: RequestInfo, o?: CacheQueryOptions) => (await before(), cache.delete(r, o)),
+        } as unknown as Cache;
+      };
+      const from = asked.length;
+      begun = 1;
+      const all = [show(img(SMALL))];
+      await quiet();
+      begun = 2;
+      all.push(show(img(SMALL, 'no-cors')));
+      await quiet();
+      for (let i = from; i < from + 6; i++) {
+        asked[i]?.answer(asked[i]!.request.url === SMALL && !served ? none() : picture());
+        await quiet();
+      }
+      const got = await Promise.all(all);
+      await quiet();
+      const kept = stored();
+      storage.open = raw;
+      for (const u of [PHOTO, SMALL]) await (await raw(BROWSED_MEDIA_CACHE)).delete(u, { ignoreVary: true });
+      await (await raw(WITHHELD_CACHE)).delete(withheldKey(PHOTO));
+      // the memory of a missing size is the worker's: a fresh worker for the next run
+      vi.resetModules();
+      registerRoute.mockClear();
+      await import('../../sw');
+      route = registerRoute.mock.calls.find(([m]) => typeof m === 'function')![1] as typeof route;
+      return { ...seen, got, kept, askedAfter: asked.length - seen.after };
+    };
+    for (const kind of ['withheld', 'account'] as const) {
+      const wrong: string[] = [];
+      let places = 0;
+      for (let k = 1; ; k++) {
+        const r = await run(kind, k);
+        if (!r.came) {
+          expect(r.got).toEqual(['bytes', 'bytes']);
+          expect(r.kept).toEqual([served ? SMALL : PHOTO]);
+          break;
+        }
+        places += 1;
+        if (r.kept.length > 0 && !r.open) wrong.push(`${kind} before step ${k}: kept ${r.kept.map((u) => u.slice(-6)).join()}`);
+        // the strategy had its last look at the record before the event: that one request, and no other, may still leave
+        if (kind === 'withheld' && r.askedAfter > 1) wrong.push(`${kind} before step ${k}: ${r.askedAfter} requests after it`);
+      }
+      expect(places).toBeGreaterThan(10);
+      expect(wrong).toEqual([]);
+    }
+  }, 90_000);
+});
+
 describe('what changes while a request waits', () => {
   it('the picture withheld by a sync: refused, not asked for again, and the bytes of the first download are not kept', async () => {
     const first = show(img(PHOTO));

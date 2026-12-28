@@ -7,6 +7,7 @@ import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { API_NAVIGATION, isDerivativeRequest } from './sw/routes';
 import { accountGenerationPlugin, readAccountGeneration } from './sw/accountGeneration';
+import { photoOf } from './media/address';
 import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from './media/keptImages';
 
 declare const self: ServiceWorkerGlobalScope;
@@ -36,7 +37,7 @@ registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), { deny
 // and DetailPane set crossorigin (their tests pin it). PhotoSwipe's <img> in the Collection's
 // FigureViewer does not, and the case's CSS background photos (CabinetScene) cannot, so they ask in
 // no-cors mode; the worker asks the origin for them in CORS mode all the same (asCors), so their answers
-// are copied, stored (in the browsed cache's 200 at most) and served offline like any other. Only a no-cors
+// are copied, stored (in the browsed cache's 600 at most) and served offline like any other. Only a no-cors
 // fetch() of the page's own could still get an opaque answer, which cannot be copied and goes as it is.
 // One picture is downloaded once: a second <img> request for an address under way waits for that
 // download and is then answered from what it stored (downloads). src/sw/__tests__/sw.test.ts pins the refusal, the
@@ -44,6 +45,9 @@ registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), { deny
 // offline, and, with Chromium's caches off, the worker's caches. A document the worker does not
 // control yet (a first visit before clientsClaim, a shift-reload) loads its <img>s through the HTTP
 // cache, and that copy outlives an eviction; no fetch of this route or the sync reads it.
+// IMG-S1-D: a size of a photo (src/media/address.ts) is a picture like any other here, but for three things. The record that
+// withholds it is its photo's. The photo itself, where a cache holds it, answers for it. And a size the origin does not have
+// (a 404) is answered with the photo, downloaded once and kept under the photo's own address.
 // Only a CORS 200 is kept: an opaque response (status 0) can be neither measured nor composited, and
 // costs ~7 MB of quota each. Both caches ignore Vary: the origin sends Vary: Origin, and an <img
 // crossorigin> request then misses a response a fetch() stored (measured in e2e/pwa (b)); the bytes
@@ -59,7 +63,8 @@ function forThePage(response: Response): Response {
   headers.set('Cache-Control', 'no-store');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
-const isWithheld = async (url: string): Promise<boolean> => (await (await self.caches.open(WITHHELD_CACHE)).match(withheldKey(url))) !== undefined;
+/** Whether a sync withheld the picture an address is of: a size goes with its photo (IMG-S1-D). */
+const isWithheld = async (url: string): Promise<boolean> => (await (await self.caches.open(WITHHELD_CACHE)).match(withheldKey(photoOf(url)))) !== undefined;
 const browsed = new CacheFirst({
   cacheName: BROWSED_MEDIA_CACHE,
   matchOptions: IGNORE_VARY,
@@ -91,7 +96,7 @@ const browsed = new CacheFirst({
         if (await isWithheld(request.url)) await (await self.caches.open(BROWSED_MEDIA_CACHE)).delete(request, IGNORE_VARY);
       },
     },
-    new ExpirationPlugin({ maxEntries: 200, purgeOnQuotaError: true }),
+    new ExpirationPlugin({ maxEntries: 600, purgeOnQuotaError: true }),
     // ACCT-SWITCH: last, so it undoes what ExpirationPlugin booked for an answer the account changed under
     accountGenerationPlugin(self.caches, self.indexedDB, (event) => accountOf.get(event)),
   ],
@@ -122,39 +127,66 @@ async function doneOrSilent(download: Download): Promise<void> {
     if (await Promise.race([download.done.then(() => true), new Promise<boolean>((resolve) => setTimeout(resolve, left, false))])) return;
   }
 }
-/** What to ask the origin for an <img>: its own request if CORS, else one in CORS mode, given up when the page gives the <img> up. */
-const asCors = (request: Request): Request => (request.mode === 'cors' ? request : new Request(request.url, { mode: 'cors', credentials: 'omit', signal: request.signal }));
+/**
+ * What to ask the origin for an <img>, at its own address or its photo's: its own request where that is CORS and at that
+ * address, else one in CORS mode, given up when the page gives the <img> up.
+ */
+const asCors = (request: Request, address: string): Request =>
+  request.mode === 'cors' && request.url === address ? request : new Request(address, { mode: 'cors', credentials: 'omit', signal: request.signal });
+/** The photos a size was missing of (a 404), and when: none of their sizes is asked for until they may have been made. */
+const withoutSizes = new Map<string, number>();
+const SIZES_RECHECK_MS = 10 * 60_000;
+/** Far more photos than a person looks at in that time; past it the memory starts anew. */
+const MAX_WITHOUT_SIZES = 1000;
+const hasNoSizes = (photo: string): boolean => performance.now() - (withoutSizes.get(photo) ?? -Infinity) < SIZES_RECHECK_MS;
+const rememberNoSizes = (photo: string): void => {
+  if (withoutSizes.size >= MAX_WITHOUT_SIZES) withoutSizes.clear();
+  withoutSizes.set(photo, performance.now());
+};
 
 registerRoute(isDerivativeRequest, async (options: { request: Request; event: ExtendableEvent }) => {
   const { request } = options;
-  const { url } = request;
+  const photo = photoOf(request.url);
+  // the address to answer from: a size's own, or its photo's once the photo stands in for it
+  let url = request.url;
   if (request.destination === 'image') accountOf.set(options.event, readAccountGeneration(self.caches));
   for (;;) {
     // read again after each wait: a sync may have withheld the picture, or kept it, meanwhile
-    if (await isWithheld(url)) return Response.error();
-    const owned = await (await self.caches.open(OWNED_MEDIA_CACHE)).match(request, IGNORE_VARY);
+    if (await isWithheld(photo)) return Response.error();
+    const owned = await (await self.caches.open(OWNED_MEDIA_CACHE)).match(photo, IGNORE_VARY);
     if (owned !== undefined) return forThePage(owned);
     if (request.destination !== 'image') return forThePage(await fetch(request, NO_STORE));
+    if (url !== photo && (hasNoSizes(photo) || (await (await self.caches.open(BROWSED_MEDIA_CACHE)).match(photo, IGNORE_VARY)) !== undefined)) url = photo;
     const underWay = downloads.get(url);
     // no await from here to downloads.set: of two that waited for a download that failed, one asks and the other waits for it
-    if (underWay === undefined) break;
-    await doneOrSilent(underWay);
-    // done or silent: the next to ask makes a new one
-    if (downloads.get(url) === underWay) downloads.delete(url);
+    if (underWay !== undefined) {
+      await doneOrSilent(underWay);
+      // done or silent: the next to ask makes a new one
+      if (downloads.get(url) === underWay) downloads.delete(url);
+      continue;
+    }
+    const answer = await download(options, url);
+    if (url === photo || answer.status !== 404) return forThePage(answer);
+    // this size is not made (yet): the photo itself, from the top, as it may be under way or withheld by now
+    rememberNoSizes(photo);
   }
-  const [response, done] = browsed.handleAll({ ...options, request: asCors(request) } as never);
-  const download: Download = {
+});
+
+/** An <img>'s picture at this address, from the browsed cache or the origin; under way (downloads) from this call on. */
+function download(options: { request: Request; event: ExtendableEvent }, url: string): Promise<Response> {
+  const [response, done] = browsed.handleAll({ ...options, request: asCors(options.request, url) } as never);
+  const underWay: Download = {
     lastSign: performance.now(),
     done: done
       .catch(() => undefined)
       .then(() => {
-        if (downloads.get(url) === download) downloads.delete(url);
+        if (downloads.get(url) === underWay) downloads.delete(url);
       }),
   };
-  downloads.set(url, download);
-  downloadOf.set(options.event, download);
-  return forThePage(await response);
-});
+  downloads.set(url, underWay);
+  downloadOf.set(options.event, underWay);
+  return response;
+}
 
 clientsClaim();
 

@@ -138,7 +138,7 @@ describe('service worker wiring', () => {
     // so the worker's caches hold the only copy and the owned sync's eviction leaves none behind.
     expect(cacheFirst.options.fetchOptions).toEqual({ cache: 'no-store' });
     expect(wb.CacheableResponsePlugin).toHaveBeenCalledWith({ statuses: [200] });
-    expect(wb.ExpirationPlugin).toHaveBeenCalledWith({ maxEntries: 200, purgeOnQuotaError: true });
+    expect(wb.ExpirationPlugin).toHaveBeenCalledWith({ maxEntries: 600, purgeOnQuotaError: true });
     // ACCT-SWITCH: the account generation plugin last, so its undo runs after ExpirationPlugin booked the address
     // IMG-S1-A: between them the one that keeps no picture withheld while it was on its way (oneDownload.test.ts)
     // and before all the one that sees a download's signs of life

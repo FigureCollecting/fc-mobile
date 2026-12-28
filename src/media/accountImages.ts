@@ -6,7 +6,7 @@
 // signed-out ones stay for whoever signs in next). Nothing else is touched: the shell's precache, the device's look (theme,
 // case look: not private; but the case look's dismissed misfits, ids of the account's figures, go: ACCT-SWITCH), and every per-account row of the local store (the outbox, facets, tokens,
 // device keys) are keyed or kept elsewhere.
-import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
+import { BROWSED_MEDIA_CACHE, holdKeptImages, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE, SIZED_MEDIA_CACHE, WITHHELD_CACHE } from './keptImages';
 import { RECENT_SEARCHES_KEY } from '../local/recentSearches';
 import { ACCOUNT_WRITES_KEY, moveAccountEpoch } from '../local/accountWrites';
 import { forgetAccountRecents } from '../storage/accountRecents';
@@ -16,8 +16,8 @@ import { moveAccountGeneration } from '../sw/accountGeneration';
 import { forgetDismissedMisfits } from '../components/display/casePrefs';
 
 /** Every cache that holds an account's images or their records (IMG-FRESH-PERSIST: its last sync's too); never the workbox precache. */
-export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, WITHHELD_CACHE, IMAGE_SYNC_CACHE];
-/** workbox-expiration 7 (CacheTimestampsModel): one row per address the browsed cache stored, with its cache's name. */
+export const ACCOUNT_IMAGE_CACHES: readonly string[] = [OWNED_MEDIA_CACHE, IMAGE_LISTS_CACHE, BROWSED_MEDIA_CACHE, SIZED_MEDIA_CACHE, WITHHELD_CACHE, IMAGE_SYNC_CACHE];
+/** workbox-expiration 7 (CacheTimestampsModel): one row per address the worker's caches of shown pictures stored, with the cache's name. */
 const EXPIRY_DB = 'workbox-expiration';
 const EXPIRY_STORE = 'cache-entries';
 
@@ -109,7 +109,7 @@ export async function forgetAccountImages(device: ImageDevice): Promise<void> {
 
 /** Delete the images' bytes alone, to make room on a full disk: the account's lists and records stay, and it fetches them again. */
 export async function dropImageBytes(storage: CacheStorage | undefined): Promise<void> {
-  if (storage !== undefined) await Promise.all([OWNED_MEDIA_CACHE, BROWSED_MEDIA_CACHE].map((name) => storage.delete(name)));
+  if (storage !== undefined) await Promise.all([OWNED_MEDIA_CACHE, BROWSED_MEDIA_CACHE, SIZED_MEDIA_CACHE].map((name) => storage.delete(name)));
 }
 
 /** The expiry book is opened as it is, never made: an open that would create it is aborted, which leaves no database. */
@@ -134,10 +134,12 @@ async function forgetExpiryRows(factory: IDBFactory): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(EXPIRY_STORE, 'readwrite');
       const store = tx.objectStore(EXPIRY_STORE);
-      const keys = store.index('cacheName').getAllKeys(IDBKeyRange.only(BROWSED_MEDIA_CACHE));
-      keys.onsuccess = () => {
-        for (const key of keys.result) store.delete(key);
-      };
+      for (const cache of [BROWSED_MEDIA_CACHE, SIZED_MEDIA_CACHE]) {
+        const keys = store.index('cacheName').getAllKeys(IDBKeyRange.only(cache));
+        keys.onsuccess = () => {
+          for (const key of keys.result) store.delete(key);
+        };
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);

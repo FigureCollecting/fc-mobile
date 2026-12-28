@@ -5,7 +5,7 @@ import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
-import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from '../../media/keptImages';
+import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, SIZED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from '../../media/keptImages';
 import { photoOf } from '../../media/address';
 import { ACCOUNT_GENERATION_CACHE, moveAccountGeneration } from '../accountGeneration';
 
@@ -35,7 +35,14 @@ let storage: FakeCaches;
 let route: (o: { request: Request; event: Event }) => Promise<Response>;
 
 const picture = (body: BodyInit = 'bytes') => new Response(body, { status: 200, headers: { 'content-type': 'image/png' } });
-const stored = () => [...(storage.stores.get(BROWSED_MEDIA_CACHE)?.keys() ?? [])];
+const heldIn = (name: string) => [...(storage.stores.get(name)?.keys() ?? [])];
+/** What the worker stored of all it showed: whole photos, then copies. */
+const stored = () => [...heldIn(BROWSED_MEDIA_CACHE), ...heldIn(SIZED_MEDIA_CACHE)];
+/** Nothing of the photo is left from an earlier run. */
+const emptied = async (open: CacheStorage['open']) => {
+  await (await open(BROWSED_MEDIA_CACHE)).delete(PHOTO, { ignoreVary: true });
+  await (await open(SIZED_MEDIA_CACHE)).delete(`${PHOTO}/512`, { ignoreVary: true });
+};
 /** Every step already possible taken: cache, database and timer turns (real timers). */
 const quiet = async () => {
   for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0));
@@ -464,8 +471,40 @@ describe('a size of a photo (IMG-S1-D)', () => {
     expect(stored()).toEqual([PHOTO]);
   });
 
+  it('has a cache of its own: copies never take the place of whole photos', async () => {
+    const all = [show(img(SMALL)), show(img(OTHER))];
+    await quiet();
+    for (const a of asked) a.answer(picture());
+    await Promise.all(all);
+    await quiet();
+    expect(heldIn(SIZED_MEDIA_CACHE)).toEqual([SMALL]);
+    expect(heldIn(BROWSED_MEDIA_CACHE)).toEqual([OTHER]);
+  });
+
+  it.each([['a copy', SMALL], ['a whole photo', PHOTO]])('the device is full as %s is stored: it is shown, the copies are emptied first and alone, whole photos only once no copy is left, the kept ones never', async (_, url) => {
+    // a copy and a photo of others, stored by an earlier life of the worker: this one has not touched their caches
+    await (await storage.open(SIZED_MEDIA_CACHE)).put(`${OTHER}/512`, picture());
+    await (await storage.open(BROWSED_MEDIA_CACHE)).put(OTHER, picture());
+    await (await storage.open(OWNED_MEDIA_CACHE)).put(OTHER, picture());
+    const open = storage.open;
+    storage.open = async (name) => {
+      const cache = await open(name);
+      return Object.assign(cache, { put: async () => Promise.reject(Object.assign(new Error('full'), { name: 'QuotaExceededError' })) });
+    };
+    const left = async () => {
+      const shown = show(img(url));
+      await quiet();
+      asked.at(-1)!.answer(picture('shown'));
+      expect(await shown).toBe('shown');
+      await quiet();
+      return [SIZED_MEDIA_CACHE, BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE].map((name) => heldIn(name).length);
+    };
+    expect(await left()).toEqual([0, 1, 1]);
+    expect(await left()).toEqual([0, 0, 1]);
+  });
+
   it('a photo asked for whole is never answered with a size', async () => {
-    await (await storage.open(BROWSED_MEDIA_CACHE)).put(SMALL, picture('small'));
+    await (await storage.open(SIZED_MEDIA_CACHE)).put(SMALL, picture('small'));
     const whole = show(img(PHOTO));
     await quiet();
     expect(urls()).toEqual([PHOTO]);
@@ -580,7 +619,7 @@ describe('a size of a photo (IMG-S1-D)', () => {
   });
 
   it('of a withheld photo is refused, from no cache and with no request, whether it or the photo is on the phone', async () => {
-    await (await storage.open(BROWSED_MEDIA_CACHE)).put(SMALL, picture('small'));
+    await (await storage.open(SIZED_MEDIA_CACHE)).put(SMALL, picture('small'));
     await (await storage.open(BROWSED_MEDIA_CACHE)).put(PHOTO, picture('whole'));
     await withhold(PHOTO);
     for (const request of [img(SMALL), img(MIDDLE, 'no-cors'), new Request(SMALL)]) expect(await show(request)).toBe('refused');
@@ -609,7 +648,7 @@ describe('a size of a photo (IMG-S1-D)', () => {
             Object.assign(seen, { came: true, open: begun < 2 || notes < 2 });
             await generation.put('/__fc/account-generation', new Response(`moved ${k}`));
           }
-          for (const u of [PHOTO, SMALL]) await (await raw(BROWSED_MEDIA_CACHE)).delete(u, { ignoreVary: true });
+          await emptied(raw);
         };
         return {
           match: async (r: RequestInfo, o?: CacheQueryOptions) => {
@@ -636,7 +675,7 @@ describe('a size of a photo (IMG-S1-D)', () => {
       await quiet();
       const kept = stored();
       storage.open = raw;
-      for (const u of [PHOTO, SMALL]) await (await raw(BROWSED_MEDIA_CACHE)).delete(u, { ignoreVary: true });
+      await emptied(raw);
       await (await raw(WITHHELD_CACHE)).delete(withheldKey(PHOTO));
       // the memory of a missing size is the worker's: a fresh worker for the next run
       vi.resetModules();

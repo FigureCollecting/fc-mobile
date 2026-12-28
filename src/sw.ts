@@ -1,14 +1,15 @@
 /// <reference lib="webworker" />
 import { clientsClaim } from 'workbox-core';
+import { registerQuotaErrorCallback } from 'workbox-core/registerQuotaErrorCallback.js';
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
-import { CacheFirst } from 'workbox-strategies';
+import { CacheFirst, type StrategyOptions } from 'workbox-strategies';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { API_NAVIGATION, isDerivativeRequest } from './sw/routes';
 import { accountGenerationPlugin, readAccountGeneration } from './sw/accountGeneration';
 import { photoOf } from './media/address';
-import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from './media/keptImages';
+import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, SIZED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from './media/keptImages';
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -37,7 +38,7 @@ registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), { deny
 // and DetailPane set crossorigin (their tests pin it). PhotoSwipe's <img> in the Collection's
 // FigureViewer does not, and the case's CSS background photos (CabinetScene) cannot, so they ask in
 // no-cors mode; the worker asks the origin for them in CORS mode all the same (asCors), so their answers
-// are copied, stored (in the browsed cache's 600 at most) and served offline like any other. Only a no-cors
+// are copied, stored (in the browsed cache's 200 at most) and served offline like any other. Only a no-cors
 // fetch() of the page's own could still get an opaque answer, which cannot be copied and goes as it is.
 // One picture is downloaded once: a second <img> request for an address under way waits for that
 // download and is then answered from what it stored (downloads). src/sw/__tests__/sw.test.ts pins the refusal, the
@@ -47,7 +48,7 @@ registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), { deny
 // cache, and that copy outlives an eviction; no fetch of this route or the sync reads it.
 // IMG-S1-D: a size of a photo (src/media/address.ts) is a picture like any other here, but for three things. The record that
 // withholds it is its photo's. The photo itself, where a cache holds it, answers for it. And a size the origin does not have
-// (a 404) is answered with the photo, downloaded once and kept under the photo's own address.
+// (a 404) is answered with the photo, downloaded once and kept under the photo's own address. Sizes have a cache of their own.
 // Only a CORS 200 is kept: an opaque response (status 0) can be neither measured nor composited, and
 // costs ~7 MB of quota each. Both caches ignore Vary: the origin sends Vary: Origin, and an <img
 // crossorigin> request then misses a response a fetch() stored (measured in e2e/pwa (b)); the bytes
@@ -65,8 +66,18 @@ function forThePage(response: Response): Response {
 }
 /** Whether a sync withheld the picture an address is of: a size goes with its photo (IMG-S1-D). */
 const isWithheld = async (url: string): Promise<boolean> => (await (await self.caches.open(WITHHELD_CACHE)).match(withheldKey(photoOf(url)))) !== undefined;
-const browsed = new CacheFirst({
-  cacheName: BROWSED_MEDIA_CACHE,
+const wholeOnes = new ExpirationPlugin({ maxEntries: 200 });
+const copies = new ExpirationPlugin({ maxEntries: 600 });
+// The device is full: the photos' copies go first and alone. Whole photos go only once no copy is left; the kept figures' never.
+// Emptied by the cache itself: the plugin knows only a cache this life of the worker has stored in.
+registerQuotaErrorCallback(async () => {
+  const sized = (await (await self.caches.open(SIZED_MEDIA_CACHE)).keys()).length > 0;
+  await (sized ? copies : wholeOnes).deleteCacheAndMetadata();
+  await self.caches.delete(sized ? SIZED_MEDIA_CACHE : BROWSED_MEDIA_CACHE);
+});
+/** The strategy of one of the two caches of what an <img> showed: whole photos and masks, or their copies (IMG-S1-D). */
+const shownPictures = (cache: StrategyOptions, expiration: ExpirationPlugin) => new CacheFirst({
+  ...cache,
   matchOptions: IGNORE_VARY,
   fetchOptions: NO_STORE,
   plugins: [
@@ -92,15 +103,17 @@ const browsed = new CacheFirst({
     new CacheableResponsePlugin({ statuses: [200] }),
     // A picture a sync withheld while it was on its way is not kept. After the write: that is when its last byte is here.
     {
-      cacheDidUpdate: async ({ request }) => {
-        if (await isWithheld(request.url)) await (await self.caches.open(BROWSED_MEDIA_CACHE)).delete(request, IGNORE_VARY);
+      cacheDidUpdate: async ({ cacheName, request }) => {
+        if (await isWithheld(request.url)) await (await self.caches.open(cacheName)).delete(request, IGNORE_VARY);
       },
     },
-    new ExpirationPlugin({ maxEntries: 600, purgeOnQuotaError: true }),
+    expiration,
     // ACCT-SWITCH: last, so it undoes what ExpirationPlugin booked for an answer the account changed under
     accountGenerationPlugin(self.caches, self.indexedDB, (event) => accountOf.get(event)),
   ],
 });
+const browsed = shownPictures({ cacheName: BROWSED_MEDIA_CACHE }, wholeOnes);
+const sizes = shownPictures({ cacheName: SIZED_MEDIA_CACHE }, copies);
 /**
  * ACCT-SWITCH: the account generation each <img> request came under, by its event, read before anything else of it. An
  * account changed since, in a wait or between two reads of the caches: the request is answered, its picture never kept.
@@ -172,9 +185,9 @@ registerRoute(isDerivativeRequest, async (options: { request: Request; event: Ex
   }
 });
 
-/** An <img>'s picture at this address, from the browsed cache or the origin; under way (downloads) from this call on. */
+/** An <img>'s picture at this address, from its cache of shown pictures or the origin; under way (downloads) from this call on. */
 function download(options: { request: Request; event: ExtendableEvent }, url: string): Promise<Response> {
-  const [response, done] = browsed.handleAll({ ...options, request: asCors(options.request, url) } as never);
+  const [response, done] = (photoOf(url) === url ? browsed : sizes).handleAll({ ...options, request: asCors(options.request, url) } as never);
   const underWay: Download = {
     lastSign: performance.now(),
     done: done

@@ -123,5 +123,6 @@ export async function openPagePhotos(page: Page): Promise<OpenPhotos> {
   return { sheet, tiles: sheet.getByRole('button', { name: /^Photo \d/ }), picture: page.locator('.figure-detail__hero .zoomable img') };
 }
 
-/** The addresses the worker's cache of shown pictures holds, named as `asked` is. */
-export const kept = async (page: Page): Promise<string[]> => (await page.evaluate(async () => (await (await caches.open('fc-derivatives-v2')).keys()).map((r) => r.url))).map(nameOf).sort();
+/** The addresses the worker's two caches of shown pictures hold, whole photos and copies, named as `asked` is. */
+export const kept = async (page: Page): Promise<string[]> =>
+  (await page.evaluate(async () => (await Promise.all(['fc-derivatives-v2', 'fc-derivative-sizes-v1'].map(async (name) => (await (await caches.open(name)).keys()).map((r) => r.url)))).flat())).map(nameOf).sort();

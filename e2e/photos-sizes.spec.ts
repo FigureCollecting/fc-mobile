@@ -234,8 +234,9 @@ test('a photo withheld by a sync: its copies are refused, online and offline, an
   // what a sync does that withholds it (src/media/keptImages.ts): its record, and its shown copies deleted (keptImages.test.ts)
   await page.evaluate(async (url) => {
     await (await caches.open('fc-withheld-v1')).put(`/__fc/withheld/${encodeURIComponent(url)}`, new Response(null));
-    const shown = await caches.open('fc-derivatives-v2');
-    for (const key of await shown.keys()) if (key.url.includes('cccc')) await shown.delete(key, { ignoreVary: true });
+    for (const shown of [await caches.open('fc-derivatives-v2'), await caches.open('fc-derivative-sizes-v1')]) {
+      for (const key of await shown.keys()) if (key.url.includes('cccc')) await shown.delete(key, { ignoreVary: true });
+    }
   }, `https://images.figurecollecting.com/d/${'c'.repeat(64)}`);
   for (const up of [true, false]) {
     server.asked.length = 0;

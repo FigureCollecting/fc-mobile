@@ -22,7 +22,8 @@ export default defineConfig({
   timeout: 30_000,
   retries: 0,
   fullyParallel: false,
-  reporter: [['list']],
+  // In CI also the HTML report, which build.yml uploads for a shard that failed.
+  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
   use: {
     baseURL: servers.appUrl,
     trace: 'off',

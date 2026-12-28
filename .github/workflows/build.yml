@@ -62,14 +62,6 @@ jobs:
       - name: Run unit tests
         run: npx vitest run --coverage
 
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
-
-      - name: Run e2e tests
-        # chromium, chromium-bfcache (full Chromium, its back-forward cache on: e2e/account-switch.spec.ts), plus the
-        # sign-off shot projects (full Fold8 panels and desktop).
-        run: npx playwright test --project=chromium --project=chromium-bfcache --project='*-full' --project=desktop
-
       - name: Build application
         run: npm run build
 
@@ -97,14 +89,67 @@ jobs:
           path: dist/
           retention-days: 7
 
+  # The e2e tests, split with Playwright's --shard, on the Node version the web image is built with (Dockerfile).
+  # deploy/__tests__/e2eShards.test.ts checks that the shards together run every test once.
+  # To add a shard, add its number: the total is the number of legs.
+  browser-tests:
+    name: Browser tests (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    # Same push gate as `build`.
+    if: >-
+      github.event_name != 'push'
+      || (github.repository_owner == 'FigureCollecting' && (github.ref_name == 'develop' || github.ref_name == 'main'))
+      || (github.repository_owner != 'FigureCollecting' && github.ref_name != 'develop' && github.ref_name != 'main')
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run e2e tests
+        # chromium, chromium-bfcache (full Chromium, its back-forward cache on: e2e/account-switch.spec.ts), plus the
+        # sign-off shot projects (full Fold8 panels and desktop).
+        run: npx playwright test --project=chromium --project=chromium-bfcache --project='*-full' --project=desktop --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload the report of a failed shard
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: browser-tests-shard${{ matrix.shard }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
   # Branch protection requires a check literally named "Build Application";
-  # the matrix legs are named per-version, so aggregate their result here.
-  # Carries the SAME push gate as `build` above, so this job is SKIPPED (not a
-  # false SUCCESS) on the same pushes where the matrix itself doesn't run.
+  # the matrix legs are named per version and per shard, so aggregate their results here:
+  # a matrix with a failed, cancelled or skipped leg is not "success".
+  # Carries the SAME push gate as the jobs above, so this job is SKIPPED (not a
+  # false SUCCESS) on the same pushes where the matrices themselves don't run.
   build-application:
     name: Build Application
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, browser-tests]
     if: >-
       always() && (
         github.event_name != 'push'
@@ -112,9 +157,7 @@ jobs:
         || (github.repository_owner != 'FigureCollecting' && github.ref_name != 'develop' && github.ref_name != 'main')
       )
     steps:
-      - name: Require all matrix legs green
+      - name: Require all legs and shards green
         run: |
-          if [ "${{ needs.build.result }}" != "success" ]; then
-            echo "build matrix result: ${{ needs.build.result }}"
-            exit 1
-          fi
+          echo "build: ${{ needs.build.result }}, browser tests: ${{ needs.browser-tests.result }}"
+          [ "${{ needs.build.result }}" = "success" ] && [ "${{ needs.browser-tests.result }}" = "success" ]

@@ -109,6 +109,7 @@ export const LATER_PINS: ReadonlyMap<string, string> = new Map([
 /** The steps that may carry NODE_AUTH_TOKEN in their env: npm installs, the coordinator checkout and image builds. */
 export const TOKEN_STEPS: ReadonlyMap<string, TokenStep> = new Map<string, TokenStep>([
   [stepId('build.yml', 'build', 'Install dependencies'), INSTALL],
+  [stepId('build.yml', 'browser-tests', 'Install dependencies'), INSTALL],
   [stepId('security-scan.yml', 'npm-audit', 'Install dependencies'), INSTALL],
   [stepId('stack.yml', 'stack', 'Install app dependencies'), INSTALL],
   [stepId('stack.yml', 'stack', 'Install harness dependencies'), INSTALL],

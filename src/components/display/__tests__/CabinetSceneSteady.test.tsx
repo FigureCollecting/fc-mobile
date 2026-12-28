@@ -1,7 +1,7 @@
 // LAYOUT-STABLE-1 (Ross 10-18, a first launch: the larger figures "flash into and out of place while it works out what goes
 // where"). With steadyLayout the case lays out from a held basis (layoutBasis.ts): nothing is drawn until the first layout,
-// a picture that arrives after it draws in the place its figure already has (when it fits), and the wall is laid out again
-// only for an explicit change or once everything has arrived.
+// a picture that arrives after it draws in the place its figure already has (smaller when too wide for it), and the wall is
+// laid out again only for an explicit change or once everything has arrived.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/preact';
 import type { Figure } from '@figurecollecting/fc-shared';

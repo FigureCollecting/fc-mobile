@@ -826,7 +826,7 @@ export interface CabinetSceneProps {
   onPrefs?: (patch: Partial<CasePrefs>) => void;
   /**
    * LAYOUT-STABLE-1: lay the wall out from a held basis (layoutBasis.ts): nothing drawn until the first layout, a picture
-   * that arrives after it drawn in the place its figure already has (when it fits), the wall laid out again only for an
+   * that arrives after it drawn in the place its figure already has (smaller when too wide for it), the wall laid out again only for an
    * explicit change or once everything has arrived. Off: laid out by whatever has arrived, as it was (the dev fixtures).
    */
   steadyLayout?: boolean;

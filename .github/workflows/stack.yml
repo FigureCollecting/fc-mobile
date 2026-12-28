@@ -10,7 +10,7 @@ on:
 # package (e2e/stack) so its dependencies never touch the app's lockfile.
 jobs:
   stack:
-    name: Stack harness
+    name: Harness tests and diagnostic ids
     runs-on: ubuntu-latest
     # 55 left no room when the runner's apt mirror made the browser install take 29-33 min (11-18); the install step has its own 40 min cap
     timeout-minutes: 90
@@ -73,20 +73,12 @@ jobs:
           test "${api}" = 401 && test "${root}" = 200
           npm run stack:down
 
-      # WK-08: the OIDC build (.env.stack) against the mock issuer and the real coordinator.
-      - name: Build the app for the stack's auth suite
-        run: npm run build:stack
-
-      # 40 min: on 11-18 the runner's apt mirror stretched this install (WebKit's system packages) from about 1 min to 29-33 min.
-      - name: Install Playwright Chromium and WebKit
+      - name: Install Playwright Chromium
         timeout-minutes: 40
-        run: npx playwright install --with-deps chromium webkit
+        run: npx playwright install --with-deps chromium
 
-      - name: Auth and sync e2e on the stack (mobile-chromium; sync at the Fold8 sizes, Chromium and WebKit)
-        run: npm run test:e2e:stack
-
-      # LG-M1: the shipped build has diagnostic ids on (.env.production); .env.stack leaves them off, so the suite above
-      # runs the off path and skips e2e/sync/diag-ids-region.spec.ts. This rebuilds dist-stack with ids on (a test build,
+      # LG-M1: the shipped build has diagnostic ids on (.env.production); .env.stack leaves them off, so the shards below
+      # run the off path and skip e2e/sync/diag-ids-region.spec.ts. This builds dist-stack with ids on (a test build,
       # never an image) and runs that spec: traceparent by time zone, the ask, and a refusal that travels.
       - name: Build the stack app with diagnostic ids on
         run: VITE_DIAG_IDS=true npm run build:stack
@@ -103,3 +95,94 @@ jobs:
             e2e/stack/.state/
             test-results/
           retention-days: 7
+
+  # The e2e tests on the stack, split with Playwright's --shard: each shard has a stack of its own and one worker.
+  # deploy/__tests__/e2eShards.test.ts checks that the shards together run every test once.
+  # To add a shard, add its number: the total is the number of legs.
+  stack-browser:
+    name: Stack browser tests (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Same push gate as `stack`.
+    if: >-
+      github.event_name != 'push'
+      || (github.repository_owner == 'FigureCollecting' && (github.ref_name == 'develop' || github.ref_name == 'main'))
+      || (github.repository_owner != 'FigureCollecting' && github.ref_name != 'develop' && github.ref_name != 'main')
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            e2e/stack/package-lock.json
+
+      - name: Install app dependencies
+        run: npm ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Install harness dependencies
+        run: npm --prefix e2e/stack ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Fetch and install the pinned coordinator
+        run: npm --prefix e2e/stack run checkout
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # WK-08: the OIDC build (.env.stack) against the mock issuer and the real coordinator.
+      # After the token steps: nothing that runs repo code comes before a step holding the token.
+      - name: Build the app for the stack
+        run: npm run build:stack
+
+      # 40 min: on 11-18 the runner's apt mirror stretched this install (WebKit's system packages) from about 1 min to 29-33 min.
+      - name: Install Playwright Chromium and WebKit
+        timeout-minutes: 40
+        run: npx playwright install --with-deps chromium webkit
+
+      # Auth on mobile-chromium; sync at the Fold8 sizes, Chromium and WebKit; the screens at the Fold8 sizes.
+      - name: Run e2e tests on the stack
+        run: npm run test:e2e:stack -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload stack logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: stack-logs-shard${{ matrix.shard }}
+          path: |
+            e2e/stack/.state/
+            test-results/
+          retention-days: 7
+
+  # One check for the whole harness, under the name it always had: green only when the job and both shards above are.
+  # Same push gate as theirs, so it is SKIPPED (not a false SUCCESS) where they don't run.
+  stack-harness:
+    name: Stack harness
+    runs-on: ubuntu-latest
+    needs: [stack, stack-browser]
+    if: >-
+      always() && (
+        github.event_name != 'push'
+        || (github.repository_owner == 'FigureCollecting' && (github.ref_name == 'develop' || github.ref_name == 'main'))
+        || (github.repository_owner != 'FigureCollecting' && github.ref_name != 'develop' && github.ref_name != 'main')
+      )
+    permissions: {}
+    steps:
+      - name: Require all legs and shards green
+        run: |
+          echo "harness tests: ${{ needs.stack.result }}, browser tests: ${{ needs.stack-browser.result }}"
+          [ "${{ needs.stack.result }}" = "success" ] && [ "${{ needs.stack-browser.result }}" = "success" ]

@@ -32,6 +32,7 @@ import { expect, test } from '../fixtures';
 import type { BrowserContext, Locator, Page, TestInfo } from '@playwright/test';
 import type { E2eHooks } from '../../src/auth/e2eHooks';
 import type { SyncHooks } from '../../src/sync/e2eHooks';
+import { againIfCollected } from '../collectedPromise';
 import { decodePng, inkShare } from '../paintCheck';
 import { touchPinch, touchSwipe } from '../touch';
 import { DRAG_WALK_GAIN_X } from '../../src/components/display/casePose';
@@ -221,7 +222,7 @@ async function openCase(context: BrowserContext, page: Page): Promise<void> {
     .toBe(OWNED);
   const kept = 2 * HEADS.slice(0, OWNED).filter((h) => imaged(h.headId)).length;
   await expect
-    .poll(() => page.evaluate(async (name) => (await (await caches.open(name)).keys()).length, OWNED_MEDIA_CACHE), { timeout: 180_000, message: 'every image kept' })
+    .poll(() => againIfCollected(() => page.evaluate(async (name) => (await (await caches.open(name)).keys()).length, OWNED_MEDIA_CACHE)), { timeout: 180_000, message: 'every image kept' })
     .toBeGreaterThanOrEqual(kept);
   // LAYOUT-FINAL: laid out by every picture once all are read too (kept is not yet read), then the same cabinets three reads
   // running, two seconds apart

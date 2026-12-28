@@ -92,9 +92,14 @@ const browsed = new CacheFirst({
     },
     new ExpirationPlugin({ maxEntries: 200, purgeOnQuotaError: true }),
     // ACCT-SWITCH: last, so it undoes what ExpirationPlugin booked for an answer the account changed under
-    accountGenerationPlugin(self.caches, self.indexedDB),
+    accountGenerationPlugin(self.caches, self.indexedDB, (event) => accountOf.get(event)),
   ],
 });
+/**
+ * ACCT-SWITCH: the account generation each <img> request came under, by its event, read before anything else of it. An
+ * account changed since, in a wait or between two reads of the caches: the request is answered, its picture never kept.
+ */
+const accountOf = new WeakMap<ExtendableEvent, Promise<string | null>>();
 /**
  * An <img> download. `done` settles, never rejects, when the picture is stored or it came to nothing; `lastSign` is when it
  * last showed life (performance.now()): asked for, the head of the answer here, or a further piece of the picture.
@@ -122,24 +127,19 @@ const asCors = (request: Request): Request => (request.mode === 'cors' ? request
 registerRoute(isDerivativeRequest, async (options: { request: Request; event: ExtendableEvent }) => {
   const { request } = options;
   const { url } = request;
-  let account: string | null = null;
-  let accountMoved = false;
+  if (request.destination === 'image') accountOf.set(options.event, readAccountGeneration(self.caches));
   for (;;) {
     // read again after each wait: a sync may have withheld the picture, or kept it, meanwhile
     if (await isWithheld(url)) return Response.error();
     const owned = await (await self.caches.open(OWNED_MEDIA_CACHE)).match(request, IGNORE_VARY);
     if (owned !== undefined) return forThePage(owned);
     if (request.destination !== 'image') return forThePage(await fetch(request, NO_STORE));
-    // ACCT-SWITCH: asked before the account changed, so answered but never kept (the strategy would note the new account)
-    if (accountMoved) return forThePage(await fetch(asCors(request), NO_STORE));
     const underWay = downloads.get(url);
     // no await from here to downloads.set: of two that waited for a download that failed, one asks and the other waits for it
     if (underWay === undefined) break;
-    account ??= await readAccountGeneration(self.caches);
     await doneOrSilent(underWay);
     // done or silent: the next to ask makes a new one
     if (downloads.get(url) === underWay) downloads.delete(url);
-    accountMoved = account === null || (await readAccountGeneration(self.caches)) !== account;
   }
   const [response, done] = browsed.handleAll({ ...options, request: asCors(request) } as never);
   const download: Download = {

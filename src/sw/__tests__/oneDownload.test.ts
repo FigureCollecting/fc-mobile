@@ -459,6 +459,43 @@ describe('what changes while a request waits', () => {
     expect(stored()).toEqual([]);
   });
 
+  /** The account changes as the kept figures' cache is next opened: after a request's own first reads, before the strategy starts. */
+  const accountChangesAtTheKeptRead = () => {
+    const open = storage.open;
+    storage.open = async (name) => {
+      if (name === OWNED_MEDIA_CACHE) {
+        storage.open = open;
+        await moveAccountGeneration(storage);
+      }
+      return open(name);
+    };
+  };
+
+  it('the account, after the wait and before the new download begins: answered, not kept', async () => {
+    const first = show(img(PHOTO));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    accountChangesAtTheKeptRead();
+    asked[0]!.fail();
+    expect(await first).toBe('refused');
+    await quiet();
+    asked[1]!.answer(picture());
+    expect(await second).toBe('bytes');
+    await quiet();
+    expect(stored()).toEqual([]);
+  });
+
+  it('the account, as a request that waits for nobody is still reading the caches: answered, not kept', async () => {
+    accountChangesAtTheKeptRead();
+    const first = show(img(PHOTO));
+    await quiet();
+    asked[0]!.answer(picture());
+    expect(await first).toBe('bytes');
+    await quiet();
+    expect(stored()).toEqual([]);
+  });
+
   it('the account and a sync that withheld the picture: refused, not asked for again', async () => {
     const first = show(img(PHOTO));
     await quiet();

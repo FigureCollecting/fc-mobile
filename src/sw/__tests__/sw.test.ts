@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import fc from 'fast-check';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_GENERATION_CACHE } from '../accountGeneration';
 import { API_NAVIGATION } from '../routes';
 import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from '../../media/keptImages';
 
@@ -234,9 +235,10 @@ describe('service worker wiring', () => {
     const before = opened.length;
     try {
       for (const request of [asImage(new Request(WITHHELD_URL)), new Request(WITHHELD_URL), asImage(new Request(OWNED_URL)), new Request(OWNED_URL)]) {
-        expect((await handler({ request })).type).toBe('error');
+        expect((await handler({ request, event: new Event('fetch') })).type).toBe('error');
       }
-      expect(opened.slice(before)).toEqual([WITHHELD_CACHE, WITHHELD_CACHE, WITHHELD_CACHE, WITHHELD_CACHE]);
+      // an <img>'s request notes the account it came under first (accountGeneration.ts); no cache of pictures is opened
+      expect(opened.slice(before)).toEqual([ACCOUNT_GENERATION_CACHE, WITHHELD_CACHE, WITHHELD_CACHE, ACCOUNT_GENERATION_CACHE, WITHHELD_CACHE, WITHHELD_CACHE]);
       expect(cacheFirst.handleAll).not.toHaveBeenCalled();
       expect(fetchSpy).not.toHaveBeenCalled();
       // Once no record names it (a fresh list carries it again), it is served as before.

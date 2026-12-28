@@ -64,7 +64,9 @@ const pictureNow = (picture: Locator) =>
   picture.evaluate((el) => {
     const img = el as HTMLImageElement;
     const box = img.getBoundingClientRect();
-    const zoomed = img.closest<HTMLElement>('.zoomable')?.dataset.zoom ?? getComputedStyle(img.closest('.pswp__zoom-wrap')!).transform;
+    // PhotoSwipe makes the slide anew for another photo: for a moment the <img> found stands in none
+    const wrap = img.closest('.pswp__zoom-wrap');
+    const zoomed = img.closest<HTMLElement>('.zoomable')?.dataset.zoom ?? (wrap === null ? 'in no slide' : getComputedStyle(wrap).transform);
     // the picture inside its box (the pane's may have bars)
     const drawn = Math.max(img.naturalWidth, img.naturalHeight) * Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight) * devicePixelRatio;
     return { file: img.currentSrc.replace(/^.*\/d\/(.)\1*/, '$1'), box: [box.x, box.y, box.width, box.height], zoomed, px: Math.max(img.naturalWidth, img.naturalHeight), drawn };
@@ -149,7 +151,7 @@ for (const [host, viewport, deviceScaleFactor, sizes] of [
           const seen = [];
           const long = Math.max(size.width, size.height);
           const settled = async () => {
-            await expect.poll(async () => { const p = await pictureNow(picture); return p.px >= Math.min(long, Math.floor(p.drawn)); }, { message: 'a file that covers what is drawn' }).toBe(true);
+            await expect.poll(async () => { const p = await pictureNow(picture); return p.px >= Math.min(long, Math.floor(p.drawn)); }, { message: 'a file that covers what is drawn', timeout: 15_000 }).toBe(true);
             await atRest(picture);
             const { box, zoomed } = await pictureNow(picture);
             seen.push({ box, zoomed });

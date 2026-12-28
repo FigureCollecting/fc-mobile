@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import fc from 'fast-check';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_GENERATION_CACHE } from '../accountGeneration';
 import { API_NAVIGATION } from '../routes';
 import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from '../../media/keptImages';
 
@@ -103,8 +104,11 @@ const text = async (response: Promise<Response>) => (await response).text();
 /** The image route: its matcher and its handler. */
 function imageRoute() {
   const call = wb.registerRoute.mock.calls.find(([m]) => typeof m === 'function' && (m as (c: unknown) => boolean)(ctx(`/d/${'ab'.repeat(32)}`, 'GET', 'https://images.figurecollecting.com')));
-  return call as unknown as [(c: ReturnType<typeof ctx>) => boolean, (o: { request: Request }) => Promise<Response>];
+  return call as unknown as [(c: ReturnType<typeof ctx>) => boolean, (o: { request: Request; event?: Event }) => Promise<Response>];
 }
+/** The browsed strategy as the route calls it: handleAll gives the answer and the end of the store ([response, done]). */
+type Browsed = { handleAll: ReturnType<typeof vi.fn> };
+const browsedAnswers = (make: () => Response) => vi.fn(() => [Promise.resolve(make()), Promise.resolve()]);
 /** A response with no copy to make: an opaque (no-cors) one, an opaque redirect, a network error. Status 0. */
 const statusZero = (type: ResponseType) => Object.defineProperties(new Response(null), { type: { value: type }, status: { value: 0 } });
 
@@ -124,7 +128,7 @@ describe('service worker wiring', () => {
   });
 
   it('serves the public image address from the owned-figure cache first, else CacheFirst for an <img>, keeping only a CORS 200, bounded', async () => {
-    const cacheFirst = wb.CacheFirst.mock.instances[0] as unknown as { options: { cacheName: string; plugins: unknown[]; matchOptions: CacheQueryOptions; fetchOptions: RequestInit }; handle?: unknown };
+    const cacheFirst = wb.CacheFirst.mock.instances[0] as unknown as { options: { cacheName: string; plugins: unknown[]; matchOptions: CacheQueryOptions; fetchOptions: RequestInit } };
     // The one the owned sync also deletes from (src/media/keptImages.ts).
     expect(cacheFirst.options.cacheName).toBe(BROWSED_MEDIA_CACHE);
     // The origin sends Vary: Origin (fc-infra edge README); an <img crossorigin> request then misses a
@@ -136,32 +140,36 @@ describe('service worker wiring', () => {
     expect(wb.CacheableResponsePlugin).toHaveBeenCalledWith({ statuses: [200] });
     expect(wb.ExpirationPlugin).toHaveBeenCalledWith({ maxEntries: 200, purgeOnQuotaError: true });
     // ACCT-SWITCH: the account generation plugin last, so its undo runs after ExpirationPlugin booked the address
-    expect(cacheFirst.options.plugins.slice(0, 2)).toEqual([wb.CacheableResponsePlugin.mock.instances[0], wb.ExpirationPlugin.mock.instances[0]]);
-    expect(cacheFirst.options.plugins).toHaveLength(3);
-    const generation = cacheFirst.options.plugins[2] as Record<string, unknown>;
-    expect(Object.keys(generation).sort()).toEqual(['cacheDidUpdate', 'cacheWillUpdate', 'handlerWillStart']);
+    // IMG-S1-A: between them the one that keeps no picture withheld while it was on its way (oneDownload.test.ts)
+    // and before all the one that sees a download's signs of life
+    const [signs, cacheable, withheldMeanwhile, expiration, generation] = cacheFirst.options.plugins as Record<string, unknown>[];
+    expect([cacheable, expiration]).toEqual([wb.CacheableResponsePlugin.mock.instances[0], wb.ExpirationPlugin.mock.instances[0]]);
+    expect(cacheFirst.options.plugins).toHaveLength(5);
+    expect(Object.keys(signs!)).toEqual(['fetchDidSucceed']);
+    expect(Object.keys(withheldMeanwhile!)).toEqual(['cacheDidUpdate']);
+    expect(Object.keys(generation!).sort()).toEqual(['cacheDidUpdate', 'cacheWillUpdate', 'handlerWillStart']);
 
     const call = wb.registerRoute.mock.calls.find(([m]) => typeof m === 'function' && m !== undefined && (m as (c: unknown) => boolean)(ctx(`/d/${'ab'.repeat(32)}`, 'GET', 'https://images.figurecollecting.com')));
     expect(call).toBeDefined();
     const [match, handler] = call as unknown as [(c: ReturnType<typeof ctx>) => boolean, (o: { request: Request }) => Promise<Response>];
     expect(match(ctx(`/media/d/${'ab'.repeat(32)}`))).toBe(false);
 
-    const browsed = new Response('browsed');
-    (cacheFirst as unknown as { handle: (o: unknown) => Promise<Response> }).handle = vi.fn(async () => browsed);
+    const browsed = cacheFirst as unknown as Browsed;
+    browsed.handleAll = browsedAnswers(() => new Response('browsed'));
     expect(await text(handler({ request: new Request(OWNED_URL) }))).toBe('owned');
     // The withheld addresses first (none here), then the owned cache.
     expect(opened).toEqual(['fc-withheld-v1', 'fc-owned-media-v1']);
     expect(matchOptions).toEqual([{ ignoreVary: true }]);
-    expect((cacheFirst as unknown as { handle: ReturnType<typeof vi.fn> }).handle).not.toHaveBeenCalled();
+    expect(browsed.handleAll).not.toHaveBeenCalled();
     // An <img> of any other image: the browsed cache.
-    const shown = { request: asImage(new Request(`https://images.figurecollecting.com/d/${'ab'.repeat(32)}`)) };
+    const shown = { request: asImage(new Request(`https://images.figurecollecting.com/d/${'ab'.repeat(32)}`)), event: new Event('fetch') };
     expect(await text(handler(shown))).toBe('browsed');
-    expect((cacheFirst as unknown as { handle: ReturnType<typeof vi.fn> }).handle).toHaveBeenCalledWith(shown);
+    expect(browsed.handleAll).toHaveBeenCalledWith(shown);
   });
 
   it('sends the page\'s own fetch of an image (the owned sync\'s Cache.add) to the origin, never into the browsed cache or the HTTP cache', async () => {
-    const cacheFirst = wb.CacheFirst.mock.instances[0] as unknown as { handle: ReturnType<typeof vi.fn> };
-    cacheFirst.handle = vi.fn(async () => new Response('browsed'));
+    const cacheFirst = wb.CacheFirst.mock.instances[0] as unknown as Browsed;
+    cacheFirst.handleAll = browsedAnswers(() => new Response('browsed'));
     const [, handler] = wb.registerRoute.mock.calls.find(([m]) => typeof m === 'function' && (m as (c: unknown) => boolean)(ctx(`/d/${'ab'.repeat(32)}`, 'GET', 'https://images.figurecollecting.com'))) as unknown as [unknown, (o: { request: Request }) => Promise<Response>];
     const network = new Response('origin');
     const fetchSpy = vi.fn(async () => network);
@@ -171,7 +179,7 @@ describe('service worker wiring', () => {
       expect(request.destination).toBe('');
       expect(await text(handler({ request }))).toBe('origin');
       expect(fetchSpy).toHaveBeenCalledWith(request, { cache: 'no-store' });
-      expect(cacheFirst.handle).not.toHaveBeenCalled();
+      expect(cacheFirst.handleAll).not.toHaveBeenCalled();
       // An owned image is still answered from its cache first, whoever asks.
       expect(await text(handler({ request: new Request(OWNED_URL) }))).toBe('owned');
       expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -181,14 +189,14 @@ describe('service worker wiring', () => {
   });
 
   it('answers the page with a copy marked Cache-Control no-store, from either cache or the origin, so Chromium\'s memory cache does not answer a later document with it; status, body and other headers as they were', async () => {
-    const cacheFirst = wb.CacheFirst.mock.instances[0] as unknown as { handle: ReturnType<typeof vi.fn> };
+    const cacheFirst = wb.CacheFirst.mock.instances[0] as unknown as Browsed;
     const [, handler] = imageRoute();
     const fetchSpy = vi.fn(async () => corsAnswer('gone', { status: 404, statusText: 'Not Found' }));
     vi.stubGlobal('fetch', fetchSpy);
     try {
       const fromOwned = await handler({ request: new Request(OWNED_URL) });
-      cacheFirst.handle = vi.fn(async () => corsAnswer('browsed'));
-      const fromBrowsed = await handler({ request: asImage(new Request(`https://images.figurecollecting.com/d/${'ab'.repeat(32)}`)) });
+      cacheFirst.handleAll = browsedAnswers(() => corsAnswer('browsed'));
+      const fromBrowsed = await handler({ request: asImage(new Request(`https://images.figurecollecting.com/d/${'ab'.repeat(32)}`)), event: new Event('fetch') });
       const fromOrigin = await handler({ request: new Request(`https://images.figurecollecting.com/d/${'ef'.repeat(32)}`) });
       const answers = [fromOwned, fromBrowsed, fromOrigin];
       expect(answers.map((r) => r.headers.get('cache-control'))).toEqual(['no-store', 'no-store', 'no-store']);
@@ -203,13 +211,9 @@ describe('service worker wiring', () => {
     }
   });
 
-  it('passes an opaque answer (an <img> without crossorigin), an opaque redirect or a network error as it is: none can be copied', async () => {
-    const cacheFirst = wb.CacheFirst.mock.instances[0] as unknown as { handle: ReturnType<typeof vi.fn> };
+  it('passes an opaque answer (a no-cors fetch of the page\'s own: an <img> is asked for in CORS mode), an opaque redirect or a network error as it is: none can be copied', async () => {
     const [, handler] = imageRoute();
-    const opaque = statusZero('opaque');
-    cacheFirst.handle = vi.fn(async () => opaque);
-    expect(await handler({ request: asImage(new Request(`https://images.figurecollecting.com/d/${'ab'.repeat(32)}`)) })).toBe(opaque);
-    for (const answer of [statusZero('opaqueredirect'), Response.error()]) {
+    for (const answer of [statusZero('opaque'), statusZero('opaqueredirect'), Response.error()]) {
       vi.stubGlobal('fetch', vi.fn(async () => answer));
       try {
         expect(await handler({ request: new Request(`https://images.figurecollecting.com/d/${'ef'.repeat(32)}`) })).toBe(answer);
@@ -220,8 +224,8 @@ describe('service worker wiring', () => {
   });
 
   it('refuses an address the last owned sync withheld: a network error, from neither cache, nothing fetched, so nothing stored again', async () => {
-    const cacheFirst = wb.CacheFirst.mock.instances[0] as unknown as { handle: ReturnType<typeof vi.fn> };
-    cacheFirst.handle = vi.fn(async () => corsAnswer('browsed'));
+    const cacheFirst = wb.CacheFirst.mock.instances[0] as unknown as Browsed;
+    cacheFirst.handleAll = browsedAnswers(() => corsAnswer('browsed'));
     const [, handler] = imageRoute();
     const fetchSpy = vi.fn(async () => corsAnswer('origin'));
     vi.stubGlobal('fetch', fetchSpy);
@@ -231,14 +235,15 @@ describe('service worker wiring', () => {
     const before = opened.length;
     try {
       for (const request of [asImage(new Request(WITHHELD_URL)), new Request(WITHHELD_URL), asImage(new Request(OWNED_URL)), new Request(OWNED_URL)]) {
-        expect((await handler({ request })).type).toBe('error');
+        expect((await handler({ request, event: new Event('fetch') })).type).toBe('error');
       }
-      expect(opened.slice(before)).toEqual([WITHHELD_CACHE, WITHHELD_CACHE, WITHHELD_CACHE, WITHHELD_CACHE]);
-      expect(cacheFirst.handle).not.toHaveBeenCalled();
+      // an <img>'s request notes the account it came under first (accountGeneration.ts); no cache of pictures is opened
+      expect(opened.slice(before)).toEqual([ACCOUNT_GENERATION_CACHE, WITHHELD_CACHE, WITHHELD_CACHE, ACCOUNT_GENERATION_CACHE, WITHHELD_CACHE, WITHHELD_CACHE]);
+      expect(cacheFirst.handleAll).not.toHaveBeenCalled();
       expect(fetchSpy).not.toHaveBeenCalled();
       // Once no record names it (a fresh list carries it again), it is served as before.
       withheld.clear();
-      expect(await text(handler({ request: asImage(new Request(WITHHELD_URL)) }))).toBe('browsed');
+      expect(await text(handler({ request: asImage(new Request(WITHHELD_URL)), event: new Event('fetch') }))).toBe('browsed');
       expect(await text(handler({ request: new Request(OWNED_URL) }))).toBe('owned');
     } finally {
       withheld.clear();

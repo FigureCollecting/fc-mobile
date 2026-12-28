@@ -59,16 +59,17 @@ async function forgetExpiryRow(factory: IDBFactory, cache: string, url: string):
 /**
  * The browsed cache's last plugin (after ExpirationPlugin): notes the generation as the request starts, refuses the
  * answer if it has moved by the time the answer would be stored, and undoes a store (the entry and its expiry row) if it
- * moved between that check and the write. A generation it cannot read counts as moved: nothing is stored.
+ * moved between that check and the write. A generation it cannot read counts as moved: nothing is stored. `askedUnder` gives
+ * the generation read when the event's request came, where the request did other work, or waited, before its strategy began.
  */
-export function accountGenerationPlugin(storage: CacheStorage, indexedDB?: IDBFactory): WorkboxPlugin {
+export function accountGenerationPlugin(storage: CacheStorage, indexedDB?: IDBFactory, askedUnder?: (event: ExtendableEvent) => Promise<string | null> | undefined): WorkboxPlugin {
   const moved = async (state: { generation?: string | null } | undefined): Promise<boolean> => {
     const now = await readAccountGeneration(storage);
     return now === null || state?.generation === undefined || state.generation === null || now !== state.generation;
   };
   return {
-    handlerWillStart: async ({ state }) => {
-      if (state !== undefined) state.generation = await readAccountGeneration(storage);
+    handlerWillStart: async ({ event, state }) => {
+      if (state !== undefined) state.generation = await (askedUnder?.(event) ?? readAccountGeneration(storage));
     },
     cacheWillUpdate: async ({ response, state }) => ((await moved(state)) ? null : response),
     cacheDidUpdate: async ({ cacheName, request, state }) => {

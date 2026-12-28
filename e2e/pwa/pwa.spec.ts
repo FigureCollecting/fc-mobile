@@ -219,33 +219,35 @@ test('(b) derivatives: the one public image address, kept by the worker for an <
   // the tab's memory cache (any route: the hands-off guard's too), so here what answers that check is the
   // worker. In a tab with no route, the memory cache can answer a fresh document's <img> from an earlier
   // document's immutable answer without asking the worker (measured outside this suite), so every answer
-  // the worker gives but an opaque one is no-store, as checked below.
+  // the worker gives is no-store, as checked below.
   const freshDocument = async () => {
     await page.reload();
     await shellInstalled(page);
   };
 
-  // A 404 is never kept, nor an opaque (no-cors) answer.
+  // A 404 is never kept, whichever <img> asks.
   expect(await show(missing)).toBe(false);
-  const opaqueFrom = answers.length;
-  expect(await show(present, false)).toBe(true);
-  // An opaque answer cannot be copied, so the worker passes it as it is, the origin's immutable with it.
-  expect(answers.splice(opaqueFrom)).toEqual([`${present} public, max-age=31536000, immutable`]);
+  expect(await show(missing, false)).toBe(false);
   expect(await browsed()).toEqual([]);
-  // A CORS 200 an <img> shows is kept. Workbox writes the cache after it answers (waitUntil).
-  expect(await show(present)).toBe(true);
+  // An <img> without crossorigin (the full-screen viewer's) is asked for in CORS mode by the worker, under the image's own
+  // CSP, so its 200 is kept too. Workbox writes the cache after it answers (waitUntil).
+  expect(await show(present, false)).toBe(true);
   await expect.poll(browsed).toEqual([present]);
+  // An <img crossorigin> is then answered from that copy.
+  expect(await show(present)).toBe(true);
   // The page's own fetch of an image goes to the origin and is never kept: only what an <img> shows is.
   expect(await get(fetched)).toBe(200);
 
   down = true;
   await freshDocument();
   expect(await show(present)).toBe(true);
+  await freshDocument();
+  expect(await show(present, false)).toBe(true);
   expect(await show(missing)).toBe(false);
   expect(await get(fetched)).toBe('error TypeError');
   expect(await browsed()).toEqual([present]);
-  // The no-cors <img> and the CORS one; nothing after the origin went down.
-  expect(count(present)).toBe(2);
+  // The first <img>'s; nothing for the CORS one, nor after the origin went down.
+  expect(count(present)).toBe(1);
 
   // The owned figures' images, through the app's own sync (src/media/keptImages.ts): the sync stores them
   // in the owned cache only, and the worker serves them from it first, offline too. A withheld one is
@@ -316,7 +318,7 @@ test('(b) derivatives: the one public image address, kept by the worker for an <
   expect(await show(replacement)).toBe(true);
   expect(await cachesHolding(ownedImage)).toEqual([]);
   expect(await cachesHolding(replacement)).toEqual(['fc-owned-media-v1']);
-  // Every answer but the opaque one, from either cache or the origin, the sync's own fetches too.
+  // Every answer, from either cache or the origin, the sync's own fetches too.
   expect(answers.length).toBeGreaterThan(0);
   expect(notNoStore()).toEqual([]);
 });

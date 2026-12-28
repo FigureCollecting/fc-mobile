@@ -6,7 +6,7 @@ import { CacheFirst } from 'workbox-strategies';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { API_NAVIGATION, isDerivativeRequest } from './sw/routes';
-import { accountGenerationPlugin } from './sw/accountGeneration';
+import { accountGenerationPlugin, readAccountGeneration } from './sw/accountGeneration';
 import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from './media/keptImages';
 
 declare const self: ServiceWorkerGlobalScope;
@@ -32,12 +32,15 @@ registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), { deny
 // keeps an immutable image and draws it in a later document of that tab without asking the worker,
 // after an eviction too; that was measured outside the suite only, as every e2e context is routed and
 // a route turns that cache off. A document also draws again, without a request, an image it already
-// decoded (measured outside the suite too). An opaque answer cannot be copied and goes as it is, the origin's immutable with it. The
-// <img>s of the case view, the figure page, JustifiedRows and DetailPane set crossorigin (their tests
-// pin it). PhotoSwipe's <img> in the Collection's FigureViewer does not: it asks in no-cors mode, is
-// answered from either cache as any request is, and on a miss in both gets the origin's opaque answer
-// as it is, immutable, which is never stored here. src/sw/__tests__/sw.test.ts pins the refusal, the
-// fetches and the copies; e2e/pwa (b) checks the header on every answer, the refusal online and
+// decoded (measured outside the suite too). The <img>s of the case view, the figure page, JustifiedRows
+// and DetailPane set crossorigin (their tests pin it). PhotoSwipe's <img> in the Collection's
+// FigureViewer does not, and the case's CSS background photos (CabinetScene) cannot, so they ask in
+// no-cors mode; the worker asks the origin for them in CORS mode all the same (asCors), so their answers
+// are copied, stored (in the browsed cache's 200 at most) and served offline like any other. Only a no-cors
+// fetch() of the page's own could still get an opaque answer, which cannot be copied and goes as it is.
+// One picture is downloaded once: a second <img> request for an address under way waits for that
+// download and is then answered from what it stored (downloads). src/sw/__tests__/sw.test.ts pins the refusal, the
+// fetches and the copies, oneDownload.test.ts the waiting; e2e/pwa (b) checks the header on every answer, the refusal online and
 // offline, and, with Chromium's caches off, the worker's caches. A document the worker does not
 // control yet (a first visit before clientsClaim, a shift-reload) loads its <img>s through the HTTP
 // cache, and that copy outlives an eviction; no fetch of this route or the sync reads it.
@@ -56,22 +59,101 @@ function forThePage(response: Response): Response {
   headers.set('Cache-Control', 'no-store');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
+const isWithheld = async (url: string): Promise<boolean> => (await (await self.caches.open(WITHHELD_CACHE)).match(withheldKey(url))) !== undefined;
 const browsed = new CacheFirst({
   cacheName: BROWSED_MEDIA_CACHE,
   matchOptions: IGNORE_VARY,
   fetchOptions: NO_STORE,
-  // ACCT-SWITCH: last, so it undoes what ExpirationPlugin booked for an answer the account changed under
   plugins: [
+    // The signs of life of a download (doneOrSilent). Here, before workbox makes its copy for the cache, each piece is seen
+    // as it arrives: the copy takes them all at once, however slowly the page reads its own.
+    {
+      fetchDidSucceed: async ({ event, response }) => {
+        const sign = () => {
+          const download = downloadOf.get(event);
+          if (download !== undefined) download.lastSign = performance.now();
+        };
+        sign();
+        if (response.body === null) return response;
+        const seen = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+          transform(piece, out) {
+            sign();
+            out.enqueue(piece);
+          },
+        });
+        return new Response(response.body.pipeThrough(seen), response);
+      },
+    },
     new CacheableResponsePlugin({ statuses: [200] }),
+    // A picture a sync withheld while it was on its way is not kept. After the write: that is when its last byte is here.
+    {
+      cacheDidUpdate: async ({ request }) => {
+        if (await isWithheld(request.url)) await (await self.caches.open(BROWSED_MEDIA_CACHE)).delete(request, IGNORE_VARY);
+      },
+    },
     new ExpirationPlugin({ maxEntries: 200, purgeOnQuotaError: true }),
-    accountGenerationPlugin(self.caches, self.indexedDB),
+    // ACCT-SWITCH: last, so it undoes what ExpirationPlugin booked for an answer the account changed under
+    accountGenerationPlugin(self.caches, self.indexedDB, (event) => accountOf.get(event)),
   ],
 });
-registerRoute(isDerivativeRequest, async (options: { request: Request }) => {
-  if ((await (await self.caches.open(WITHHELD_CACHE)).match(withheldKey(options.request.url))) !== undefined) return Response.error();
-  const owned = await (await self.caches.open(OWNED_MEDIA_CACHE)).match(options.request, IGNORE_VARY);
-  if (owned !== undefined) return forThePage(owned);
-  return forThePage(await (options.request.destination === 'image' ? browsed.handle(options as never) : fetch(options.request, NO_STORE)));
+/**
+ * ACCT-SWITCH: the account generation each <img> request came under, by its event, read before anything else of it. An
+ * account changed since, in a wait or between two reads of the caches: the request is answered, its picture never kept.
+ */
+const accountOf = new WeakMap<ExtendableEvent, Promise<string | null>>();
+/**
+ * An <img> download. `done` settles, never rejects, when the picture is stored or it came to nothing; `lastSign` is when it
+ * last showed life (performance.now()): asked for, the head of the answer here, or a further piece of the picture.
+ */
+interface Download {
+  done: Promise<void>;
+  lastSign: number;
+}
+/** The <img> downloads under way, by address. */
+const downloads = new Map<string, Download>();
+/** The same by the event that asked: one given up may still answer, and its signs are not those of the one that replaced it. */
+const downloadOf = new WeakMap<ExtendableEvent, Download>();
+/** A download this long without a sign of life has a silent connection: a second download is then the lesser evil. */
+const SILENCE_MS = 5_000;
+/** Until the download is done, or silent for SILENCE_MS, however long it takes while the picture keeps coming. */
+async function doneOrSilent(download: Download): Promise<void> {
+  let left: number;
+  while ((left = download.lastSign + SILENCE_MS - performance.now()) > 0) {
+    if (await Promise.race([download.done.then(() => true), new Promise<boolean>((resolve) => setTimeout(resolve, left, false))])) return;
+  }
+}
+/** What to ask the origin for an <img>: its own request if CORS, else one in CORS mode, given up when the page gives the <img> up. */
+const asCors = (request: Request): Request => (request.mode === 'cors' ? request : new Request(request.url, { mode: 'cors', credentials: 'omit', signal: request.signal }));
+
+registerRoute(isDerivativeRequest, async (options: { request: Request; event: ExtendableEvent }) => {
+  const { request } = options;
+  const { url } = request;
+  if (request.destination === 'image') accountOf.set(options.event, readAccountGeneration(self.caches));
+  for (;;) {
+    // read again after each wait: a sync may have withheld the picture, or kept it, meanwhile
+    if (await isWithheld(url)) return Response.error();
+    const owned = await (await self.caches.open(OWNED_MEDIA_CACHE)).match(request, IGNORE_VARY);
+    if (owned !== undefined) return forThePage(owned);
+    if (request.destination !== 'image') return forThePage(await fetch(request, NO_STORE));
+    const underWay = downloads.get(url);
+    // no await from here to downloads.set: of two that waited for a download that failed, one asks and the other waits for it
+    if (underWay === undefined) break;
+    await doneOrSilent(underWay);
+    // done or silent: the next to ask makes a new one
+    if (downloads.get(url) === underWay) downloads.delete(url);
+  }
+  const [response, done] = browsed.handleAll({ ...options, request: asCors(request) } as never);
+  const download: Download = {
+    lastSign: performance.now(),
+    done: done
+      .catch(() => undefined)
+      .then(() => {
+        if (downloads.get(url) === download) downloads.delete(url);
+      }),
+  };
+  downloads.set(url, download);
+  downloadOf.set(options.event, download);
+  return forThePage(await response);
 });
 
 clientsClaim();

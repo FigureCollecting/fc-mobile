@@ -26,9 +26,9 @@ export interface ImageZoom {
 }
 
 export const UNZOOMED: ImageZoom = { k: 1, x: 0, y: 0 };
-/** As close as a look goes (PhotoSwipe's maxZoomLevel in the viewer). */
+/** As close as a look goes in the pane and on the figure page (the viewer's own: FigureViewer VIEWER_ZOOM). */
 export const IMAGE_ZOOM_MAX = 4;
-/** One zoom step: the double-tap's, the zoom control's (PhotoSwipe's secondaryZoomLevel in the viewer). */
+/** One zoom step there: the double-tap's, the zoom control's. */
 export const IMAGE_ZOOM_STEP = 2;
 /** While fingers are down a pinch may go this far under 1x; let go, it settles back at 1x. */
 export const IMAGE_ZOOM_UNDER = 0.8;

@@ -368,7 +368,11 @@ describe('FigureViewer (Display D)', () => {
       // within a tenth of a percent is the same shape (a rounded size)
       const rounded = contentOf(picture(1101, 1600), 550, 800);
       fitSlideToPicture(rounded, slide);
-      expect(slide.calculateSize).not.toHaveBeenCalled();
+      expect([slide.width, slide.height]).toEqual([550, 800]);
+      expect(slide.zoomAndPanToInitial).not.toHaveBeenCalled();
+      // ZOOM-23X: its own pixels are noted, for how deep it zooms
+      expect(rounded.data).toMatchObject({ pixels: 1101 });
+      expect(slide.calculateSize).toHaveBeenCalledOnce();
     });
 
     it('leaves a slide that has no picture (a plate, a failed load, an image with no size yet) alone', () => {

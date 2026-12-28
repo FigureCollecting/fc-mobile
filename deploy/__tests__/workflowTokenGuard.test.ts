@@ -1172,7 +1172,7 @@ describe('workflow token guard on .github/workflows', () => {
   const files = readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f)).sort();
 
   it('finds the workflows', () => {
-    expect(files).toEqual(['build.yml', 'codeql.yml', 'security-scan.yml', 'stack.yml', 'web-image.yml']);
+    expect(files).toEqual(['build.yml', 'codeql.yml', 'nightly.yml', 'security-scan.yml', 'stack.yml', 'web-image.yml']);
   });
 
   it.each(files)('%s keeps NODE_AUTH_TOKEN to allow-listed install steps', (file) => {

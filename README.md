@@ -364,8 +364,9 @@ Mocks:
 
 Development happens on personal forks; pull requests go to `FigureCollecting/*`.
 CI on a fork follows one rule. The push gate (its four cases are documented in
-a comment block) sits at the top of every workflow here (`build.yml`,
+a comment block) sits at the top of every workflow that runs on a push (`build.yml`,
 `security-scan.yml`, `codeql.yml`, `stack.yml`, `web-image.yml`).
+`nightly.yml` runs the browser tests once a night, upstream only, on Node 26.
 
 - **Feature branches on your fork run the core CI on every push**: build + lint,
   dependency and npm-audit scans, and CodeQL, so problems surface before the PR

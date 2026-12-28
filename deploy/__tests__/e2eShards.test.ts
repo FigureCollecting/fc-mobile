@@ -13,6 +13,7 @@ interface Job {
   needs?: string | string[];
   strategy?: { 'fail-fast'?: boolean; matrix: Record<string, unknown[]> };
   'continue-on-error'?: unknown;
+  permissions?: Record<string, string>;
   steps: { name?: string; run?: string; if?: unknown; 'continue-on-error'?: unknown; with?: Record<string, unknown> }[];
 }
 type Jobs = Record<string, Job>;
@@ -102,6 +103,31 @@ describe.each(SPLITS)('$check', ({ file, gate, check }) => {
   });
 });
 
+describe('nightly.yml', () => {
+  const NIGHTLY = path.join(ROOT, '.github/workflows/nightly.yml');
+  const read = () => parse(readFileSync(NIGHTLY, 'utf8')) as { on: Record<string, unknown>; permissions?: unknown; jobs: Jobs };
+  const STEP = 'Run e2e tests';
+
+  it('runs the shards of build.yml with the same command, on Node 26', () => {
+    const night = read().jobs;
+    const day = load('build.yml')['browser-tests'];
+    expect(Object.keys(night)).toEqual(['browser-tests']);
+    expect(night['browser-tests'].strategy).toEqual(day.strategy);
+    expect(stepOf(night, 'browser-tests', STEP)).toBe(day.steps.find((s) => s.name === STEP)!.run);
+    const names = (job: Job) => job.steps.map((s) => s.name);
+    expect(names(night['browser-tests'])).toEqual(names(day));
+    expect(night['browser-tests'].steps.find((s) => s.name === 'Setup Node.js')!.with!['node-version']).toBe('26');
+  });
+
+  it('runs only by schedule or by hand, only upstream, and only reads', () => {
+    const { on, jobs } = read();
+    expect(Object.keys(on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(on.schedule).toEqual([{ cron: '21 4 * * *', timezone: 'America/Chicago' }]);
+    expect(jobs['browser-tests'].if).toBe("github.repository_owner == 'FigureCollecting'");
+    expect(jobs['browser-tests'].permissions).toEqual({ contents: 'read', packages: 'read' });
+  });
+});
+
 describe('no test is silently left out in CI', () => {
   const workflows = readdirSync(path.join(ROOT, '.github/workflows')).filter((f) => /\.ya?ml$/.test(f));
   const testSteps = workflows.flatMap((file) =>
@@ -111,7 +137,7 @@ describe('no test is silently left out in CI', () => {
   );
 
   it('every step that runs tests always runs, and its failure counts', () => {
-    expect(testSteps.map(({ where }) => where)).toHaveLength(6);
+    expect(testSteps.map(({ where }) => where)).toHaveLength(7);
     for (const { where, def, s } of testSteps) {
       expect([s.if, s['continue-on-error'], def['continue-on-error']], where).toEqual([undefined, undefined, undefined]);
     }

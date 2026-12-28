@@ -76,10 +76,25 @@ const browsed = new CacheFirst({
     accountGenerationPlugin(self.caches, self.indexedDB),
   ],
 });
-/** The <img> downloads under way, by address: each settles, never rejects, once its picture is stored or it came to nothing. */
-const downloads = new Map<string, Promise<void>>();
-/** The longest a request waits for another's download; then it asks itself, as if there were none (a dead connection says nothing). */
-const DOWNLOAD_WAIT_MS = 30_000;
+/**
+ * An <img> download under way. `answered` settles when the head of the answer is here, `done` when the picture is stored;
+ * both settle, never reject, when it comes to nothing. `since` is when it was asked for (performance.now()).
+ */
+interface Download {
+  since: number;
+  answered: Promise<void>;
+  done: Promise<void>;
+}
+/** The <img> downloads under way, by address. */
+const downloads = new Map<string, Download>();
+/** No answer this long after a download was asked for: its connection is silent, and a second download is the lesser evil. */
+const ANSWER_WAIT_MS = 5_000;
+/** An answer whose picture is not whole this long after it was asked for: its body has stalled, or is as slow as asking again. */
+const PICTURE_WAIT_MS = 30_000;
+/** Whether `settles` does so before `until` (performance.now()); one already settled does, however late it is asked. */
+const inTime = (settles: Promise<void>, until: number): Promise<boolean> =>
+  Promise.race([settles.then(() => true), new Promise<boolean>((resolve) => setTimeout(resolve, until - performance.now(), false))]);
+const nothing = (): void => undefined;
 /** What to ask the origin for an <img>: its own request if CORS, else one in CORS mode, given up when the page gives the <img> up. */
 const asCors = (request: Request): Request => (request.mode === 'cors' ? request : new Request(request.url, { mode: 'cors', credentials: 'omit', signal: request.signal }));
 
@@ -100,16 +115,19 @@ registerRoute(isDerivativeRequest, async (options: { request: Request }) => {
     // no await from here to downloads.set: of two that waited for a download that failed, one asks and the other waits for it
     if (underWay === undefined) break;
     account ??= await readAccountGeneration(self.caches);
-    await Promise.race([underWay, new Promise((resolve) => setTimeout(resolve, DOWNLOAD_WAIT_MS))]);
+    if (await inTime(underWay.answered, underWay.since + ANSWER_WAIT_MS)) await inTime(underWay.done, underWay.since + PICTURE_WAIT_MS);
+    // over, silent or stalled: the next to ask makes a new one
     if (downloads.get(url) === underWay) downloads.delete(url);
     accountMoved = account === null || (await readAccountGeneration(self.caches)) !== account;
   }
   const [response, done] = browsed.handleAll({ ...options, request: asCors(request) } as never);
-  const download: Promise<void> = done
-    .catch(() => undefined)
-    .then(() => {
+  const download: Download = {
+    since: performance.now(),
+    answered: response.then(nothing, nothing),
+    done: done.catch(nothing).then(() => {
       if (downloads.get(url) === download) downloads.delete(url);
-    });
+    }),
+  };
   downloads.set(url, download);
   return forThePage(await response);
 });

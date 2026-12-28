@@ -274,26 +274,99 @@ describe('the first download comes to nothing', () => {
     expect(stored()).toEqual([]);
   });
 
-  it('silent for 30 s: the two that waited stop waiting, with exactly one new download, which a late end of the first leaves alone', async () => {
+});
+
+describe('how long a request waits: 5 s for the first answer, 30 s for its last byte, both from when the first was asked', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  });
+  /** `ms` gone by, then every step possible at that moment taken (the database's turns are real ones). */
+  const pass = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    for (let i = 0; i < 25; i++) {
+      await new Promise((r) => setImmediate(r));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  };
+  /** A picture whose head is here and whose body comes when the test says. */
+  const headOnly = () => {
+    let end!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        end = () => {
+          c.enqueue(new TextEncoder().encode('bytes'));
+          c.close();
+        };
+      },
+    });
+    return { response: picture(body), end };
+  };
+
+  it('a silent first: the two that waited make exactly one new download at 5 s, which a late answer of the first leaves alone', async () => {
     const first = show(img(PHOTO));
-    await quiet();
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await pass(0);
     const waited = [show(img(PHOTO, 'no-cors')), show(img(PHOTO, 'no-cors'))];
-    await vi.advanceTimersByTimeAsync(29_000);
+    await pass(4_900);
     expect(asked).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(2_000);
-    vi.useRealTimers();
-    await quiet();
+    await pass(200);
     expect(asked).toHaveLength(2);
-    // the first ends now: a third request still waits for the new download
+    // the silent one answers after all: a third request still waits for the new download, not for nothing
     asked[0]!.fail();
     expect(await first).toBe('refused');
     const third = show(img(PHOTO, 'no-cors'));
-    await quiet();
+    await pass(0);
     expect(asked).toHaveLength(2);
     asked[1]!.answer(picture());
+    await pass(0);
     expect(await Promise.all([...waited, third])).toEqual(['bytes', 'bytes', 'bytes']);
     expect(asked).toHaveLength(2);
+  });
+
+  it('a silent first: the time already gone counts (asked 4 s later, waits 1 s; asked 6 s later, not at all)', async () => {
+    void show(img(PHOTO));
+    void show(img(OTHER));
+    await pass(4_000);
+    void show(img(PHOTO, 'no-cors'));
+    await pass(900);
+    expect(asked).toHaveLength(2);
+    await pass(200);
+    expect(asked.map((a) => a.request.url).slice(2)).toEqual([PHOTO]);
+    await pass(900);
+    void show(img(OTHER, 'no-cors'));
+    await pass(10);
+    expect(asked.map((a) => a.request.url).slice(2)).toEqual([PHOTO, OTHER]);
+  });
+
+  it('a head after 3 s and a body until 12 s: still one download, for one that asked before the head and one that asked after 5 s', async () => {
+    const all = [show(img(PHOTO))];
+    await pass(0);
+    all.push(show(img(PHOTO, 'no-cors')));
+    await pass(3_000);
+    const { response, end } = headOnly();
+    asked[0]!.answer(response);
+    await pass(4_000);
+    all.push(show(img(PHOTO, 'no-cors')));
+    await pass(5_000);
+    expect(asked).toHaveLength(1);
+    end();
+    await pass(0);
+    expect(await Promise.all(all)).toEqual(['bytes', 'bytes', 'bytes']);
+    expect(asked).toHaveLength(1);
+  });
+
+  it('a head at once and a body that never ends: the one that waited asks itself at 30 s', async () => {
+    void show(img(PHOTO));
+    await pass(0);
+    asked[0]!.answer(headOnly().response);
+    await pass(2_000);
+    const second = show(img(PHOTO, 'no-cors'));
+    await pass(27_800);
+    expect(asked).toHaveLength(1);
+    await pass(400);
+    expect(asked).toHaveLength(2);
+    asked[1]!.answer(picture());
+    await pass(0);
+    expect(await second).toBe('bytes');
   });
 });
 

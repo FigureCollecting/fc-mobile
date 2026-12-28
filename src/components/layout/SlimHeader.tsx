@@ -6,6 +6,8 @@ import { Style } from '../../styles/Style';
 interface SlimHeaderProps {
   /** Contextual info (result count, breadcrumb chip) — NOT a page title. */
   context?: ComponentChildren;
+  /** A small sign right behind the context, in the row's free space; the context is cut for it where there is none (LOAD-BOLT). */
+  sign?: ComponentChildren;
   /** Compact action cluster on the right. */
   actions?: ComponentChildren;
 }
@@ -15,7 +17,7 @@ interface SlimHeaderProps {
  * titles are deleted app-wide (the tab bar already says where you are).
  * Collapses out of the way on scroll-down.
  */
-export function SlimHeader({ context, actions }: SlimHeaderProps) {
+export function SlimHeader({ context, sign, actions }: SlimHeaderProps) {
   const hidden = useChromeStore((s) => s.hidden);
 
   return (
@@ -23,6 +25,7 @@ export function SlimHeader({ context, actions }: SlimHeaderProps) {
       <div class="slim-header__leading">
         <HeaderMark />
         <div class="slim-header__context">{context}</div>
+        {sign}
       </div>
       {actions && <div class="slim-header__actions">{actions}</div>}
 
@@ -49,6 +52,8 @@ export function SlimHeader({ context, actions }: SlimHeaderProps) {
         }
 
         .slim-header__leading {
+          /* the row's free space is its, so a sign behind the context moves nothing */
+          flex: 1 1 auto;
           display: flex;
           align-items: center;
           gap: var(--space-2);

@@ -17,6 +17,7 @@ import {
   getFixtureFields,
   getFixtureSteady,
   getFixtureLoading,
+  getFixturePictures,
   getFixtureMisfits,
   getFixtureGoods,
   getFixturePhotos,
@@ -835,5 +836,15 @@ describe('fixture catalogue load (?fxloadbar=pull|cards:<done>:<total>): the loa
     expect(getFixtureLoading()).toEqual({ step: 'pull', pages: 0 });
     at('?fxloadbar=cards:120:400');
     expect(getFixtureLoading()).toEqual({ step: 'cards', done: 120, total: 400 });
+  });
+
+  it('LOAD-BOLT: a share of the pictures (pictures:<done>:<total>), which is not the catalogue\'s; off for anything else', () => {
+    at('?fxloadbar=pictures:310:620');
+    expect(getFixturePictures()).toEqual({ done: 310, total: 620 });
+    expect(getFixtureLoading()).toBeNull();
+    for (const q of ['', '?fxloadbar=cards:120:400', '?fxloadbar=pictures', '?fxloadbar=pictures:5:4', '?fxloadbar=pictures:0:0']) {
+      at(q);
+      expect(getFixturePictures(), q).toBeNull();
+    }
   });
 });

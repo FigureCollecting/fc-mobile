@@ -454,6 +454,17 @@ export function getFixtureLoading(): CatalogueLoading | null {
   return total > 0 && done <= total ? { step: 'cards', done, total } : null;
 }
 
+/**
+ * Dev-only switch for the pictures' bolt beside the collection's title (LOAD-BOLT): `?fxloadbar=pictures:<done>:<total>` is
+ * that share of the figures' pictures in, standing still. Off (null) for anything else.
+ */
+export function getFixturePictures(): { done: number; total: number } | null {
+  const pictures = /^pictures:(\d+):(\d+)$/.exec(new URLSearchParams(location.search).get(FIXTURE_LOADBAR_PARAM) ?? '');
+  if (pictures === null) return null;
+  const [done, total] = [Number(pictures[1]), Number(pictures[2])];
+  return total > 0 && done <= total ? { done, total } : null;
+}
+
 const FIXTURE_PHOTOS_PARAM = 'fxphotos';
 
 /** The user the fixtures' photo choices are kept for: the fixtures have no session. */

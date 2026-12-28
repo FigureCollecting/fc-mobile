@@ -826,7 +826,7 @@ export interface CabinetSceneProps {
   onPrefs?: (patch: Partial<CasePrefs>) => void;
   /**
    * LAYOUT-STABLE-1: lay the wall out from a held basis (layoutBasis.ts): nothing drawn until the first layout, a picture
-   * that arrives after it drawn in the place its figure already has (when it fits), the wall laid out again only for an
+   * that arrives after it drawn in the place its figure already has (smaller when too wide for it), the wall laid out again only for an
    * explicit change or once everything has arrived. Off: laid out by whatever has arrived, as it was (the dev fixtures).
    */
   steadyLayout?: boolean;
@@ -846,6 +846,11 @@ export interface CabinetSceneProps {
    * changes. Its owner (Collection) has the image sync fetch their pictures in that order.
    */
   onViewOrder?: (figures: readonly Figure[]) => void;
+  /**
+   * LOAD-BOLT: whether something has arrived that the wall has not laid out yet; told again, the same, at each picture
+   * measured, and false when the case goes away.
+   */
+  onWallWaiting?: (waits: boolean) => void;
 }
 
 /** A picture whose figure fits the place it was packed in by this much (mm) still draws there: rounding, not a collision. */
@@ -980,6 +985,7 @@ export function CabinetScene({
   onWentTo,
   onUnplaced,
   onViewOrder,
+  onWallWaiting,
 }: CabinetSceneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const { frame, measured: frameMeasured } = useFrame(hostRef, frameFallback);
@@ -1165,6 +1171,10 @@ export function CabinetScene({
   const freeScene = useRef<FreeScene | null>(null);
   const fc = useFreeCamera(freeScene as { current: FreeScene }, { host: hostRef, root: rootRef, ring: ringRef }, culled, rerender);
   const laidOut = figures.length > 0 && basis !== null && (steadyLayout ? settle.revealed : unmeasured === 0);
+  const wallWaitingOut = useRef(onWallWaiting);
+  wallWaitingOut.current = onWallWaiting;
+  useEffect(() => wallWaitingOut.current?.(settle.waiting), [settle.waiting, unmeasured]);
+  useEffect(() => () => wallWaitingOut.current?.(false), []);
   // a new wall pattern or filter starts from its framing (instant in this slice); a fold or unfold keeps the pose (spec 6.6)
   const rebaseKey = `${prefs.pattern}|${REPACK_ON_FILTER ? `${filterKey ?? ''}|${prefs.arrange}` : ''}`;
   const rebasedFor = useRef(rebaseKey);

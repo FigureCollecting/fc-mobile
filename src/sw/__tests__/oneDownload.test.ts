@@ -1,0 +1,354 @@
+// IMG-S1-A: one download for one picture. The worker's own image route (src/sw.ts) with the real workbox CacheFirst and
+// plugins over an in-memory CacheStorage and fake-indexeddb; the network answers when the test says. What a real browser
+// does with it is e2e/photos-one-download.spec.ts and e2e/pwa (b).
+import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
+import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from '../../media/keptImages';
+import { ACCOUNT_GENERATION_CACHE, moveAccountGeneration } from '../accountGeneration';
+
+const registerRoute = vi.hoisted(() => vi.fn());
+vi.mock('workbox-routing', () => ({ registerRoute, NavigationRoute: class {} }));
+vi.mock('workbox-precaching', () => ({ precacheAndRoute: vi.fn(), cleanupOutdatedCaches: vi.fn(), createHandlerBoundToURL: vi.fn() }));
+vi.mock('workbox-core', () => ({ clientsClaim: vi.fn() }));
+
+const PHOTO = `https://images.figurecollecting.com/d/${'51'.repeat(32)}`;
+const OTHER = `https://images.figurecollecting.com/d/${'52'.repeat(32)}`;
+
+/** jsdom has no worker events; workbox only asks whether an event is one. */
+class ExtendableEvent extends Event {
+  waitUntil(): void {}
+}
+class FetchEvent extends ExtendableEvent {}
+
+/** One request that reached the network, answered by the test. */
+interface Asked {
+  request: Request;
+  init: RequestInit | undefined;
+  answer: (r: Response) => void;
+  fail: () => void;
+}
+let asked: Asked[];
+let storage: FakeCaches;
+let route: (o: { request: Request; event: Event }) => Promise<Response>;
+
+const picture = (body: BodyInit = 'bytes') => new Response(body, { status: 200, headers: { 'content-type': 'image/png' } });
+const stored = () => [...(storage.stores.get(BROWSED_MEDIA_CACHE)?.keys() ?? [])];
+/** Every step already possible taken: cache, database and timer turns (real timers). */
+const quiet = async () => {
+  for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+/** An <img>'s request: Request's own destination is '' outside a browser's fetch. */
+function img(url: string, mode: RequestMode = 'cors', signal?: AbortSignal): Request {
+  return Object.defineProperty(new Request(url, { mode, ...(signal === undefined ? {} : { signal }) }), 'destination', { value: 'image' });
+}
+/** What a page gets: the body's text, or 'refused' (a network error, a rejected answer, a body broken off: the same to an <img>). */
+function show(request: Request): Promise<string> {
+  return route({ request, event: new FetchEvent('fetch') })
+    .then((r) => (r.type === 'error' ? 'refused' : r.text()))
+    .catch(() => 'refused');
+}
+const withhold = async (url: string) => (await storage.open(WITHHELD_CACHE)).put(withheldKey(url), new Response(null));
+
+beforeEach(async () => {
+  asked = [];
+  storage = fakeCaches();
+  // the two things of a browser's CacheStorage this fake leaves out: match by cache name, and a put that ends with the body
+  storage.match = async (r, o) => (await storage.open(o!.cacheName!)).match(r, o);
+  const open = storage.open.bind(storage);
+  storage.open = async (name) => {
+    const cache = await open(name);
+    const put = cache.put.bind(cache);
+    cache.put = async (r, res) => put(r, res.body === null ? res : new Response(await res.arrayBuffer(), res));
+    return cache;
+  };
+  vi.stubGlobal('caches', storage);
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('FetchEvent', FetchEvent);
+  vi.stubGlobal('ExtendableEvent', ExtendableEvent);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      (request: Request, init?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const fail = () => reject(new TypeError('Failed to fetch'));
+          request.signal.addEventListener('abort', fail);
+          asked.push({ request, init, answer: resolve, fail });
+        }),
+    ),
+  );
+  (self as unknown as Record<string, unknown>).__WB_MANIFEST = [];
+  vi.spyOn(self, 'addEventListener').mockImplementation(() => undefined);
+  registerRoute.mockClear();
+  vi.resetModules();
+  await import('../../sw');
+  route = registerRoute.mock.calls.find(([m]) => typeof m === 'function')![1] as typeof route;
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  // workbox-expiration's work nobody waits for ends while the caches it reads are still here
+  await quiet();
+  vi.unstubAllGlobals();
+});
+
+describe('a picture an <img> without crossorigin shows (the full-screen viewer)', () => {
+  it('is asked in CORS mode without credentials, past the HTTP cache, so its answer is kept and answers the next', async () => {
+    const first = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    expect(asked.map((a) => [a.request.url, a.request.mode, a.request.credentials, a.init])).toEqual([[PHOTO, 'cors', 'omit', { cache: 'no-store' }]]);
+    asked[0]!.answer(picture());
+    expect(await first).toBe('bytes');
+    await quiet();
+    expect(stored()).toEqual([PHOTO]);
+    expect(await show(img(PHOTO, 'no-cors'))).toBe('bytes');
+    expect(asked).toHaveLength(1);
+  });
+
+  it('is given up when its page gives it up', async () => {
+    const page = new AbortController();
+    const first = show(img(PHOTO, 'no-cors', page.signal));
+    await quiet();
+    page.abort();
+    expect(asked[0]!.request.signal.aborted).toBe(true);
+    expect(await first).toBe('refused');
+  });
+});
+
+it('an <img crossorigin> goes out as it came', async () => {
+  const request = img(PHOTO);
+  void show(request);
+  await quiet();
+  expect(asked[0]!.request).toBe(request);
+});
+
+describe('a second request for a picture under way', () => {
+  it('waits for it and is answered from what it stored: one download, whichever of the two is CORS', async () => {
+    for (const [a, b, url] of [['cors', 'no-cors', PHOTO], ['no-cors', 'cors', OTHER]] as const) {
+      asked = [];
+      const first = show(img(url, a));
+      await quiet();
+      const second = show(img(url, b));
+      await quiet();
+      expect(asked).toHaveLength(1);
+      asked[0]!.answer(picture());
+      expect(await Promise.all([first, second])).toEqual(['bytes', 'bytes']);
+      expect(asked).toHaveLength(1);
+    }
+  });
+
+  it('waits past the headers, until the whole picture is stored', async () => {
+    let end!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('half,'));
+        end = () => {
+          c.enqueue(new TextEncoder().encode('whole'));
+          c.close();
+        };
+      },
+    });
+    const first = show(img(PHOTO));
+    await quiet();
+    asked[0]!.answer(picture(body));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    expect(asked).toHaveLength(1);
+    end();
+    expect(await Promise.all([first, second])).toEqual(['half,whole', 'half,whole']);
+    expect(asked).toHaveLength(1);
+  });
+
+  it('two that arrive in the same moment are one download', async () => {
+    const both = [show(img(PHOTO)), show(img(PHOTO, 'no-cors'))];
+    await quiet();
+    expect(asked).toHaveLength(1);
+    asked[0]!.answer(picture());
+    expect(await Promise.all(both)).toEqual(['bytes', 'bytes']);
+  });
+
+  it('another picture does not wait, nor does the page\'s own fetch of the same one', async () => {
+    void show(img(PHOTO));
+    await quiet();
+    void show(img(OTHER));
+    void show(new Request(PHOTO));
+    await quiet();
+    // the page's own fetch passes by the strategy, so it may leave before the other picture's
+    expect(asked.map((a) => a.request.url).sort()).toEqual([PHOTO, PHOTO, OTHER]);
+  });
+
+  it('is answered from the kept figures\' cache if the sync kept the picture meanwhile', async () => {
+    const first = show(img(PHOTO));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    await (await storage.open(OWNED_MEDIA_CACHE)).put(PHOTO, picture('kept'));
+    asked[0]!.fail();
+    expect(await Promise.all([first, second])).toEqual(['refused', 'kept']);
+    expect(asked).toHaveLength(1);
+  });
+});
+
+describe('the first download comes to nothing', () => {
+  it('failed: the one that waited loads the picture itself', async () => {
+    const first = show(img(PHOTO));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    asked[0]!.fail();
+    expect(await first).toBe('refused');
+    await quiet();
+    expect(asked).toHaveLength(2);
+    asked[1]!.answer(picture());
+    expect(await second).toBe('bytes');
+    await quiet();
+    expect(stored()).toEqual([PHOTO]);
+  });
+
+  it('given up by its page (the sheet closed): the same', async () => {
+    const sheet = new AbortController();
+    const first = show(img(PHOTO, 'cors', sheet.signal));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    sheet.abort();
+    expect(await first).toBe('refused');
+    await quiet();
+    expect(asked).toHaveLength(2);
+    asked[1]!.answer(picture());
+    expect(await second).toBe('bytes');
+  });
+
+  it('broken off half way through the picture: the same, and the half is not kept', async () => {
+    let cut!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('half,'));
+        cut = () => c.error(new TypeError('network error'));
+      },
+    });
+    const first = show(img(PHOTO));
+    await quiet();
+    asked[0]!.answer(picture(body));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    cut();
+    expect(await first).toBe('refused');
+    await quiet();
+    expect(stored()).toEqual([]);
+    expect(asked).toHaveLength(2);
+    asked[1]!.answer(picture());
+    expect(await second).toBe('bytes');
+  });
+
+  it('two that waited: exactly one new download, which answers both', async () => {
+    const first = show(img(PHOTO));
+    await quiet();
+    const waited = [show(img(PHOTO, 'no-cors')), show(img(PHOTO, 'no-cors'))];
+    await quiet();
+    asked[0]!.fail();
+    expect(await first).toBe('refused');
+    await quiet();
+    expect(asked).toHaveLength(2);
+    asked[1]!.answer(picture());
+    expect(await Promise.all(waited)).toEqual(['bytes', 'bytes']);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('answered 404: the one that waited asks once itself and gets the 404, nothing kept', async () => {
+    const first = show(img(PHOTO));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    asked[0]!.answer(new Response('gone', { status: 404 }));
+    expect(await first).toBe('gone');
+    await quiet();
+    expect(asked).toHaveLength(2);
+    asked[1]!.answer(new Response('gone', { status: 404 }));
+    expect(await second).toBe('gone');
+    await quiet();
+    expect(stored()).toEqual([]);
+  });
+
+  it('silent for 30 s: the two that waited stop waiting, with exactly one new download, which a late end of the first leaves alone', async () => {
+    const first = show(img(PHOTO));
+    await quiet();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const waited = [show(img(PHOTO, 'no-cors')), show(img(PHOTO, 'no-cors'))];
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(asked).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    vi.useRealTimers();
+    await quiet();
+    expect(asked).toHaveLength(2);
+    // the first ends now: a third request still waits for the new download
+    asked[0]!.fail();
+    expect(await first).toBe('refused');
+    const third = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    expect(asked).toHaveLength(2);
+    asked[1]!.answer(picture());
+    expect(await Promise.all([...waited, third])).toEqual(['bytes', 'bytes', 'bytes']);
+    expect(asked).toHaveLength(2);
+  });
+});
+
+describe('what changes while a request waits', () => {
+  it('the picture withheld by a sync: refused, not asked for again, and the bytes of the first download are not kept', async () => {
+    const first = show(img(PHOTO));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    await withhold(PHOTO);
+    asked[0]!.answer(picture());
+    await first;
+    expect(await second).toBe('refused');
+    expect(asked).toHaveLength(1);
+    await quiet();
+    expect(stored()).toEqual([]);
+  });
+
+  it('the account: the one that waited is answered from the network and nothing is kept for the next account', async () => {
+    const first = show(img(PHOTO));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    await moveAccountGeneration(storage);
+    asked[0]!.answer(picture());
+    expect(await first).toBe('bytes');
+    await quiet();
+    expect(asked.map((a) => [a.request.mode, a.init])).toEqual([
+      ['cors', { cache: 'no-store' }],
+      ['cors', { cache: 'no-store' }],
+    ]);
+    asked[1]!.answer(picture());
+    expect(await second).toBe('bytes');
+    await quiet();
+    expect(stored()).toEqual([]);
+  });
+
+  it('an account that cannot be read counts as changed: answered, not kept', async () => {
+    const open = storage.open;
+    storage.open = async (name) => {
+      if (name === ACCOUNT_GENERATION_CACHE) throw new DOMException('quota', 'QuotaExceededError');
+      return open(name);
+    };
+    const first = show(img(PHOTO));
+    await quiet();
+    const second = show(img(PHOTO, 'no-cors'));
+    await quiet();
+    asked[0]!.answer(picture());
+    expect(await first).toBe('bytes');
+    // readable again before the second would store: still not kept
+    await quiet();
+    storage.open = open;
+    asked[1]!.answer(picture());
+    expect(await second).toBe('bytes');
+    await quiet();
+    expect(stored()).toEqual([]);
+  });
+});

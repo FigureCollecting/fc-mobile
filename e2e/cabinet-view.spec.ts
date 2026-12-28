@@ -355,21 +355,29 @@ for (const [from, to] of [
  * figure, measured here with a canvas on the picture itself (the mask, for
  * masked art), independent of the app's own measurement. A framed copy or a
  * plate is an opaque box: no clear margins. A picture that has not arrived
- * draws nothing.
+ * draws nothing. All of it is read at one moment, before any picture is
+ * decoded: the wall may be arranged anew between two decodes, and a figure's
+ * old place beside another's new one is an overlap nobody ever saw.
  */
 async function drawnFigures(page: Page) {
-  const scene = (await page.locator('.cabinet-scene').boundingBox())!;
-  const rows = await page.locator('button.cab-figure').evaluateAll(async (els) => {
-    const out: { name: string; kind: string; world: string; art: string; left: number; width: number; top: number; height: number; clear: { above: number; below: number; left: number; right: number } }[] = [];
-    for (const b of els as HTMLElement[]) {
+  const { scene, rows } = await page.locator('button.cab-figure').evaluateAll(async (els) => {
+    const at = document.querySelector('.cabinet-scene')!.getBoundingClientRect();
+    const scene = { x: at.x, y: at.y };
+    const seen = (els as HTMLElement[]).flatMap((b) => {
       const box = b.querySelector<HTMLElement>('.cab-figure__box')!;
       const el = Array.from(box.children).find((c) => getComputedStyle(c).visibility !== 'hidden') as HTMLElement | undefined;
-      if (!el || (el instanceof HTMLImageElement && !(el.complete && el.naturalWidth > 0))) continue;
+      if (!el || (el instanceof HTMLImageElement && !(el.complete && el.naturalWidth > 0))) return [];
       const kind = el.classList.contains('cab-figure__plate') ? 'plate' : b.dataset.art!;
+      const picture = kind === 'cutout' || kind === 'masked' ? (el.dataset.maskUrl ?? (el as HTMLImageElement).src) : null;
+      const r = el.getBoundingClientRect();
+      return [{ picture, row: { name: b.getAttribute('aria-label')!, kind, world: b.dataset.world!, art: b.dataset.artBox!, left: r.left, width: r.width, top: r.top, height: r.height } }];
+    });
+    const rows: ((typeof seen)[number]['row'] & { clear: { above: number; below: number; left: number; right: number } })[] = [];
+    for (const { picture, row } of seen) {
       const clear = { above: 0, below: 0, left: 0, right: 0 };
-      if (kind === 'cutout' || kind === 'masked') {
+      if (picture !== null) {
         const img = new Image();
-        img.src = el.dataset.maskUrl ?? (el as HTMLImageElement).src;
+        img.src = picture;
         await img.decode();
         const c = document.createElement('canvas');
         c.width = img.naturalWidth;
@@ -392,10 +400,9 @@ async function drawnFigures(page: Page) {
         }
         Object.assign(clear, { above: y0 / c.height, below: (c.height - 1 - y1) / c.height, left: x0 / c.width, right: (c.width - 1 - x1) / c.width });
       }
-      const r = el.getBoundingClientRect();
-      out.push({ name: b.getAttribute('aria-label')!, kind, world: b.dataset.world!, art: b.dataset.artBox!, left: r.left, width: r.width, top: r.top, height: r.height, clear });
+      rows.push({ ...row, clear });
     }
-    return out;
+    return { scene, rows };
   });
   return rows.map((r) => {
     const art = JSON.parse(r.art) as World;

@@ -94,8 +94,8 @@ export function PictureLoadBolt() {
           position: relative;
           flex: 0 0 21px;
           height: 24.5px;
-          /* 10px after the title, the row's own gap counted in */
-          margin-left: calc(10px - var(--space-2));
+          /* 10px after the title, the row's own gap counted in; a little taller than the row, which does not grow for it */
+          margin: -2px 0 -2px calc(10px - var(--space-2));
           pointer-events: none;
         }
 

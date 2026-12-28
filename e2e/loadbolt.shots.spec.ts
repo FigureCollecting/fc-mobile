@@ -100,7 +100,8 @@ test('LOAD-BOLT: in the light theme, at least 3:1 against the bar', async ({ pag
   const contrast = await page.evaluate(() => {
     const root = getComputedStyle(document.documentElement);
     const light = (name: string) => {
-      const hex = root.getPropertyValue(name).trim().slice(1);
+      // the build writes #ffffff as #fff
+      const hex = root.getPropertyValue(name).trim().slice(1).replace(/^(.)(.)(.)$/, '$1$1$2$2$3$3');
       const [r, g, b] = [0, 2, 4].map((i) => {
         const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
         return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;

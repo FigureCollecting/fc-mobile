@@ -3,7 +3,9 @@
 import type { BrowserContext, Locator, Page, Route } from '@playwright/test';
 import { expect } from './fixtures';
 import { madeUpPicture, scaled } from './madeUpPicture';
+import { CARDED, routeQueuedCoordinator } from './queuedCoordinator';
 import { atRest } from './sheetRest';
+import { seedSignedIn, stubOffMachine } from './signedIn';
 import { touchTap } from './touch';
 
 export interface Photo {
@@ -96,6 +98,29 @@ export async function openPhotos(page: Page, photo: Photo, count = 5): Promise<O
   const sheet = page.getByRole('dialog', { name: 'Photos' });
   await atRest(sheet);
   return { sheet, tiles: sheet.getByRole('button', { name: /^Photo \d/ }), picture: page.locator(viewer ? '.pswp__item[aria-hidden="false"] img.pswp__img:not(.pswp__img--placeholder)' : '.detail-pane .zoomable img') };
+}
+
+/** The figure page's own server side: signed in, and a figure with five photos of this size. Before `pictureServer`: it answers every host. */
+export async function figurePageServer(context: BrowserContext, { width, height }: Photo): Promise<void> {
+  await stubOffMachine(context);
+  await routeQueuedCoordinator(context, { imported: true });
+  const images = ['a', 'b', 'c', 'd', 'e'].map((c, i) => ({ url: `https://images.figurecollecting.com/d/${c.repeat(64)}`, width, height, primary: i === 0 }));
+  await context.route('**/api/coordinator.v1.CatalogService/GetProductImages', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ products: [{ headId: CARDED, images }], nextPageToken: '' }) }),
+  );
+}
+
+/** That figure's page under the app's worker, its Photos sheet at the strip. */
+export async function openPagePhotos(page: Page): Promise<OpenPhotos> {
+  await seedSignedIn(page);
+  await page.goto(`/figure/${CARDED}`);
+  await page.waitForFunction(() => navigator.serviceWorker?.controller != null, undefined, { timeout: 15_000 });
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('#pre-splash')).toHaveCount(0, { timeout: 15_000 });
+  await tapAt(page, page.getByRole('button', { name: '5 photos', exact: true }));
+  const sheet = page.getByRole('dialog', { name: 'Photos' });
+  await atRest(sheet);
+  return { sheet, tiles: sheet.getByRole('button', { name: /^Photo \d/ }), picture: page.locator('.figure-detail__hero .zoomable img') };
 }
 
 /** The addresses the worker's cache of shown pictures holds, named as `asked` is. */

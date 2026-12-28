@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { blockHandsOff } from './handsOff';
-import { kept, openPhotos, pictureServer, tapAt } from './photoSizes';
+import { figurePageServer, kept, openPagePhotos, openPhotos, pictureServer, tapAt } from './photoSizes';
 import { atRest } from './sheetRest';
 import { touchPinch } from './touch';
 
@@ -72,7 +72,8 @@ const pictureNow = (picture: Locator) =>
 const fileNow = async (picture: Locator) => (await pictureNow(picture)).file;
 const OPEN = { width: 870, height: 657 };
 const COVER = { width: 444, height: 701 };
-const zoomControl = (page: Page) => (page.viewportSize()!.width < 640 ? page.locator('.pswp__button--zoom') : page.locator('.detail-pane .zoomable__button'));
+/** The host's own: one of the three stands at a time. */
+const zoomControl = (page: Page) => page.locator('.pswp__button--zoom, .detail-pane .zoomable__button, .figure-detail__hero .zoomable__button');
 
 test('the big photo on the cover: the tile\'s copy at once, one middle copy that covers it, and the whole photo once, when a zoom asks for it', async ({ page, context }) => {
   const server = await pictureServer(context, PHOTO);
@@ -114,6 +115,8 @@ const WIDE = { width: 6400, height: 4267 };
 for (const [host, viewport, deviceScaleFactor, sizes] of [
   ['the viewer on the cover', COVER, 2.8125, [SMALL, MIDDLE, TALL, WIDE]],
   ['the pane on the open screen', OPEN, 2.8125, [SMALL, MIDDLE, TALL, WIDE]],
+  ['the figure page on the cover', COVER, 2.8125, [SMALL, MIDDLE, TALL, WIDE]],
+  ['the figure page on the open screen', OPEN, 2.8125, [SMALL, MIDDLE, TALL, WIDE]],
   ['the pane on a desktop, density 1', { width: 1536, height: 730 }, 1, [WIDE]],
   ['the pane on a desktop, density 2', { width: 1536, height: 730 }, 2, [WIDE]],
 ] as const) {
@@ -126,9 +129,11 @@ for (const [host, viewport, deviceScaleFactor, sizes] of [
         const context = await browser.newContext({ viewport, hasTouch: true, isMobile: true, deviceScaleFactor, serviceWorkers: 'allow' });
         await blockHandsOff(context);
         try {
+          const onPage = host.includes('page');
+          if (onPage) await figurePageServer(context, size);
           await pictureServer(context, size, switchedOn);
           const page = await context.newPage();
-          const { tiles, picture } = await openPhotos(page, size);
+          const { tiles, picture } = onPage ? await openPagePhotos(page) : await openPhotos(page, size);
           await tapAt(page, tiles.nth(2));
           const seen = [];
           const long = Math.max(size.width, size.height);

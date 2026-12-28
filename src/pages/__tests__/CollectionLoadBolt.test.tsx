@@ -36,7 +36,8 @@ const D = 'https://images.figurecollecting.com/d';
 const FIGURES = 12;
 const photo = (i: number) => `${D}/${i.toString(16).padStart(64, '0')}`;
 const indexOf = (head: string) => Number.parseInt(head.slice(1, 8), 16);
-const pause = (ms: number) => act(() => new Promise<void>((res) => setTimeout(res, ms)));
+/** Not in act(): that holds every render back until it is over, and the page would stand still meanwhile. */
+const pause = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 
 /** A door the server's answers wait behind. */
 function door() {
@@ -135,11 +136,15 @@ describe('LOAD-BOLT: a first load', () => {
     await waitFor(() => expect(bolt()).toBeNull(), { timeout: PICTURES_BYE_MS + 1000 });
     watcher.disconnect();
 
-    const gone = frames.findIndex((f, i) => i > barGone && !f.bolt);
+    // the last frame with a sign, and the one after it: between the first and it none was without (not the first gap: the last)
+    const gone = frames.findLastIndex((f) => f.bolt) + 1;
     expect(frames[barGone]).toMatchObject({ bar: false, bolt: true });
     expect(frames.slice(first, gone).filter((f) => !f.bar && !f.bolt)).toEqual([]);
     const cuts = frames.slice(barGone, gone).map((f) => f.cut!);
     expect(cuts).toEqual([...cuts].sort((a, b) => b - a));
+    // full means done: never on the screen before the wall's last arrangement
+    const full = Math.min(...cuts);
+    expect(frames.slice(barGone, gone).filter((f) => f.cut === full && f.final !== '1')).toEqual([]);
     // it begins to go at most 1 s after the wall's last arrangement, and is drawn going for PICTURES_BYE_MS
     const arranged = frames.findIndex((f, i) => i > barGone && f.final === '1');
     expect(frames[gone]!.at - frames[arranged]!.at).toBeLessThan(1000 + PICTURES_BYE_MS);

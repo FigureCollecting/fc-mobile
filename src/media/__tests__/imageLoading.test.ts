@@ -90,6 +90,22 @@ describe('one run', () => {
 });
 
 describe('the wall', () => {
+  it('full means done: every figure in, it stays short of full until the wall has laid them out too, and never goes back', async () => {
+    const run = beginPictures(2);
+    await wait(PICTURES_SHOW_AFTER_MS);
+    run.done(2);
+    // the last picture is in before the wall has said a word of it
+    expect(picturesShown.value).toEqual({ share: NEARLY, phase: 'loading', pictures: true });
+    run.end('done');
+    setWallWaiting(true);
+    await wait(PICTURES_SETTLE_MS * 2);
+    expect(picturesShown.value).toEqual({ share: NEARLY, phase: 'loading', pictures: true });
+    setWallWaiting(false);
+    await wait(PICTURES_SETTLE_MS);
+    expect(picturesShown.value).toEqual({ share: 1, phase: 'complete', pictures: true });
+    expect(steps.map((s) => s?.share)).toEqual([undefined, 0, NEARLY, 1]);
+  });
+
   it('is waited for: the end comes once it waits no more', async () => {
     const run = beginPictures(2);
     await wait(PICTURES_SHOW_AFTER_MS);
@@ -142,7 +158,7 @@ describe('runs that replace one another', () => {
     await wait(PICTURES_SETTLE_MS * 2);
     expect(picturesShown.value).toEqual({ share: 0.6, phase: 'loading', pictures: true });
     second.done(12);
-    // begun before the one it replaces ended, and that one was full: never full until this one is
+    // begun before the one it replaces ended, though that one had all its figures done
     const third = beginPictures(12);
     expect(share()).toBe(NEARLY);
     second.end('stopped');
@@ -216,7 +232,7 @@ describe('while the catalogue loads', () => {
     setCatalogueLoads(false);
     expect(picturesShown.value).toEqual({ share: 0.1, phase: 'loading', pictures: true });
     large.done(50);
-    expect(share()).toBe(1);
+    expect(share()).toBe(NEARLY);
     large.end('done');
     await wait(PICTURES_SETTLE_MS);
     expect(phase()).toBe('complete');

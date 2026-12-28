@@ -18,7 +18,7 @@ export const PICTURES_SETTLE_MS = 500;
 export const WALL_PATIENCE_MS = 10_000;
 /** How long the end is drawn: a brightening (complete), and the fade. */
 export const PICTURES_BYE_MS = 1100;
-/** The most that is shown while more figures may come: full says every figure is done. */
+/** The most that is shown while it loads: full means done, every figure's pictures in and the wall laid out by them (`complete`). */
 export const NEARLY = 0.96;
 
 /** `complete`, `failed` and `stopped` (its case view gone, or nothing to load) are the end being drawn, PICTURES_BYE_MS long. */
@@ -58,10 +58,7 @@ function draw(next: PicturesShown): void {
   if (now?.share !== next.share || now.phase !== next.phase || now.pictures !== next.pictures) picturesShown.value = next;
 }
 
-function shareOf(r: Run): number {
-  const share = Math.max(r.floor, r.total === 0 ? 0 : r.done / r.total);
-  return catalogueLoads ? Math.min(share, NEARLY) : share;
-}
+const shareOf = (r: Run): number => Math.min(NEARLY, Math.max(r.floor, r.total === 0 ? 0 : r.done / r.total));
 
 const drawRun = (r: Run) => draw({ share: shareOf(r), phase: 'loading', pictures: r.total > 0 });
 
@@ -82,7 +79,7 @@ function finish(): void {
   forget();
   if (!stood) return;
   const phase = over.ended !== 'done' ? over.ended! : over.total === 0 ? 'stopped' : over.done >= over.total ? 'complete' : 'failed';
-  draw({ ...was!, phase });
+  draw({ ...was!, phase, share: phase === 'complete' ? 1 : was!.share });
   bye = setTimeout(() => (picturesShown.value = null), PICTURES_BYE_MS);
 }
 
@@ -111,7 +108,7 @@ function take(total: number, ended: Ended | null): Run {
     ended,
     done: 0,
     began: goesOn ? before.began : Date.now(),
-    floor: stood && !catalogueLoads ? Math.min(shareOf(before!), NEARLY) : 0,
+    floor: stood && !catalogueLoads ? shareOf(before!) : 0,
   };
   run = next;
   if (stood) drawRun(next);

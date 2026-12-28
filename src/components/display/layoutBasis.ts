@@ -47,8 +47,10 @@ interface Taken<T> {
 /**
  * `final` (LAYOUT-FINAL): the basis held is the one the layout settles on: everything has arrived and the basis was taken
  * from it. Until then the wall may yet be packed again under whoever reads it.
+ * `waiting` (LOAD-BOLT): something is there that is not laid out yet, or a picture there is still to be measured; unlike
+ * `final` it comes to rest when a picture failed.
  */
-export function useLayoutBasis<T>(input: BasisInput<T>): { basis: T | null; revealed: boolean; final: boolean } {
+export function useLayoutBasis<T>(input: BasisInput<T>): { basis: T | null; revealed: boolean; final: boolean; waiting: boolean } {
   const { live, pending, settled, ready, epoch, enabled = true } = input;
   const held = useRef<Taken<T> | null>(null);
   const [, redraw] = useState(0);
@@ -96,6 +98,7 @@ export function useLayoutBasis<T>(input: BasisInput<T>): { basis: T | null; reve
     return () => clearTimeout(timer);
   }, [enabled, dirty, settled, live]);
 
-  if (!enabled) return { basis: live, revealed: true, final: true };
-  return { basis: held.current === null ? null : held.current.value, revealed, final: revealed && settled && !dirty };
+  if (!enabled) return { basis: live, revealed: true, final: true, waiting: false };
+  const waiting = ready && (!revealed || dirty || pending > 0);
+  return { basis: held.current === null ? null : held.current.value, revealed, final: revealed && settled && !dirty, waiting };
 }

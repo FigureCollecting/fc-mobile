@@ -21,6 +21,8 @@ import { FigureViewer } from '../components/display/FigureViewer';
 import { DetailPane } from '../components/display/DetailPane';
 import { AppliedChips } from '../components/collection/AppliedChips';
 import { CatalogueLoadStrip } from '../components/sync/CatalogueLoadStrip';
+import { PictureLoadBolt } from '../components/sync/PictureLoadBolt';
+import { setWallWaiting } from '../media/imageLoading';
 import { TabbedFilterSheet } from '../components/collection/TabbedFilterSheet';
 import { useCollection, useCollectionCounts } from '../hooks/useCollection';
 import { useLastSynced } from '../local/useLocal';
@@ -307,7 +309,7 @@ export function Collection() {
   if (isLoading) {
     return (
       <div class="page-collection" data-density={density} ref={pageRef}>
-        <SlimHeader context={<span>Collection</span>} actions={headerActions} />
+        <SlimHeader context={<span>Collection</span>} sign={<PictureLoadBolt />} actions={headerActions} />
         <SkeletonShelves />
         <Style css={styles} />
       </div>
@@ -336,7 +338,7 @@ export function Collection() {
 
   return (
     <div class={`page-collection cq-grid ${shownLayout === 'case' ? 'page-collection--case' : ''}`} data-density={density} ref={pageRef}>
-      <SlimHeader context={<span>Collection ({total})</span>} actions={headerActions} />
+      <SlimHeader context={<span>Collection ({total})</span>} sign={<PictureLoadBolt />} actions={headerActions} />
       {!fixtureMode && outOfReach && <LastSyncedBadge timestamp={lastSynced} />}
       {/* LOADBAR-2: while the catalogue loads, a strip over the filter row says so */}
       <CatalogueLoadStrip>
@@ -376,6 +378,7 @@ export function Collection() {
                   }}
                   onUnplaced={setUnplaced}
                   onViewOrder={fixtureMode ? undefined : fetchInCaseOrder}
+                  onWallWaiting={setWallWaiting}
                 />
               </div>
             ) : (

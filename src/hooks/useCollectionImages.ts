@@ -53,6 +53,7 @@ import { useCallback, useEffect, useRef } from 'preact/hooks';
 import { localSession } from '../local/session';
 import { useAuthPhase, useSnapshot, type Snapshot } from '../local/useLocal';
 import { fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, lastSync, readImageLists, syncKeptImages, syncMark, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
+import { whileLoading } from '../media/imageLoading';
 import { usePhotoChoices, type PhotoChoices } from '../media/photoChoice';
 import { answersFromKept, dropImageAnswers, duringOwnSync, hearKeptSyncs, tellKeptSync } from './imageAnswers';
 import { useOnlineStatus } from './useOnlineStatus';
@@ -327,7 +328,8 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
     // The query's signal is consumed, so a sync stops when the case view goes away or a newer one
     // replaces it: aborted while it reads the lists, it touches no cache but a new figure's; while it fetches images, the
     // fetches in flight are aborted and no other starts.
-    queryFn: async ({ signal, client, queryKey }) => {
+    // LOAD-BOLT: a run that syncs says how far it is (`loading`) from there to its answer, however it ends; no other run does
+    queryFn: whileLoading(async ({ signal, client, queryKey }, loading) => {
       inReach.current = reachable;
       paid();
       hearKeptSyncs(client);
@@ -362,6 +364,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
         return dropImageAnswers(client, queryKey, now?.state.fetchStatus === 'fetching' ? new Set([now.queryHash]) : undefined);
       };
       if (reachable && !fromOther && !fresh) {
+        loading.begin(kept.length);
         const was = onScreen.current;
         const shown = showKept(client, queryKey, signal, was);
         /** Each answer drawn, a figure whose chosen photo is still coming keeping its picture (standing). */
@@ -406,6 +409,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
               signal,
               onListsRead: () => (read = true),
               onKept: showStanding,
+              onDone: loading.done,
               choices: allChoices,
               first: () => fetchOrder,
               backOff,
@@ -439,6 +443,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
           // The server did not answer (UNAVAILABLE, a fault, a lost connection): what the last sync kept stands, shown, but a
           // sync that failed is no answer to keep fresh: partial, so it syncs again once the server is reached (STALE-CONTENT).
           incomplete = true;
+          loading.failed();
           listsUnread = !read;
         } finally {
           shown.stop();
@@ -462,7 +467,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
       if (none.length > 0) listless.set(answer, { at: since + LISTLESS_RECHECK_MS, wait: LISTLESS_RECHECK_MS, ...owedBefore, heads: none });
       if (fresh && answer.size < kept.length - none.length) leftover.set(answer, since + ABSENT_RECHECK_MS);
       return answer;
-    },
+    }),
     enabled,
     staleTime: (q) => staleFor(q.state.data, q.state.dataUpdatedAt),
     retry: false,

@@ -98,7 +98,7 @@ export async function openPhotos(page: Page, photo: Photo, count = 5): Promise<O
   const sheet = page.getByRole('dialog', { name: 'Photos' });
   await atRest(sheet);
   const picture = page.locator(viewer ? '.pswp__item[aria-hidden="false"] img.pswp__img:not(.pswp__img--placeholder)' : '.detail-pane .zoomable img');
-  // a photo picked before the viewer's gallery has opened is not shown (a fault of the viewer's own, to be mended there)
+  // the gallery is there: a pick before it has checks of its own (viewer-early-pick.spec.ts)
   await expect(picture).toBeVisible();
   return { sheet, tiles: sheet.getByRole('button', { name: /^Photo \d/ }), picture };
 }

@@ -1,4 +1,4 @@
-// Checks that the browser test shards of build.yml run every test once (deploy/__tests__/e2eShards.test.ts).
+// Checks that the browser test shards of build.yml and stack.yml run every test once (deploy/__tests__/e2eShards.test.ts).
 
 /** Projects of playwright.config.ts that CI leaves out. A project neither here nor in the workflow's command fails the test. */
 export const NOT_IN_CI: readonly string[] = ['mobile-chromium', 'webkit'];

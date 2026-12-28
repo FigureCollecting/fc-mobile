@@ -1,0 +1,55 @@
+name: Nightly browser tests
+
+# The browser tests of build.yml once more every night, on develop (the default branch) and on Node 26: a second chance
+# to catch a test that fails only sometimes. Not a required check, and it publishes nothing.
+# deploy/__tests__/e2eShards.test.ts keeps the shards and the command the same as build.yml's.
+on:
+  schedule:
+    - cron: '21 4 * * *'
+      timezone: 'America/Chicago'
+  workflow_dispatch:
+
+jobs:
+  browser-tests:
+    name: Nightly browser tests (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    # Never on a fork, also when schedules are enabled there.
+    if: github.repository_owner == 'FigureCollecting'
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run e2e tests
+        run: npx playwright test --project=chromium --project=chromium-bfcache --project='*-full' --project=desktop --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload the report of a failed shard
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: browser-tests-shard${{ matrix.shard }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

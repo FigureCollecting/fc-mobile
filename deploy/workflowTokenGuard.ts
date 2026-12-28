@@ -2,7 +2,7 @@
 // NODE_AUTH_TOKEN reads @figurecollecting packages from GitHub Packages. It may only be in the env
 // of an allow-listed step, and that step runs exactly what its entry says: npm ci --ignore-scripts
 // line by line, one pinned script, or one action at its pinned commit. Of the npm entries only the
-// two coordinator ones (kind checkout) may run a repo script, npm --prefix e2e/stack run checkout;
+// three coordinator ones (kind checkout) may run a repo script, npm --prefix e2e/stack run checkout;
 // an install entry may not. The image builds run the repo's Dockerfile, which this guard does not
 // read: the build action takes only the with: inputs in ACTION_WITH (context . and no file, builder
 // or extra context). A token step's keys are allow-listed (no shell or working-directory), its env
@@ -110,11 +110,15 @@ export const LATER_PINS: ReadonlyMap<string, string> = new Map([
 export const TOKEN_STEPS: ReadonlyMap<string, TokenStep> = new Map<string, TokenStep>([
   [stepId('build.yml', 'build', 'Install dependencies'), INSTALL],
   [stepId('build.yml', 'browser-tests', 'Install dependencies'), INSTALL],
+  [stepId('nightly.yml', 'browser-tests', 'Install dependencies'), INSTALL],
   [stepId('security-scan.yml', 'npm-audit', 'Install dependencies'), INSTALL],
   [stepId('stack.yml', 'stack', 'Install app dependencies'), INSTALL],
   [stepId('stack.yml', 'stack', 'Install harness dependencies'), INSTALL],
   // The harness clones the pinned fc-coordinator and runs its npm ci (--ignore-scripts).
   [stepId('stack.yml', 'stack', 'Fetch and install the pinned coordinator'), CHECKOUT],
+  [stepId('stack.yml', 'stack-browser', 'Install app dependencies'), INSTALL],
+  [stepId('stack.yml', 'stack-browser', 'Install harness dependencies'), INSTALL],
+  [stepId('stack.yml', 'stack-browser', 'Fetch and install the pinned coordinator'), CHECKOUT],
   [stepId('web-image.yml', 'image', 'Install app dependencies'), INSTALL],
   [stepId('web-image.yml', 'image', 'Install harness dependencies and the pinned coordinator'), CHECKOUT],
   // BuildKit secret for the Dockerfile's npm ci (--ignore-scripts).

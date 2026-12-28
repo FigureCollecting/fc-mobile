@@ -410,10 +410,11 @@ describe('the coordinator checkout on its own entries', () => {
     },
   );
 
-  it('binds the checkout kind to the two coordinator entries of the live allow-list', () => {
+  it('binds the checkout kind to the three coordinator entries of the live allow-list', () => {
     const ids = [...TOKEN_STEPS].filter(([, s]) => s.kind === 'checkout').map(([id]) => id);
     expect(ids).toEqual([
       stepId('stack.yml', 'stack', 'Fetch and install the pinned coordinator'),
+      stepId('stack.yml', 'stack-browser', 'Fetch and install the pinned coordinator'),
       stepId('web-image.yml', 'image', 'Install harness dependencies and the pinned coordinator'),
     ]);
   });
@@ -1171,7 +1172,7 @@ describe('workflow token guard on .github/workflows', () => {
   const files = readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f)).sort();
 
   it('finds the workflows', () => {
-    expect(files).toEqual(['build.yml', 'codeql.yml', 'security-scan.yml', 'stack.yml', 'web-image.yml']);
+    expect(files).toEqual(['build.yml', 'codeql.yml', 'nightly.yml', 'security-scan.yml', 'stack.yml', 'web-image.yml']);
   });
 
   it.each(files)('%s keeps NODE_AUTH_TOKEN to allow-listed install steps', (file) => {

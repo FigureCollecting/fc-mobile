@@ -14,6 +14,7 @@ export default defineConfig({
   globalSetup: './e2e/stack/src/playwright.ts',
   timeout: 90_000,
   retries: 0,
+  forbidOnly: !!process.env.CI,
   workers: 1,
   fullyParallel: false,
   reporter: [['list']],

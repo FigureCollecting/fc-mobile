@@ -52,7 +52,7 @@ interface ZoomableImageProps {
    * next (to the left), -1 for the previous. Never for a pinch, a zoomed pan, an upright drag (the page's) or the control.
    */
   onSwipe?: (by: 1 | -1) => void;
-  /** IMG-S1-D: the photo `src` is, when it is shown by size (bySize): the file shown is then chosen here. */
+  /** IMG-S1-D: the photo `src` is, when it is shown by size (aimedAt): the file shown is then chosen here. */
   photo?: SizedPicture;
 }
 

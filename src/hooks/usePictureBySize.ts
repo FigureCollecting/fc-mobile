@@ -36,15 +36,18 @@ export interface Drawn {
 /** From CSS px; a hair over a whole number is a rounding, not a need for another file. */
 export const drawnAt = (photo: SizedPicture, cssPx: number): Drawn => ({ photo: photo.url, px: Math.ceil(cssPx * devicePixelRatio - 0.01) });
 
+const wholeFile = ({ url, width, height }: SizedPicture): PictureSize => ({ url, px: Math.max(width, height) });
+
 /** `cors`: how the host's <img> asks, so a file loaded aside is the same request. */
 export function usePictureBySize(photo: SizedPicture | undefined, drawn: Drawn | undefined, cors = true): PictureBySize {
   const neededPx = drawn !== undefined && drawn.photo === photo?.url ? drawn.px : 0;
   const [shown, setShown] = useState<{ photo: string; file: PictureSize }>();
-  // the file that did not come: not asked for again until the network is back
-  const [missed, setMissed] = useState<string>();
+  // the files that did not come: not asked for again until the network is back or the photo is picked anew
+  const [missed, setMissed] = useState<readonly string[]>([]);
   const file = photo === undefined ? undefined : shown?.photo === photo.url ? shown.file : firstFile(photo);
   const next = photo === undefined || file === undefined ? undefined : nextFile(photo, file.px, neededPx);
-  const wanted = next?.url === missed ? undefined : next;
+  // for a copy that did not come, the photo itself: the picture is not left softer than its whole file would be
+  const wanted = photo === undefined || next === undefined ? undefined : [next, wholeFile(photo)].find(({ url }) => !missed.includes(url));
 
   useEffect(() => {
     if (photo === undefined || wanted === undefined) return;
@@ -54,7 +57,7 @@ export function usePictureBySize(photo: SizedPicture | undefined, drawn: Drawn |
     aside.src = wanted.url;
     aside.decode().then(
       () => void (over || setShown({ photo: photo.url, file: wanted })),
-      () => void (over || setMissed(wanted.url)),
+      () => void (over || setMissed((was) => [...was, wanted.url])),
     );
     return () => {
       over = true;
@@ -64,17 +67,17 @@ export function usePictureBySize(photo: SizedPicture | undefined, drawn: Drawn |
   }, [photo?.url, wanted?.url]);
 
   useEffect(() => {
-    if (missed === undefined) return;
-    const back = () => setMissed(undefined);
-    window.addEventListener('online', back);
-    return () => window.removeEventListener('online', back);
-  }, [missed]);
+    const anew = () => setMissed((was) => (was.length === 0 ? was : []));
+    anew();
+    window.addEventListener('online', anew);
+    return () => window.removeEventListener('online', anew);
+  }, [photo?.url]);
 
   return {
     src: file?.url,
     failed: () => {
       if (photo === undefined || file === undefined || file.url === photo.url) return false;
-      setShown({ photo: photo.url, file: { url: photo.url, px: Math.max(photo.width, photo.height) } });
+      setShown({ photo: photo.url, file: wholeFile(photo) });
       return true;
     },
   };

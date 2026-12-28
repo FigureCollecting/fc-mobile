@@ -72,14 +72,35 @@ describe('ZoomableImage by size', () => {
     const onError = vi.fn();
     render(<ZoomableImage src={A.url} photo={A} alt="Rem" onError={onError} />);
     await aside[0]!.fail();
+    await aside[1]!.fail();
     expect(src()).toBe(`${A.url}/512`);
     expect(onError).not.toHaveBeenCalled();
     act(() => void window.dispatchEvent(new Event('offline')));
-    expect(aside).toHaveLength(1);
+    expect(aside).toHaveLength(2);
     act(() => void window.dispatchEvent(new Event('online')));
-    expect(aside.map((a) => a.src).slice(1)).toEqual([`${A.url}/1024`]);
-    await aside[1]!.ok();
+    expect(aside.map((a) => a.src).slice(2)).toEqual([`${A.url}/1024`]);
+    await aside[2]!.ok();
     expect(src()).toBe(`${A.url}/1024`);
+  });
+
+  it('a copy that fails with the network there (a 5xx, a broken file): the photo itself is asked for, so the picture is never left softer than the whole file', async () => {
+    render(<ZoomableImage src={A.url} photo={A} alt="Rem" />);
+    await aside[0]!.fail();
+    expect(src()).toBe(`${A.url}/512`);
+    expect(aside.map((a) => a.src)).toEqual([`${A.url}/1024`, A.url]);
+    await aside[1]!.ok();
+    expect(src()).toBe(A.url);
+    expect(aside).toHaveLength(2);
+  });
+
+  it('a photo whose files failed is tried again when it is picked again after another', async () => {
+    const B = at('b');
+    const { rerender } = render(<ZoomableImage src={A.url} photo={A} alt="Rem" />);
+    await aside[0]!.fail();
+    await aside[1]!.fail();
+    rerender(<ZoomableImage src={B.url} photo={B} alt="Rem" />);
+    rerender(<ZoomableImage src={A.url} photo={A} alt="Rem" />);
+    expect(aside.at(-1)!.src).toBe(`${A.url}/1024`);
   });
 
   it('the first copy failing: the photo itself, once; that failing too, the host is told', async () => {

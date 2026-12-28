@@ -22,6 +22,7 @@ export default defineConfig({
   testDir: './e2e',
   timeout: 90_000,
   retries: 0,
+  forbidOnly: !!process.env.CI,
   workers: 1,
   fullyParallel: false,
   reporter: [['list']],

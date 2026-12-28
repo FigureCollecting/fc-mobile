@@ -21,6 +21,7 @@ export default defineConfig({
   testIgnore: ['pwa/**', 'auth/**', 'sync/**', 'screens/**', '**/*.shots.spec.ts'],
   timeout: 30_000,
   retries: 0,
+  forbidOnly: !!process.env.CI,
   fullyParallel: false,
   // In CI also the HTML report, which build.yml uploads for a shard that failed.
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],

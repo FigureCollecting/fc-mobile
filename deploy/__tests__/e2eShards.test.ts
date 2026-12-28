@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -12,7 +12,8 @@ interface Job {
   if?: string;
   needs?: string | string[];
   strategy?: { 'fail-fast'?: boolean; matrix: Record<string, unknown[]> };
-  steps: { name?: string; run?: string }[];
+  'continue-on-error'?: unknown;
+  steps: { name?: string; run?: string; if?: unknown; 'continue-on-error'?: unknown; with?: Record<string, unknown> }[];
 }
 type Jobs = Record<string, Job>;
 const load = (file: string): Jobs => (parse(readFileSync(path.join(ROOT, '.github/workflows', file), 'utf8')) as { jobs: Jobs }).jobs;
@@ -99,6 +100,32 @@ describe.each(SPLITS)('$check', ({ file, gate, check }) => {
     const { status } = spawnSync('bash', ['-e', '-c', filled]);
     expect(status === 0).toBe(one === 'success' && other === 'success');
   });
+});
+
+describe('no test is silently left out in CI', () => {
+  const workflows = readdirSync(path.join(ROOT, '.github/workflows')).filter((f) => /\.ya?ml$/.test(f));
+  const testSteps = workflows.flatMap((file) =>
+    Object.entries(load(file)).flatMap(([job, def]) =>
+      def.steps.filter((s) => /playwright test|vitest|run test/.test(s.run ?? '')).map((s) => ({ where: `${file} > ${job} > ${String(s.name)}`, def, s })),
+    ),
+  );
+
+  it('every step that runs tests always runs, and its failure counts', () => {
+    expect(testSteps.map(({ where }) => where)).toHaveLength(6);
+    for (const { where, def, s } of testSteps) {
+      expect([s.if, s['continue-on-error'], def['continue-on-error']], where).toEqual([undefined, undefined, undefined]);
+    }
+  });
+
+  it.each(['playwright.config.ts', 'playwright.stack.config.ts', 'playwright.pwa.config.ts'])('%s refuses test.only in CI', (config) => {
+    // A filter that matches no file: only the config is read (the pwa specs load only beside a running stack).
+    const report = execFileSync('npx', ['playwright', 'test', '-c', config, '--list', '--reporter=json', '--pass-with-no-tests', 'no-such-spec'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      env: { ...process.env, CI: '1' },
+    });
+    expect((JSON.parse(report) as { config: { forbidOnly: boolean } }).config.forbidOnly).toBe(true);
+  }, 60_000);
 });
 
 it('stack.yml still runs the diagnostic ids spec, which its shards skip', () => {

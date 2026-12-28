@@ -276,7 +276,7 @@ describe('the first download comes to nothing', () => {
 
 });
 
-describe('how long a request waits: 5 s for the first answer, 30 s for its last byte, both from when the first was asked', () => {
+describe('how long a request waits: as long as the first download shows signs of life, 5 s without one', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   });
@@ -290,16 +290,15 @@ describe('how long a request waits: 5 s for the first answer, 30 s for its last 
   };
   /** A picture whose head is here and whose body comes when the test says. */
   const headOnly = () => {
+    let more!: (text: string) => void;
     let end!: () => void;
     const body = new ReadableStream<Uint8Array>({
       start(c) {
-        end = () => {
-          c.enqueue(new TextEncoder().encode('bytes'));
-          c.close();
-        };
+        more = (text) => c.enqueue(new TextEncoder().encode(text));
+        end = () => c.close();
       },
     });
-    return { response: picture(body), end };
+    return { response: picture(body), more, end };
   };
 
   it('a silent first: the two that waited make exactly one new download at 5 s, which a late answer of the first leaves alone', async () => {
@@ -337,36 +336,92 @@ describe('how long a request waits: 5 s for the first answer, 30 s for its last 
     expect(asked.map((a) => a.request.url).slice(2)).toEqual([PHOTO, OTHER]);
   });
 
-  it('a head after 3 s and a body until 12 s: still one download, for one that asked before the head and one that asked after 5 s', async () => {
-    const all = [show(img(PHOTO))];
+  it('a head after 4 s and a body that trickles for 60 s: one download, for one that asked at once and one that asked after 40 s, each drawn as it ends', async () => {
+    const first = show(img(PHOTO));
     await pass(0);
-    all.push(show(img(PHOTO, 'no-cors')));
-    await pass(3_000);
-    const { response, end } = headOnly();
-    asked[0]!.answer(response);
+    const all = [first, show(img(PHOTO, 'no-cors'))];
     await pass(4_000);
-    all.push(show(img(PHOTO, 'no-cors')));
-    await pass(5_000);
+    const { response, more, end } = headOnly();
+    asked[0]!.answer(response);
+    for (let i = 0; i < 15; i++) {
+      await pass(4_000);
+      more(`${i},`);
+      if (i === 9) all.push(show(img(PHOTO, 'no-cors')));
+    }
+    await pass(1_000);
     expect(asked).toHaveLength(1);
     end();
     await pass(0);
-    expect(await Promise.all(all)).toEqual(['bytes', 'bytes', 'bytes']);
+    const whole = '0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,';
+    expect(await Promise.all(all)).toEqual([whole, whole, whole]);
     expect(asked).toHaveLength(1);
   });
 
-  it('a head at once and a body that never ends: the one that waited asks itself at 30 s', async () => {
+  it('a body that stops midway: the two that waited make exactly one new download, 5 s after its last byte', async () => {
     void show(img(PHOTO));
     await pass(0);
-    asked[0]!.answer(headOnly().response);
-    await pass(2_000);
-    const second = show(img(PHOTO, 'no-cors'));
-    await pass(27_800);
+    const waited = [show(img(PHOTO, 'no-cors')), show(img(PHOTO, 'no-cors'))];
+    const { response, more } = headOnly();
+    asked[0]!.answer(response);
+    await pass(4_000);
+    more('some,');
+    await pass(3_000);
+    more('more,');
+    await pass(4_900);
     expect(asked).toHaveLength(1);
-    await pass(400);
+    await pass(200);
     expect(asked).toHaveLength(2);
+    // the first shows life again: it is no longer the one waited for, and its signs keep nobody waiting on the new one
+    more('late,');
     asked[1]!.answer(picture());
     await pass(0);
-    expect(await second).toBe('bytes');
+    expect(await Promise.all(waited)).toEqual(['bytes', 'bytes']);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('bytes of a download given up do not count as signs of the one that replaced it', async () => {
+    void show(img(PHOTO));
+    await pass(0);
+    const { response, more } = headOnly();
+    asked[0]!.answer(response);
+    await pass(5_100);
+    // the second replaces the first at once; it is silent, while the first comes to life again
+    void show(img(PHOTO, 'no-cors'));
+    await pass(0);
+    void show(img(PHOTO, 'no-cors'));
+    expect(asked).toHaveLength(2);
+    for (let i = 0; i < 5; i++) {
+      await pass(1_000);
+      more('late,');
+    }
+    await pass(200);
+    expect(asked).toHaveLength(3);
+  });
+
+  it('a page that never reads its own answer does not make the download look silent', async () => {
+    void route({ request: img(PHOTO), event: new FetchEvent('fetch') });
+    await pass(0);
+    const second = show(img(PHOTO, 'no-cors'));
+    const { response, more, end } = headOnly();
+    asked[0]!.answer(response);
+    for (let i = 0; i < 4; i++) {
+      await pass(3_000);
+      more(`${i},`);
+    }
+    end();
+    await pass(0);
+    expect(await second).toBe('0,1,2,3,');
+    expect(asked).toHaveLength(1);
+  });
+
+  it('an answer without a body goes as it is: status and headers, nothing kept', async () => {
+    const first = route({ request: img(PHOTO), event: new FetchEvent('fetch') });
+    await pass(0);
+    asked[0]!.answer(new Response(null, { status: 204, headers: { 'x-origin': 'here' } }));
+    await pass(0);
+    const response = await first;
+    expect([response.status, response.headers.get('x-origin'), response.body]).toEqual([204, 'here', null]);
+    expect(stored()).toEqual([]);
   });
 });
 

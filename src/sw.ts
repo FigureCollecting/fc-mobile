@@ -64,6 +64,25 @@ const browsed = new CacheFirst({
   matchOptions: IGNORE_VARY,
   fetchOptions: NO_STORE,
   plugins: [
+    // The signs of life of a download (doneOrSilent). Here, before workbox makes its copy for the cache, each piece is seen
+    // as it arrives: the copy takes them all at once, however slowly the page reads its own.
+    {
+      fetchDidSucceed: async ({ event, response }) => {
+        const sign = () => {
+          const download = downloadOf.get(event);
+          if (download !== undefined) download.lastSign = performance.now();
+        };
+        sign();
+        if (response.body === null) return response;
+        const seen = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+          transform(piece, out) {
+            sign();
+            out.enqueue(piece);
+          },
+        });
+        return new Response(response.body.pipeThrough(seen), response);
+      },
+    },
     new CacheableResponsePlugin({ statuses: [200] }),
     // A picture a sync withheld while it was on its way is not kept. After the write: that is when its last byte is here.
     {
@@ -77,28 +96,30 @@ const browsed = new CacheFirst({
   ],
 });
 /**
- * An <img> download under way. `answered` settles when the head of the answer is here, `done` when the picture is stored;
- * both settle, never reject, when it comes to nothing. `since` is when it was asked for (performance.now()).
+ * An <img> download. `done` settles, never rejects, when the picture is stored or it came to nothing; `lastSign` is when it
+ * last showed life (performance.now()): asked for, the head of the answer here, or a further piece of the picture.
  */
 interface Download {
-  since: number;
-  answered: Promise<void>;
   done: Promise<void>;
+  lastSign: number;
 }
 /** The <img> downloads under way, by address. */
 const downloads = new Map<string, Download>();
-/** No answer this long after a download was asked for: its connection is silent, and a second download is the lesser evil. */
-const ANSWER_WAIT_MS = 5_000;
-/** An answer whose picture is not whole this long after it was asked for: its body has stalled, or is as slow as asking again. */
-const PICTURE_WAIT_MS = 30_000;
-/** Whether `settles` does so before `until` (performance.now()); one already settled does, however late it is asked. */
-const inTime = (settles: Promise<void>, until: number): Promise<boolean> =>
-  Promise.race([settles.then(() => true), new Promise<boolean>((resolve) => setTimeout(resolve, until - performance.now(), false))]);
-const nothing = (): void => undefined;
+/** The same by the event that asked: one given up may still answer, and its signs are not those of the one that replaced it. */
+const downloadOf = new WeakMap<ExtendableEvent, Download>();
+/** A download this long without a sign of life has a silent connection: a second download is then the lesser evil. */
+const SILENCE_MS = 5_000;
+/** Until the download is done, or silent for SILENCE_MS, however long it takes while the picture keeps coming. */
+async function doneOrSilent(download: Download): Promise<void> {
+  let left: number;
+  while ((left = download.lastSign + SILENCE_MS - performance.now()) > 0) {
+    if (await Promise.race([download.done.then(() => true), new Promise<boolean>((resolve) => setTimeout(resolve, left, false))])) return;
+  }
+}
 /** What to ask the origin for an <img>: its own request if CORS, else one in CORS mode, given up when the page gives the <img> up. */
 const asCors = (request: Request): Request => (request.mode === 'cors' ? request : new Request(request.url, { mode: 'cors', credentials: 'omit', signal: request.signal }));
 
-registerRoute(isDerivativeRequest, async (options: { request: Request }) => {
+registerRoute(isDerivativeRequest, async (options: { request: Request; event: ExtendableEvent }) => {
   const { request } = options;
   const { url } = request;
   let account: string | null = null;
@@ -115,20 +136,22 @@ registerRoute(isDerivativeRequest, async (options: { request: Request }) => {
     // no await from here to downloads.set: of two that waited for a download that failed, one asks and the other waits for it
     if (underWay === undefined) break;
     account ??= await readAccountGeneration(self.caches);
-    if (await inTime(underWay.answered, underWay.since + ANSWER_WAIT_MS)) await inTime(underWay.done, underWay.since + PICTURE_WAIT_MS);
-    // over, silent or stalled: the next to ask makes a new one
+    await doneOrSilent(underWay);
+    // done or silent: the next to ask makes a new one
     if (downloads.get(url) === underWay) downloads.delete(url);
     accountMoved = account === null || (await readAccountGeneration(self.caches)) !== account;
   }
   const [response, done] = browsed.handleAll({ ...options, request: asCors(request) } as never);
   const download: Download = {
-    since: performance.now(),
-    answered: response.then(nothing, nothing),
-    done: done.catch(nothing).then(() => {
-      if (downloads.get(url) === download) downloads.delete(url);
-    }),
+    lastSign: performance.now(),
+    done: done
+      .catch(() => undefined)
+      .then(() => {
+        if (downloads.get(url) === download) downloads.delete(url);
+      }),
   };
   downloads.set(url, download);
+  downloadOf.set(options.event, download);
   return forThePage(await response);
 });
 

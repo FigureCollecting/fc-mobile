@@ -103,7 +103,7 @@ const text = async (response: Promise<Response>) => (await response).text();
 /** The image route: its matcher and its handler. */
 function imageRoute() {
   const call = wb.registerRoute.mock.calls.find(([m]) => typeof m === 'function' && (m as (c: unknown) => boolean)(ctx(`/d/${'ab'.repeat(32)}`, 'GET', 'https://images.figurecollecting.com')));
-  return call as unknown as [(c: ReturnType<typeof ctx>) => boolean, (o: { request: Request }) => Promise<Response>];
+  return call as unknown as [(c: ReturnType<typeof ctx>) => boolean, (o: { request: Request; event?: Event }) => Promise<Response>];
 }
 /** The browsed strategy as the route calls it: handleAll gives the answer and the end of the store ([response, done]). */
 type Browsed = { handleAll: ReturnType<typeof vi.fn> };
@@ -140,9 +140,11 @@ describe('service worker wiring', () => {
     expect(wb.ExpirationPlugin).toHaveBeenCalledWith({ maxEntries: 200, purgeOnQuotaError: true });
     // ACCT-SWITCH: the account generation plugin last, so its undo runs after ExpirationPlugin booked the address
     // IMG-S1-A: between them the one that keeps no picture withheld while it was on its way (oneDownload.test.ts)
-    const [cacheable, withheldMeanwhile, expiration, generation] = cacheFirst.options.plugins as Record<string, unknown>[];
+    // and before all the one that sees a download's signs of life
+    const [signs, cacheable, withheldMeanwhile, expiration, generation] = cacheFirst.options.plugins as Record<string, unknown>[];
     expect([cacheable, expiration]).toEqual([wb.CacheableResponsePlugin.mock.instances[0], wb.ExpirationPlugin.mock.instances[0]]);
-    expect(cacheFirst.options.plugins).toHaveLength(4);
+    expect(cacheFirst.options.plugins).toHaveLength(5);
+    expect(Object.keys(signs!)).toEqual(['fetchDidSucceed']);
     expect(Object.keys(withheldMeanwhile!)).toEqual(['cacheDidUpdate']);
     expect(Object.keys(generation!).sort()).toEqual(['cacheDidUpdate', 'cacheWillUpdate', 'handlerWillStart']);
 
@@ -159,7 +161,7 @@ describe('service worker wiring', () => {
     expect(matchOptions).toEqual([{ ignoreVary: true }]);
     expect(browsed.handleAll).not.toHaveBeenCalled();
     // An <img> of any other image: the browsed cache.
-    const shown = { request: asImage(new Request(`https://images.figurecollecting.com/d/${'ab'.repeat(32)}`)) };
+    const shown = { request: asImage(new Request(`https://images.figurecollecting.com/d/${'ab'.repeat(32)}`)), event: new Event('fetch') };
     expect(await text(handler(shown))).toBe('browsed');
     expect(browsed.handleAll).toHaveBeenCalledWith(shown);
   });
@@ -193,7 +195,7 @@ describe('service worker wiring', () => {
     try {
       const fromOwned = await handler({ request: new Request(OWNED_URL) });
       cacheFirst.handleAll = browsedAnswers(() => corsAnswer('browsed'));
-      const fromBrowsed = await handler({ request: asImage(new Request(`https://images.figurecollecting.com/d/${'ab'.repeat(32)}`)) });
+      const fromBrowsed = await handler({ request: asImage(new Request(`https://images.figurecollecting.com/d/${'ab'.repeat(32)}`)), event: new Event('fetch') });
       const fromOrigin = await handler({ request: new Request(`https://images.figurecollecting.com/d/${'ef'.repeat(32)}`) });
       const answers = [fromOwned, fromBrowsed, fromOrigin];
       expect(answers.map((r) => r.headers.get('cache-control'))).toEqual(['no-store', 'no-store', 'no-store']);
@@ -239,7 +241,7 @@ describe('service worker wiring', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
       // Once no record names it (a fresh list carries it again), it is served as before.
       withheld.clear();
-      expect(await text(handler({ request: asImage(new Request(WITHHELD_URL)) }))).toBe('browsed');
+      expect(await text(handler({ request: asImage(new Request(WITHHELD_URL)), event: new Event('fetch') }))).toBe('browsed');
       expect(await text(handler({ request: new Request(OWNED_URL) }))).toBe('owned');
     } finally {
       withheld.clear();

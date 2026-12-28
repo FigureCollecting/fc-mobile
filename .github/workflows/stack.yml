@@ -114,7 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
 
     steps:
       - name: Checkout code
@@ -168,7 +168,7 @@ jobs:
             test-results/
           retention-days: 7
 
-  # One check for the whole harness, under the name it always had: green only when the job and both shards above are.
+  # One check for the whole harness, under the name it always had: green only when the job and all shards above are.
   # Same push gate as theirs, so it is SKIPPED (not a false SUCCESS) where they don't run.
   stack-harness:
     name: Stack harness

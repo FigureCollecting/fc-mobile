@@ -43,6 +43,8 @@ jobs:
 
       - name: Run e2e tests
         run: npx playwright test --project=chromium --project=chromium-bfcache --project='*-full' --project=desktop --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+        env:
+          EVERY_FIT: '1'  # e2e/photos-sizes.spec.ts: a PR runs the extremes only
 
       - name: Upload the report of a failed shard
         if: failure()

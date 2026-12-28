@@ -112,15 +112,26 @@ const SMALL = { width: 450, height: 600 };
 const MIDDLE = { width: 1500, height: 1125 };
 const TALL = { width: 4000, height: 6400 };
 const WIDE = { width: 6400, height: 4267 };
+/** Each fit case opens the app twice, some 20 s: a PR runs the extremes, the nightly run every one (EVERY_FIT=1, nightly.yml). */
+const EVERY_FIT = process.env['EVERY_FIT'] === '1';
+const FITS_IN_A_PR = new Set([
+  'the viewer on the cover 450',
+  'the viewer on the cover 4000',
+  'the viewer on the cover 6400',
+  'the figure page on the cover 4000',
+  'the pane on a desktop, density 2 450',
+  'the pane on a desktop, density 2 6400',
+]);
 for (const [host, viewport, deviceScaleFactor, sizes] of [
   ['the viewer on the cover', COVER, 2.8125, [SMALL, MIDDLE, TALL, WIDE]],
   ['the pane on the open screen', OPEN, 2.8125, [SMALL, MIDDLE, TALL, WIDE]],
   ['the figure page on the cover', COVER, 2.8125, [SMALL, MIDDLE, TALL, WIDE]],
   ['the figure page on the open screen', OPEN, 2.8125, [SMALL, MIDDLE, TALL, WIDE]],
   ['the pane on a desktop, density 1', { width: 1536, height: 730 }, 1, [WIDE]],
-  ['the pane on a desktop, density 2', { width: 1536, height: 730 }, 2, [WIDE]],
+  ['the pane on a desktop, density 2', { width: 1536, height: 730 }, 2, [SMALL, WIDE]],
 ] as const) {
   for (const size of sizes) {
+    if (!EVERY_FIT && !FITS_IN_A_PR.has(`${host} ${size.width}`)) continue;
     test(`fit and zoom stand where they stood before copies, and at rest the file covers the screen: ${host}, a photo of ${size.width}x${size.height}`, async ({ browser }) => {
       // the app opened twice, without copies and with them, and three looks at each
       test.setTimeout(90_000);

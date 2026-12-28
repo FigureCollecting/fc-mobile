@@ -506,8 +506,15 @@ export function fixturePhotos(count = getFixturePhotoCount()): CachedImage[] {
     { url: hex('c'), width: 500, height: 800, role: 'gallery', primary: false, maskUrl: hex('e') },
   ];
   const more = Array.from(MORE_PHOTOS, (c): CachedImage => ({ url: hex(c), width: 600, height: 800, role: 'gallery', primary: false }));
+  const size = getFixturePhotoSize();
   // DESK1: each with a colour of its own (the coordinator's dominant_color), which its Photos tile shows while it loads
-  return [...first, ...more].slice(0, count).map((photo, i) => ({ ...photo, dominantColor: FIXTURE_PHOTO_COLOURS[i]! }));
+  return [...first, ...more].slice(0, count).map((photo, i) => ({ ...photo, ...size, dominantColor: FIXTURE_PHOTO_COLOURS[i]! }));
+}
+
+/** IMG-S1-D, dev-only, with ?fxphotos=1: `?fxphotosize=6400x4267` gives every photo that size, as a list names it (0x0: not known). */
+export function getFixturePhotoSize(): { width: number; height: number } | undefined {
+  const named = /^(\d{1,5})x(\d{1,5})$/.exec(new URLSearchParams(location.search).get('fxphotosize') ?? '');
+  return named === null ? undefined : { width: Number(named[1]), height: Number(named[2]) };
 }
 /** DESK1: one muted colour a fixture photo, fourteen in all (getFixturePhotoCount's most). */
 const FIXTURE_PHOTO_COLOURS = ['#8a9bb0', '#7a5c6e', '#4f6f64', '#a0845c', '#5c6fa0', '#8c5c5c', '#5c8c8a', '#75608f', '#8f8a60', '#607d8f', '#8f6075', '#6b8f60', '#8f7460', '#60718f'];

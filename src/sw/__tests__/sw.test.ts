@@ -4,7 +4,7 @@ import fc from 'fast-check';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_GENERATION_CACHE } from '../accountGeneration';
 import { API_NAVIGATION } from '../routes';
-import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from '../../media/keptImages';
+import { BROWSED_MEDIA_CACHE, OWNED_MEDIA_CACHE, SIZED_MEDIA_CACHE, WITHHELD_CACHE, withheldKey } from '../../media/keptImages';
 
 // Workbox is mocked so the entry's wiring can be read back; its behaviour in a
 // real browser is covered by e2e/pwa.
@@ -138,7 +138,9 @@ describe('service worker wiring', () => {
     // so the worker's caches hold the only copy and the owned sync's eviction leaves none behind.
     expect(cacheFirst.options.fetchOptions).toEqual({ cache: 'no-store' });
     expect(wb.CacheableResponsePlugin).toHaveBeenCalledWith({ statuses: [200] });
-    expect(wb.ExpirationPlugin).toHaveBeenCalledWith({ maxEntries: 200, purgeOnQuotaError: true });
+    // whole photos 200, their copies 600 in a cache of their own; which is emptied on a full device: oneDownload.test.ts
+    expect(wb.ExpirationPlugin.mock.calls).toEqual([[{ maxEntries: 200 }], [{ maxEntries: 600 }]]);
+    expect(wb.CacheFirst.mock.calls.map(([o]) => (o as { cacheName: string }).cacheName)).toEqual([BROWSED_MEDIA_CACHE, SIZED_MEDIA_CACHE]);
     // ACCT-SWITCH: the account generation plugin last, so its undo runs after ExpirationPlugin booked the address
     // IMG-S1-A: between them the one that keeps no picture withheld while it was on its way (oneDownload.test.ts)
     // and before all the one that sees a download's signs of life

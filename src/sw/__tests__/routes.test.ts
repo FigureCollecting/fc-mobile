@@ -67,6 +67,13 @@ describe('isDerivativeRequest', () => {
     expect(isDerivativeRequest(req(`/d/${HEX64}`, { origin: MEDIA }))).toBe(true);
   });
 
+  it('takes a photo\'s five sizes there too, and no other name under it', () => {
+    for (const size of [128, 256, 512, 1024, 2048]) expect(isDerivativeRequest(req(`/d/${HEX64}/${size}`, { origin: MEDIA })), String(size)).toBe(true);
+    for (const other of ['/', '/64', '/4096', '/512/', '/512?raw=1', '/512/x']) expect(isDerivativeRequest(req(`/d/${HEX64}${other}`, { origin: MEDIA })), other).toBe(false);
+    expect(isDerivativeRequest(req(`/d/${HEX64}/512`, { origin: MEDIA, method: 'POST' }))).toBe(false);
+    expect(isDerivativeRequest(req(`/d/${HEX64}/512`))).toBe(false);
+  });
+
   it('refuses anything else: another method, path, host, case or length, and the retired same-origin /media/d', () => {
     expect(isDerivativeRequest(req(`/d/${HEX64}`, { origin: MEDIA, method: 'POST' }))).toBe(false);
     expect(isDerivativeRequest(req(`/d/${HEX64.toUpperCase()}`, { origin: MEDIA }))).toBe(false);

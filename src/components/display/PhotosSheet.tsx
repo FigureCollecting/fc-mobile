@@ -8,6 +8,8 @@ import { useBrokenImages } from '../../hooks/useBrokenImages';
 import { useRetryOnReturn } from '../../hooks/useRetryOnReturn';
 import { useProductPhotos } from '../../hooks/useProductPhotos';
 import type { LocalFigure } from '../../local/figures';
+import { pictureSizes } from '../../config/serverFeatures';
+import { sizeFor, TILE_PX, type SizedPicture } from '../../media/sizes';
 import { setPhotoChoice, signedInSub, usePhotoChoices } from '../../media/photoChoice';
 import { FIXTURE_SUB, getFixturePhotos, isFixtureMode } from '../../dev-fixtures/fixtures';
 import { useSheetDrag } from '../ui/useSheetDrag';
@@ -31,7 +33,7 @@ interface PhotosSheetProps {
   open: boolean;
   onClose: () => void;
   /** The photo picked in the sheet, for the host's large picture behind it; undefined once the sheet closes. */
-  onAim?: (url: string | undefined) => void;
+  onAim?: (photo: SizedPicture | undefined) => void;
   /** PHOTOS-ZOOM U2: set while the sheet is open to step its photos (1 the next, -1 the previous), for the host's swipe; null once closed. */
   stepper?: { current: ((by: 1 | -1) => void) | null };
   /** PHOTOS-FIT U3: how much of the screen's bottom the strip covers (px, rounded up), for the host to fit its picture above; 0 once closed. */
@@ -79,6 +81,16 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
   const images = useBrokenImages();
   // DESK1: the photos drawn so far; one neither drawn nor failed is still loading
   const [loaded, setLoaded] = useState<ReadonlySet<string>>(() => new Set());
+  // IMG-S1-D: whether tiles ask for a small copy, as the server stood when the sheet opened; a photo whose copy did not come
+  // is asked for whole (the worker does that itself for a missing one: this is for a page without it, and for any other failure)
+  const [bySize] = useState(pictureSizes.value);
+  const whole = useBrokenImages();
+  const tileOf = (photo: SizedPicture) => (bySize && !whole.broken(photo.url) ? sizeFor(photo, TILE_PX) : photo.url);
+  const tileFailed = (photo: SizedPicture) => (tileOf(photo) === photo.url ? images : whole).failed(photo.url);
+  const tryAgain = (url: string) => {
+    whole.retry(url);
+    images.retry(url);
+  };
   useBackToClose(onClose);
   const [picked, pick] = useState<string | undefined>(undefined);
   const sheetRef = useRef<HTMLElement>(null);
@@ -141,7 +153,7 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
   // OFFLINE-O8: a tile that failed (offline) is tried again when the network is confirmed back, the sheet still open
   const returns = useRetryOnReturn(
     list.filter((p) => images.broken(p.url)).map((p) => p.url),
-    images.retry,
+    tryAgain,
   );
   const drawn = (url: string) => {
     returns.drawn(url);
@@ -152,11 +164,12 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
   const aimRef = useRef(onAim);
   aimRef.current = onAim;
   useEffect(() => () => aimRef.current?.(undefined), []);
-  const aimAt = (url: string) => {
+  const aimAt = (photo: SizedPicture) => {
+    const { url } = photo;
     // DESK1: a photo picked after its tile failed is tried again there: drawn, or said to have failed again
-    if (images.broken(url)) images.retry(url);
+    if (images.broken(url)) tryAgain(url);
     pick(url);
-    onAim?.(url);
+    onAim?.(photo);
   };
   const tiles = useRef(new Map<string, HTMLElement>());
   useEffect(() => {
@@ -178,7 +191,7 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
   const at = aimed === undefined ? -1 : list.indexOf(aimed);
   const step = (by: 1 | -1) => {
     const to = list[at + by];
-    if (to !== undefined) aimAt(to.url);
+    if (to !== undefined) aimAt(to);
   };
   // PHOTOS-ZOOM U2: at the strip the picture is the host's (it zooms there), and the host's swipe steps the photos through
   // here: only the sheet knows the photo picked and the one in use. Taken back when the sheet closes.
@@ -316,7 +329,7 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
                     aria-label={state === 'failed' ? `${label}, couldn't load` : label}
                     aria-busy={state === 'loading' ? 'true' : undefined}
                     aria-pressed={selected}
-                    onClick={() => aimAt(photo.url)}
+                    onClick={() => aimAt(photo)}
                   >
                     {state === 'failed' ? (
                       <span class="photos-sheet__plate photos-sheet__failed" aria-hidden="true">
@@ -332,12 +345,12 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
                           // one the browser already has fires no load this listener hears
                           if (el !== null && el.complete && el.naturalWidth > 0) drawn(photo.url);
                         }}
-                        src={photo.url}
+                        src={tileOf(photo)}
                         alt=""
                         loading="lazy"
                         crossOrigin="anonymous"
                         onLoad={() => drawn(photo.url)}
-                        onError={() => images.failed(photo.url)}
+                        onError={() => tileFailed(photo)}
                       />
                     )}
                     {photo === inUse && <span class="photos-sheet__badge">In use</span>}

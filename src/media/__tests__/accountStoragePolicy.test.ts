@@ -27,11 +27,12 @@ describe('every place the app keeps something is known to the account policy', (
   });
 
   it('every cache is opened, or handed to the worker, by one of those names', () => {
-    const opened = [...found(/(?:caches|storage)\.open\(([^)]*)\)/g), ...found(/cacheName:\s*([^,\n}]+)/g)];
+    const opened = [...found(/(?:caches|storage)\.open\(([^)]*)\)/g), ...found(/cacheName:\s*([^,\s}]+)/g)];
     expect(opened.length).toBeGreaterThan(4);
-    expect(opened.filter((o) => !/ (OWNED_MEDIA|IMAGE_LISTS|BROWSED_MEDIA|WITHHELD|IMAGE_SYNC)_CACHE$/.test(o))).toEqual([
+    expect(opened.filter((o) => !/ (OWNED_MEDIA|IMAGE_LISTS|BROWSED_MEDIA|SIZED_MEDIA|WITHHELD|IMAGE_SYNC)_CACHE$/.test(o))).toEqual([
+      // the cache a plugin is installed on (src/sw.ts: the browsed cache or the sizes'), to undo a write
+      'sw.ts cacheName',
       'sw/accountGeneration.ts ACCOUNT_GENERATION_CACHE',
-      // the cache its plugin is installed on (src/sw.ts: the browsed cache), to undo a write
       'sw/accountGeneration.ts cacheName',
     ]);
   });
@@ -44,6 +45,7 @@ describe('every place the app keeps something is known to the account policy', (
       'auth/diagIds.ts DIAG_IDS_KEY', // the device's
       'auth/session.ts name', // the browser tab's own marks (sessionStorage), each sorted below
       'components/display/casePrefs.ts CASE_PREFS_KEY', // the device's look
+      'config/serverFeatures.ts PICTURE_SIZES_KEY', // the device's: a server switch, nothing of an account
       'dev-fixtures/fixtures.ts FIXTURE_MODE_KEY', // development only
       'hooks/useFigureListParams.ts key', // the device's layout and density
       'local/accountPrefs.ts RECENT_SEARCHES_KEY', // the account's: ACCOUNT_LOCAL_KEYS (a signed-out page's list)

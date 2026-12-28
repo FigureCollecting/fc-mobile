@@ -10,6 +10,7 @@ import { releaseReplacedVNodes } from './utils/releaseReplacedVNodes';
 import { startAccountPrefs } from './local/accountPrefs';
 import { startAccountPicks } from './local/accountPicks';
 import { errorReportsEnabled } from './config/features';
+import { watchPictureSizes } from './config/serverFeatures';
 import { reloadOnAccountChange } from './auth/restore';
 
 // ACCT-SWITCH: a page the back-forward cache restores after the account changed elsewhere reloads
@@ -31,3 +32,5 @@ render(
 
 dismissPreSplash();
 startServiceWorker();
+// IMG-S1-D: whether the server has the photos' smaller copies
+watchPictureSizes();

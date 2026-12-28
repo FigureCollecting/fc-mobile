@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { DetailPane } from '../DetailPane';
 import { flushAll, renderWithProviders } from '../../../test/testUtils';
 import { FIXTURE_FIGURES, setFixtureMode } from '../../../dev-fixtures/fixtures';
+import { pictureSizes } from '../../../config/serverFeatures';
 
 describe('DetailPane (Fold dual-pane, >= 640px)', () => {
   it('renders the figure detail content, not a full-screen takeover', () => {
@@ -213,6 +214,55 @@ describe('DetailPane: the photos chip', () => {
     expect(shown()).toBe(photoUrl('0'));
     await user.click(screen.getByRole('button', { name: 'Close photos' }));
     expect(shown()).toBe(rem.imageUrl);
+  });
+
+  // IMG-S1-D: the picked photo by size, as ZoomableImage shows it (zoomableSizes.test.tsx); the figure's own picture never is
+  it('while the server has copies, a picked photo starts with its tile\'s copy; the pane\'s own picture stays the file it is, picked or not', async () => {
+    fixturePhotos(5);
+    pictureSizes.value = true;
+    try {
+      const user = userEvent.setup();
+      const own = { ...(local as object), imageUrl: `https://images.figurecollecting.com/d/${'a'.repeat(64)}` } as never;
+      const { container } = renderWithProviders(<DetailPane figure={own} index={0} total={7} onClose={() => {}} />);
+      const shown = () => container.querySelector('.detail-pane__image')?.getAttribute('src');
+      const photoUrl = (c: string) => `https://images.figurecollecting.com/d/${c.repeat(64)}`;
+      expect(shown()).toBe(photoUrl('a'));
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      const tiles = within(await screen.findByRole('dialog', { name: 'Photos' })).getAllByRole('button', { name: /^Photo \d/ });
+      await user.click(tiles[1]!);
+      expect(shown()).toBe(`${photoUrl('b')}/512`);
+      await user.click(tiles[0]!);
+      expect(shown()).toBe(photoUrl('a'));
+    } finally {
+      pictureSizes.value = false;
+    }
+  });
+
+  it('a picked photo whose sharper files failed is asked for again when its own tile is tapped again', async () => {
+    fixturePhotos(5);
+    pictureSizes.value = true;
+    vi.stubGlobal('devicePixelRatio', 2);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 400, bottom: 400, width: 400, height: 400, toJSON: () => ({}) } as DOMRect);
+    const asked: string[] = [];
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value(this: HTMLImageElement) { asked.push(this.src); return Promise.reject(new DOMException('no', 'EncodingError')); } });
+    try {
+      const user = userEvent.setup();
+      renderWithProviders(<DetailPane figure={local} index={0} total={7} onClose={() => {}} />);
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      const third = within(await screen.findByRole('dialog', { name: 'Photos' })).getAllByRole('button', { name: /^Photo \d/ })[2]!;
+      const c = `https://images.figurecollecting.com/d/${'c'.repeat(64)}`;
+      await user.click(third);
+      await waitFor(() => expect(asked).toHaveLength(2));
+      expect(asked).toEqual([`${c}/1024`, c]);
+      await user.click(third);
+      await waitFor(() => expect(asked).toHaveLength(4));
+      expect(asked.slice(2)).toEqual([`${c}/1024`, c]);
+    } finally {
+      pictureSizes.value = false;
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      delete (HTMLImageElement.prototype as Partial<HTMLImageElement>).decode;
+    }
   });
 
   // PHOTOS-ZOOM U2 item 4 (pane): with the sheet at its strip, a swipe across the pane's picture steps the PHOTO; closed, a

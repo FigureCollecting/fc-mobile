@@ -810,6 +810,15 @@ describe('fixture photos (?fxphotos=1): a local item and three photos each, for 
     expect(fixturePhotos(1)).toEqual(fixturePhotos(3).slice(0, 1));
   });
 
+  it('?fxphotosize=WxH gives every photo that size, as its list would name it; anything else changes nothing', () => {
+    window.history.pushState({}, '', '/?fxphotos=1&fxphotosize=6400x4267');
+    expect(fixturePhotos().map((p) => [p.width, p.height])).toEqual([[6400, 4267], [6400, 4267], [6400, 4267]]);
+    for (const other of ['', 'big', '6400', '6400x', '-1x5']) {
+      window.history.pushState({}, '', `/?fxphotos=1&fxphotosize=${other}`);
+      expect(fixturePhotos().map((p) => [p.width, p.height]), other).toEqual([[600, 800], [600, 800], [500, 800]]);
+    }
+  });
+
   it('?fxphotocount= is three unless a count, at least one and at most fourteen', () => {
     for (const [query, count] of [['/', 3], ['/?fxphotocount=bogus', 3], ['/?fxphotocount=-2', 3], ['/?fxphotocount=0', 1], ['/?fxphotocount=1', 1], ['/?fxphotocount=14', 14], ['/?fxphotocount=99', 14]] as const) {
       window.history.pushState({}, '', query);

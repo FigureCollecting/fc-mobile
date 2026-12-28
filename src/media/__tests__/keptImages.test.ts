@@ -9,6 +9,7 @@ import { fakeCaches } from '../../test/fakeCaches';
 import { fakeLocks, installFakeLocks } from '../../test/fakeLocks';
 import {
   BROWSED_MEDIA_CACHE,
+  SIZED_MEDIA_CACHE,
   IMAGE_LISTS_CACHE,
   IMAGE_SYNC_CACHE,
   OWNED_SYNC_LOCK,
@@ -1521,13 +1522,15 @@ describe('syncKeptImages: the first figures\' images fetched while the other lis
   });
 });
 
-describe('syncKeptImages and the worker\'s browsed cache (src/sw.ts)', () => {
+describe('syncKeptImages and the worker\'s caches of shown pictures (src/sw.ts)', () => {
+  const photoOf = (u: string) => u.replace(/\/\d+$/, '');
   const lists = (m: Record<string, ProductImage[]>) => async (heads: readonly string[]) => new Map(heads.filter((h) => h in m).map((h) => [h, m[h]!]));
   // What an <img crossorigin> leaves there: its request carried an Origin and the origin answers
   // Vary: Origin, so a bare url finds it only with { ignoreVary: true } (as in Chromium).
   const shown = async (storage: ReturnType<typeof fakeCaches>, u: string) =>
-    (await storage.open(BROWSED_MEDIA_CACHE)).put(new Request(u, { headers: { Origin: 'http://localhost:3000' } }), new Response('img', { headers: { Vary: 'Origin' } }));
-  const browsed = (storage: ReturnType<typeof fakeCaches>) => [...(storage.stores.get(BROWSED_MEDIA_CACHE)?.keys() ?? [])].sort();
+    // a photo's copy in the copies' cache, as the worker stores it
+    (await storage.open(photoOf(u) === u ? BROWSED_MEDIA_CACHE : SIZED_MEDIA_CACHE)).put(new Request(u, { headers: { Origin: 'http://localhost:3000' } }), new Response('img', { headers: { Vary: 'Origin' } }));
+  const browsed = (storage: ReturnType<typeof fakeCaches>) => [BROWSED_MEDIA_CACHE, SIZED_MEDIA_CACHE].flatMap((name) => [...(storage.stores.get(name)?.keys() ?? [])]).sort();
   const mask = (c: string) => ({ maskId: hex(c), contentType: 'image/png', url: url(c) });
 
   it('is the cache the worker keeps every other image in', () => {
@@ -1543,6 +1546,29 @@ describe('syncKeptImages and the worker\'s browsed cache (src/sw.ts)', () => {
     await syncKeptImages(['h1'], lists({ h1: [img('c', { primary: true })] }), { storage });
     expect(browsed(storage)).toEqual([]);
     expect([...(storage.stores.get(OWNED_MEDIA_CACHE)?.keys() ?? [])]).toEqual([url('c')]);
+  });
+
+  // IMG-S1-D: a size is named by its photo, and goes with it
+  const sizesOnPhone = (c: string) => [128, 256, 512, 1024, 2048].map((n) => `${url(c)}/${n}`);
+
+  it('deletes with a withheld photo or mask every size of it, and leaves the sizes of what stays', async () => {
+    const storage = device();
+    await syncKeptImages(['h1'], lists({ h1: [img('a', { primary: true, mask: mask('f') }), img('b')] }), { storage });
+    for (const u of [...sizesOnPhone('a'), ...sizesOnPhone('f'), ...sizesOnPhone('b'), ...sizesOnPhone('z')]) await shown(storage, u);
+    await syncKeptImages(['h1'], lists({ h1: [img('b', { primary: true })] }), { storage });
+    expect(browsed(storage)).toEqual([...sizesOnPhone('b'), ...sizesOnPhone('z')].sort());
+    // refilled after the sync that withheld it (a download that ended late): gone at the next
+    await shown(storage, `${url('a')}/512`);
+    await syncKeptImages(['h1'], lists({ h1: [img('b', { primary: true })] }), { storage });
+    expect(browsed(storage)).toEqual([...sizesOnPhone('b'), ...sizesOnPhone('z')].sort());
+  });
+
+  it('deletes there the sizes of a figure\'s photo when the figure left the collection', async () => {
+    const storage = device();
+    await syncKeptImages(['h1', 'h2'], lists({ h1: [img('a', { primary: true })], h2: [img('c', { primary: true })] }), { storage });
+    for (const u of [...sizesOnPhone('a'), ...sizesOnPhone('c')]) await shown(storage, u);
+    await syncKeptImages(['h1'], lists({ h1: [img('a', { primary: true })] }), { storage });
+    expect(browsed(storage)).toEqual(sizesOnPhone('a').sort());
   });
 
   it('deletes there too the images of a figure that left the collection', async () => {
@@ -2155,7 +2181,8 @@ describe('the addresses a sync withheld (the tombstone the worker reads)', () =>
     await syncKeptImages(['h1'], lists({ h1: [] }), { storage });
     const calls = countCalls(storage);
     await syncKeptImages(['h1'], lists({ h1: [] }), { storage });
-    expect(calls.length).toBeLessThanOrEqual(8);
+    // two of them for the photos' copies (IMG-S1-D), a cache of their own
+    expect(calls.length).toBeLessThanOrEqual(10);
   });
 
   it('answers nothing withheld where the browser has no Cache API', async () => {

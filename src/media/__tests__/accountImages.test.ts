@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { markAccountWrites } from '../../local/accountWrites';
 import { IDBFactory } from 'fake-indexeddb';
 import { fakeCaches } from '../../test/fakeCaches';
-import { ACCOUNT_IMAGE_CACHES, ACCOUNT_LOCAL_KEYS, applyAccountCachePolicy, forgetAccountImages } from '../accountImages';
-import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE } from '../keptImages';
+import { ACCOUNT_IMAGE_CACHES, ACCOUNT_LOCAL_KEYS, applyAccountCachePolicy, dropImageBytes, forgetAccountImages } from '../accountImages';
+import { BROWSED_MEDIA_CACHE, IMAGE_LISTS_CACHE, IMAGE_SYNC_CACHE, OWNED_MEDIA_CACHE, SIZED_MEDIA_CACHE } from '../keptImages';
 import { ACCOUNT_GENERATION_CACHE } from '../../sw/accountGeneration';
 import { CASE_PREFS_KEY, readCasePrefs } from '../../components/display/casePrefs';
 
@@ -151,10 +151,19 @@ describe('forgetAccountImages', () => {
     expect(ACCOUNT_LOCAL_KEYS).toEqual(['fc-recent-searches', 'fc-account-writes']);
   });
 
-  it('removes only the browsed cache’s expiry rows', async () => {
+  it('to make room on a full disk, drops every cache of image bytes, copies too, and keeps the lists and records', async () => {
+    const storage = fakeCaches();
+    for (const name of ACCOUNT_IMAGE_CACHES) await (await storage.open(name)).put(`https://x.test/${name}`, new Response('b'));
+    await dropImageBytes(storage);
+    expect([...storage.stores.keys()]).toEqual(ACCOUNT_IMAGE_CACHES.filter((name) => ![OWNED_MEDIA_CACHE, BROWSED_MEDIA_CACHE, SIZED_MEDIA_CACHE].includes(name)));
+    expect(ACCOUNT_IMAGE_CACHES).toContain(SIZED_MEDIA_CACHE);
+  });
+
+  it('removes only the expiry rows of the worker’s two caches of shown pictures', async () => {
     const factory = new IDBFactory();
     await makeExpiryDb(factory, [
       { url: 'https://images.test/d/a', cacheName: BROWSED_MEDIA_CACHE },
+      { url: 'https://images.test/d/a/512', cacheName: SIZED_MEDIA_CACHE },
       { url: 'https://x.test/keep', cacheName: 'other' },
     ]);
     await forgetAccountImages({ indexedDB: factory });

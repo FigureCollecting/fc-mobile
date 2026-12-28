@@ -1,4 +1,4 @@
-import { isMediaUrl } from '../media/address';
+import { isMediaUrl, isSizeUrl } from '../media/address';
 
 // Request classes the service worker decides on. The coordinator shares this
 // origin under /api, so the worker must never answer, cache or replay it.
@@ -24,8 +24,8 @@ export interface RouteRequest {
 
 /**
  * A derivative or mask on the ONE public image address (src/media/address.ts), content-addressed
- * so immutable. Cross-origin: the strategy keeps only a CORS 200, never an opaque response.
+ * so immutable, or one of its sizes. Cross-origin: the strategy keeps only a CORS 200, never an opaque response.
  */
 export function isDerivativeRequest({ url, request }: RouteRequest): boolean {
-  return request.method === 'GET' && isMediaUrl(url);
+  return request.method === 'GET' && (isMediaUrl(url) || isSizeUrl(url));
 }

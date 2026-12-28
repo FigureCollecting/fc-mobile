@@ -17,6 +17,7 @@
 //   fc-derivatives-v2   the worker's cache of what an <img> showed (BROWSED_MEDIA_CACHE). The sync
 //                       deletes from it too every address a kept list named and the fresh lists no
 //                       longer carry, and every withheld address recorded below.
+//   fc-derivative-sizes-v1  the same for photos' smaller copies (SIZED_MEDIA_CACHE): each goes with its photo.
 //   fc-withheld-v1      one record per address withheld from a figure still kept (its kept list
 //                       named it, no fresh list carries it): keyed on the app's origin, no bytes, at
 //                       most MAX_WITHHELD, the oldest dropped first. Written before any kept list is
@@ -54,7 +55,7 @@
 // an immutable image for a later document of that tab past an eviction here (measured outside the
 // suite: src/sw.ts says why); an opaque answer cannot be copied and goes as it is.
 import type { ProductImage } from '@figurecollecting/fc-api-contract';
-import { isMediaUrl } from './address';
+import { isMediaUrl, photoOf } from './address';
 import type { PhotoChoices } from './photoChoice';
 
 /** The kept bytes. Named when only owned figures were kept; unchanged, so what a device kept stays valid. */
@@ -75,6 +76,8 @@ export const CLIENT_PROJECTION_VERSION = 'p1';
 const SERVER_VERSION = /^[\x21-\x7E]{1,64}$/;
 /** The service worker's cache of the images an <img> showed (src/sw.ts). */
 export const BROWSED_MEDIA_CACHE = 'fc-derivatives-v2';
+/** IMG-S1-D: the worker's cache of photos' smaller copies, apart, so they take no whole photo's place. All that treats the one above treats it too. */
+export const SIZED_MEDIA_CACHE = 'fc-derivative-sizes-v1';
 /** The bound on figures kept for offline: ~2 images each. */
 export const MAX_KEPT_FIGURES = 1500;
 /** The addresses a sync withheld from a figure still kept: one record each, no bytes (withheldKey). */
@@ -1554,16 +1557,17 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
         if (await media.delete(key, IGNORE_VARY)) result.evicted += 1;
       }
     }
-    // From the worker's browsed cache: every address gone since the last sync, and every withheld one
-    // remembered, so a refill after the sync that withheld it goes at the next.
+    // From the worker's two caches of shown pictures: every address gone since the last sync, and every withheld one
+    // remembered, so a refill after the sync that withheld it goes at the next. A size goes with its photo (IMG-S1-D).
     const sweep = new Set([...before].filter((u) => !fresh.has(u)));
     for (const u of recorded) sweep.add(u);
     if (sweep.size > 0) {
-      const browsed = await storage.open(BROWSED_MEDIA_CACHE);
-      for (const key of await browsed.keys()) {
-        if (!sweep.has(key.url)) continue;
-        await touch();
-        await browsed.delete(key, IGNORE_VARY);
+      for (const shown of [await storage.open(BROWSED_MEDIA_CACHE), await storage.open(SIZED_MEDIA_CACHE)]) {
+        for (const key of await shown.keys()) {
+          if (!sweep.has(photoOf(key.url))) continue;
+          await touch();
+          await shown.delete(key, IGNORE_VARY);
+        }
       }
     }
     if (refused !== undefined) throw refused.error;

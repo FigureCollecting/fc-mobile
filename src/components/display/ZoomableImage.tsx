@@ -7,11 +7,14 @@
  * the maths is imageZoom.ts.
  */
 import type { ComponentChildren } from 'preact';
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { drawnAt, usePictureBySize, type Drawn } from '../../hooks/usePictureBySize';
+import type { SizedPicture } from '../../media/sizes';
 import { Style } from '../../styles/Style';
 import {
   IMAGE_ZOOM_STEP,
   UNZOOMED,
+  containBox,
   faceZoom,
   imageZoomTransform,
   panImageZoom,
@@ -49,9 +52,11 @@ interface ZoomableImageProps {
    * next (to the left), -1 for the previous. Never for a pinch, a zoomed pan, an upright drag (the page's) or the control.
    */
   onSwipe?: (by: 1 | -1) => void;
+  /** IMG-S1-D: the photo `src` is, when it is shown by size (aimedAt): the file shown is then chosen here. */
+  photo?: SizedPicture;
 }
 
-export function ZoomableImage({ src, alt, frameClass = '', imgClass = '', onError, children, onSwipe }: ZoomableImageProps) {
+export function ZoomableImage({ src, alt, frameClass = '', imgClass = '', onError, children, onSwipe, photo }: ZoomableImageProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   // a new picture starts whole: the zoom belongs to the picture it was made on
@@ -70,8 +75,32 @@ export function ZoomableImage({ src, alt, frameClass = '', imgClass = '', onErro
   const measure = (): { rect: DOMRect; frame: Size; natural: Size } => {
     const rect = frameRef.current!.getBoundingClientRect();
     const img = imgRef.current;
-    return { rect, frame: { width: rect.width, height: rect.height }, natural: { width: img?.naturalWidth ?? 0, height: img?.naturalHeight ?? 0 } };
+    // a copy's own shape is the photo's only up to its rounding
+    return { rect, frame: { width: rect.width, height: rect.height }, natural: photo ?? { width: img?.naturalWidth ?? 0, height: img?.naturalHeight ?? 0 } };
   };
+  // IMG-S1-D: how long the picture is drawn, in screen px, once the fingers let go: again on each zoom and as its frame changes
+  const [drawn, setDrawn] = useState<Drawn>();
+  const picture = usePictureBySize(photo, drawn);
+  const measureDrawn = () => {
+    if (photo === undefined) return;
+    const { frame } = measure();
+    const box = containBox(frame, photo);
+    const now = drawnAt(photo, Math.max(box.width, box.height) * latest.current.k);
+    setDrawn((was) => (was?.photo === now.photo && was.px === now.px ? was : now));
+  };
+  useLayoutEffect(() => {
+    if (!live) measureDrawn();
+    // measure reads refs and the photo
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photo?.url, zoom.k, live]);
+  const measureRef = useRef(measureDrawn);
+  measureRef.current = measureDrawn;
+  useEffect(() => {
+    if (photo === undefined || typeof ResizeObserver === 'undefined') return;
+    const sized = new ResizeObserver(() => measureRef.current());
+    sized.observe(frameRef.current!);
+    return () => sized.disconnect();
+  }, [photo === undefined]);
   const local = (clientX: number, clientY: number): Point => {
     const { rect } = measure();
     return { x: clientX - rect.left, y: clientY - rect.top };
@@ -207,12 +236,14 @@ export function ZoomableImage({ src, alt, frameClass = '', imgClass = '', onErro
       <img
         ref={imgRef}
         class={`zoomable__img ${imgClass}`}
-        src={src}
+        src={picture.src ?? src}
         alt={alt}
         crossOrigin="anonymous"
         draggable={false}
-        style={{ transform: imageZoomTransform(zoom) }}
-        onError={onError}
+        style={{ transform: imageZoomTransform(zoom), aspectRatio: photo === undefined ? undefined : `${photo.width} / ${photo.height}` }}
+        onError={() => {
+          if (!picture.failed()) onError?.();
+        }}
       />
       <button type="button" class="zoomable__button" aria-label={zoomed ? 'Zoom out' : 'Zoom in'} onClick={toggle}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">

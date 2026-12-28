@@ -10,6 +10,8 @@ import { Style } from '../../styles/Style';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
 import { useBackToClose } from '../../hooks/useBackToClose';
 import { ZoomableImage } from './ZoomableImage';
+import { aimedAt, type Aimed } from '../../hooks/usePictureBySize';
+import type { SizedPicture } from '../../media/sizes';
 
 interface DetailPaneProps {
   figure: Figure;
@@ -36,13 +38,13 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
   // Back and Esc close it too (SHEETS-FB1 6c), unless a card is open over it: they close the one on top
   useBackToClose(onClose);
   // PHOTOS-FIND-1 item 6: the photo picked in the Photos sheet is the pane's picture until the sheet closes
-  const [aimed, setAimed] = useState<string | undefined>(undefined);
-  const picture = aimed ?? figure.imageUrl;
+  const [aimed, setAimed] = useState<Aimed | undefined>(undefined);
+  const picture = aimed?.url ?? figure.imageUrl;
   const imageUrl = images.broken(picture) ? undefined : picture;
   // DESK1: a photo picked again after the pane failed to draw it is tried again, as its tile in the sheet is
-  const aim = (url: string | undefined) => {
-    if (url !== undefined) images.retry(url);
-    setAimed(url);
+  const aim = (photo: SizedPicture | undefined) => {
+    if (photo !== undefined) images.retry(photo.url);
+    setAimed(aimedAt(photo, figure.imageUrl));
   };
   const pane = useRef<HTMLElement>(null);
   const openCopies = useCopiesAction(figure);
@@ -78,6 +80,7 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
           frameClass="detail-pane__frame"
           imgClass="detail-pane__image"
           src={imageUrl}
+          photo={aimed?.photo}
           alt={figure.name}
           onError={() => images.failed(imageUrl)}
           onSwipe={photosOpen ? (by) => stepper.current?.(by) : undefined}

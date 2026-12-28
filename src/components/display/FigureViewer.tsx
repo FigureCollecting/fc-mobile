@@ -59,7 +59,7 @@ const sameShape = (a: Size, b: Size): boolean => Math.abs(a.width / a.height / (
  */
 const ZOOM_STEP = 2.5;
 const ZOOM_MOST = 6.8;
-/** A small picture stops sooner: no pixel of it (of its declared size, for a 3:4 one) is drawn larger than this many CSS px. */
+/** A small picture stops sooner: no pixel of it is drawn larger than this many CSS px (a small 3:4 one counts as its declared 600 x 800, as before). */
 const ZOOM_BLUR = 4;
 export const VIEWER_ZOOM: Pick<PhotoSwipeOptions, 'initialZoomLevel' | 'secondaryZoomLevel' | 'maxZoomLevel'> = {
   // uncropped always: the whole picture first
@@ -67,8 +67,9 @@ export const VIEWER_ZOOM: Pick<PhotoSwipeOptions, 'initialZoomLevel' | 'secondar
   secondaryZoomLevel: ({ fit }) => ZOOM_STEP * fit,
   maxZoomLevel: ({ fit, elementSize, itemData }) => {
     const { photo, pixels } = itemData as PictureContent['data'];
-    const declared = elementSize!.x;
-    return Math.max(Math.min(ZOOM_MOST * fit, ZOOM_BLUR), (photo?.width ?? pixels ?? declared) / devicePixelRatio / declared);
+    // its own pixels for each one of the size its slide declares
+    const own = (photo?.width ?? pixels ?? elementSize!.x) / elementSize!.x;
+    return Math.max(Math.min(ZOOM_MOST * fit, ZOOM_BLUR * Math.max(own, 1)), own / devicePixelRatio);
   },
 };
 
@@ -83,6 +84,9 @@ export interface PictureContent {
 export interface PictureSlide {
   width: number;
   height: number;
+  /** The room it is laid out in. */
+  panAreaSize: { x: number; y: number };
+  zoomLevels: { update(width: number, height: number, room: { x: number; y: number }): void };
   calculateSize(): void;
   zoomAndPanToInitial(): void;
   applyCurrentZoomPan(): void;
@@ -105,7 +109,9 @@ export function fitSlideToPicture(content: PictureContent, slide: PictureSlide):
     // ZOOM-23X: laid out right already; only how deep it zooms depends on its own pixels
     if (width === content.width) return;
     content.data.pixels = width;
-    slide.calculateSize();
+    // in the room it was laid out in. Not calculateSize: that measures the room anew, and with the Info sheet still rising the
+    // whole picture no longer counts as whole (PhotoSwipe compares exactly), so the first tap on the zoom control did nothing
+    slide.zoomLevels.update(slide.width, slide.height, slide.panAreaSize);
     return;
   }
   content.width = width;

@@ -11,6 +11,7 @@ test.use({ serviceWorkers: 'block', viewport: { width: 360, height: 780 } });
 test.setTimeout(60_000);
 
 const IDP = 'https://login.figurecollecting.com';
+const atIdp = (address: string): boolean => new URL(address).origin === IDP;
 const ACCOUNT = `Account ${E2E_SUB.slice(0, 8)}`;
 const FIRST = Math.floor(Date.now() / 1000) - 3_600;
 const b64url = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
@@ -218,7 +219,7 @@ test('signed out with no connection: the next sign-in is a full one, and then th
   await openProfile(page);
   s.offline = true;
   // the page leaves for the sign-in server and gets nowhere
-  const left = page.waitForEvent('requestfailed', { predicate: (r) => r.isNavigationRequest() && r.url().startsWith(IDP), timeout: 20_000 });
+  const left = page.waitForEvent('requestfailed', { predicate: (r) => r.isNavigationRequest() && atIdp(r.url()), timeout: 20_000 });
   await signOut(page);
   await left;
   s.offline = false;
@@ -314,7 +315,7 @@ for (const [server, offers] of [['without the file', undefined], ['that says no'
     await expect(page.getByText(ACCOUNT)).toBeVisible({ timeout: 15_000 });
     await page.waitForTimeout(1_000);
     expect(new URL(page.url()).pathname).toBe('/profile');
-    expect(s.addresses.filter((a) => a.startsWith(IDP))).toEqual([]);
+    expect(s.addresses.filter(atIdp)).toEqual([]);
   });
 }
 

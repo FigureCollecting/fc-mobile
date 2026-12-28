@@ -8,6 +8,7 @@ import type { CachedImage } from '../../../media/keptImages';
 import { __resetPhotoChoices, readPhotoChoices, setPhotoChoice } from '../../../media/photoChoice';
 import { localSession } from '../../../local/session';
 import { FIXTURE_SUB, setFixtureMode } from '../../../dev-fixtures/fixtures';
+import { pictureSizes } from '../../../config/serverFeatures';
 import { networkHint, reachHints, watchReachability } from '../../../net/reachHints';
 import type { Reachability } from '../../../sync/engine';
 import { AUTO_RETRIES, CHECK_FIRST_MS, CHECK_MAX_MS, CHECK_TIMEOUT_MS, CHECK_TRIES } from '../../../hooks/useRetryOnReturn';
@@ -48,6 +49,71 @@ afterEach(() => {
 const open = (over: { copies?: number; onClose?: () => void } = {}) => render(<PhotosSheet figure={figure(over.copies)} open onClose={over.onClose ?? vi.fn()} />);
 const tiles = () => screen.getAllByRole('button', { name: /^Photo \d/ });
 const useForMe = () => screen.getByRole('button', { name: 'Use for me' });
+
+describe('IMG-S1-D: tiles by size, while the server has sizes', () => {
+  const img = (i: number) => tiles()[i]!.querySelector('img');
+  const src = (i: number) => img(i)?.getAttribute('src');
+  const state = (i: number) => tiles()[i]!.getAttribute('data-state');
+  beforeEach(() => {
+    // jsdom's <img> loads nothing: each tile is loading until the test says
+    vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(false);
+    pictureSizes.value = true;
+  });
+  afterEach(() => {
+    pictureSizes.value = false;
+  });
+
+  it('asks for the 512 copy of each photo, and for the whole of one whose size is not known', () => {
+    photosOf.data = { photos: [photo('a', { primary: true }), photo('b', { width: 0, height: 0 }), photo('c', { width: 90, height: 120 })], refreshFailed: false };
+    open();
+    expect([src(0), src(1), src(2)]).toEqual([`${url('a')}/512`, url('b'), `${url('c')}/128`]);
+  });
+
+  it('a pick is the photo itself, never a size: what the host is told, and what Use for me keeps', () => {
+    const onAim = vi.fn();
+    render(<PhotosSheet figure={figure()} open onClose={vi.fn()} onAim={onAim} />);
+    fireEvent.click(tiles()[1]!);
+    expect(onAim.mock.calls.flat().filter((u) => u !== undefined).every((u) => (u.url ?? u) === url('b'))).toBe(true);
+    fireEvent.click(useForMe());
+    expect(readPhotoChoices('user-a').get(HEAD)).toBe(url('b'));
+  });
+
+  it('a copy that does not come falls back to the photo, once; the photo failing too, the tile says so', () => {
+    open();
+    fireEvent.error(img(1)!);
+    expect([src(1), state(1)]).toEqual([url('b'), 'loading']);
+    expect(src(0)).toBe(`${url('a')}/512`);
+    fireEvent.error(img(1)!);
+    expect(state(1)).toBe('failed');
+    expect(img(1)).toBeNull();
+  });
+
+  it('the photo standing in for its copy is drawn as any photo is', () => {
+    open();
+    fireEvent.error(img(1)!);
+    fireEvent.load(img(1)!);
+    expect([src(1), state(1)]).toEqual([url('b'), 'loaded']);
+  });
+
+  it('a failed tile tried again by a tap starts with the copy again', () => {
+    open();
+    fireEvent.error(img(1)!);
+    fireEvent.error(img(1)!);
+    fireEvent.click(tiles()[1]!);
+    expect([src(1), state(1)]).toEqual([`${url('b')}/512`, 'loading']);
+  });
+
+  it('the server\'s answer changing while the sheet is open changes no tile; the next opening follows it', () => {
+    const { unmount } = open();
+    act(() => {
+      pictureSizes.value = false;
+    });
+    expect(src(0)).toBe(`${url('a')}/512`);
+    unmount();
+    open();
+    expect(src(0)).toBe(url('a'));
+  });
+});
 
 describe('PhotosSheet', () => {
   it('draws nothing while closed', () => {

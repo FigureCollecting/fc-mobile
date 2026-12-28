@@ -73,7 +73,8 @@ describe('IMG-S1-D: tiles by size, while the server has sizes', () => {
     const onAim = vi.fn();
     render(<PhotosSheet figure={figure()} open onClose={vi.fn()} onAim={onAim} />);
     fireEvent.click(tiles()[1]!);
-    expect(onAim.mock.calls.flat().filter((u) => u !== undefined).every((u) => (u.url ?? u) === url('b'))).toBe(true);
+    // the photo with its own size, for the host to choose a file by
+    expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('b'), width: 600, height: 800 }));
     fireEvent.click(useForMe());
     expect(readPhotoChoices('user-a').get(HEAD)).toBe(url('b'));
   });
@@ -659,12 +660,12 @@ describe('PhotosSheet', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Next photo' }));
       expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'failed']);
       expect(tiles()[1]).toHaveAttribute('aria-pressed', 'true');
-      expect(onAim).toHaveBeenLastCalledWith(url('b'));
+      expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('b') }));
       fireEvent.error(tiles()[1]!.querySelector('img')!);
       fireEvent.click(screen.getByRole('button', { name: 'Next photo' }));
       fireEvent.click(screen.getByRole('button', { name: 'Previous photo' }));
       expect(tiles().map(stateOf)).toEqual(['loading', 'loading', 'loading']);
-      expect(onAim).toHaveBeenLastCalledWith(url('b'));
+      expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('b') }));
     });
 
     it('a colour that is not "#rrggbb" is never put in the tile\'s style', () => {

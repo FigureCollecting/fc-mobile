@@ -80,6 +80,7 @@ import { FigureViewer, fitSlideToPicture } from '../FigureViewer';
 import { RAIL_INSET_PX, RAIL_WIDTH_PX, railHeightPx } from '../../ui/SideRail';
 import { renderWithProviders, flushAll } from '../../../test/testUtils';
 import { FIXTURE_FIGURES, FIXTURE_META, setFixtureMode } from '../../../dev-fixtures/fixtures';
+import { pictureSizes } from '../../../config/serverFeatures';
 
 beforeEach(() => {
   instances.length = 0;
@@ -687,6 +688,117 @@ describe('FigureViewer: the photos chip', () => {
     expect(slides[1].src).toBe((figures as { imageUrl: string }[])[1]!.imageUrl);
     await user.click(screen.getByRole('button', { name: 'Close photos' }));
     expect(slides[0].src).toBe((figures as { imageUrl: string }[])[0]!.imageUrl);
+  });
+
+  // IMG-S1-D: the picked photo by size in the gallery: the tile's copy at once, sharper files decoded aside and put into the same <img>
+  describe('a picked photo by size', () => {
+    const photoUrl = (c: string) => `https://images.figurecollecting.com/d/${c.repeat(64)}`;
+    let aside: { src: string; crossOrigin: string | null; ok: () => Promise<void> }[];
+    beforeEach(() => {
+      aside = [];
+      pictureSizes.value = true;
+      vi.stubGlobal('devicePixelRatio', 2);
+      Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+        configurable: true,
+        value(this: HTMLImageElement) {
+          return new Promise<void>((resolve) => aside.push({ src: this.src, crossOrigin: this.crossOrigin, ok: () => act(async () => resolve()) }));
+        },
+      });
+    });
+    afterEach(() => {
+      pictureSizes.value = false;
+      vi.unstubAllGlobals();
+      delete (HTMLImageElement.prototype as Partial<HTMLImageElement>).decode;
+    });
+
+    /** The viewer with its sheet open on photos of this size, photo 3 picked, and its slide as PhotoSwipe would have made it. */
+    async function pickThird(size: string) {
+      fixturePhotos(5);
+      window.history.pushState({}, '', `/?fxphotos=1&fxphotocount=5&fxphotosize=${size}`);
+      const user = userEvent.setup();
+      const figures = locals();
+      renderWithProviders(<FigureViewer figures={figures} index={0} onClose={() => {}} />);
+      await waitFor(() => expect(instances[0]?.initialized).toBe(true));
+      const pswp = instances[0]!;
+      await user.click(await screen.findByRole('button', { name: '5 photos' }));
+      const sheet = await screen.findByRole('dialog', { name: 'Photos' });
+      const element = document.createElement('img');
+      let error = false;
+      pswp.refreshSlideContent.mockImplementation((i: number) => {
+        error = false;
+        const data = pswp.options.dataSource[i];
+        element.src = data.src;
+        pswp.currSlide = { data, content: { data, element, isError: () => error }, currZoomLevel: 1, zoomLevels: { initial: 1 } };
+      });
+      await user.click(within(sheet).getAllByRole('button', { name: /^Photo \d/ })[2]!);
+      const drawn = (width: number, height: number) => act(() => void pswp.dispatch('imageSizeChange', { slide: pswp.currSlide, content: pswp.currSlide.content, width, height }));
+      const breaks = () => act(() => {
+        error = true;
+        pswp.dispatch('loadError', { slide: pswp.currSlide, content: pswp.currSlide.content });
+      });
+      return { user, pswp, sheet, element, drawn, breaks, figures, slide: () => pswp.options.dataSource[0] };
+    }
+
+    it('the slide starts with the tile\'s copy; the file that covers it goes into the same <img>, the slide not made anew', async () => {
+      const { pswp, element, drawn, slide } = await pickThird('4800x6400');
+      expect(slide().src).toBe(`${photoUrl('c')}/512`);
+      expect(pswp.refreshSlideContent).toHaveBeenCalledTimes(1);
+      drawn(444, 592);
+      expect(aside.map((a) => [a.src, a.crossOrigin])).toEqual([[`${photoUrl('c')}/2048`, null]]);
+      await aside[0]!.ok();
+      expect(element.src).toBe(`${photoUrl('c')}/2048`);
+      expect(slide().src).toBe(`${photoUrl('c')}/2048`);
+      // zoomed in past it: the photo itself; back out, it stays
+      drawn(1200, 1600);
+      await aside[1]!.ok();
+      expect(element.src).toBe(photoUrl('c'));
+      drawn(444, 592);
+      expect(element.src).toBe(photoUrl('c'));
+      expect(aside).toHaveLength(2);
+      expect(pswp.refreshSlideContent).toHaveBeenCalledTimes(1);
+    });
+
+    it('the slide has the size it had before copies: the guess where the photo has the guessed shape, else the photo\'s own; a loaded copy changes neither', async () => {
+      const guess = FIXTURE_META[FIXTURE_FIGURES[0]!._id]!;
+      const guessed = await pickThird(`${guess.width * 8}x${guess.height * 8}`);
+      expect([guessed.slide().width, guessed.slide().height]).toEqual([guess.width, guess.height]);
+      const slideLike = { width: 600, height: 800, calculateSize: vi.fn(), zoomAndPanToInitial: vi.fn(), applyCurrentZoomPan: vi.fn(), updateContentSize: vi.fn() };
+      const copy = document.createElement('img');
+      Object.defineProperty(copy, 'naturalWidth', { value: 512 });
+      Object.defineProperty(copy, 'naturalHeight', { value: 341 });
+      fitSlideToPicture({ element: copy, width: 6400, height: 4267, data: { width: 6400, height: 4267, photo: { url: photoUrl('c'), width: 6400, height: 4267 } } }, slideLike);
+      expect(slideLike.calculateSize).not.toHaveBeenCalled();
+    });
+
+    it('a photo of another shape has its own size', async () => {
+      const { slide } = await pickThird('6400x4267');
+      expect([slide().width, slide().height]).toEqual([6400, 4267]);
+    });
+
+    it('the first copy failing: the photo itself, in a slide made anew; closing the sheet puts the figure\'s own picture back whole', async () => {
+      const { user, pswp, breaks, slide, figures } = await pickThird('4800x6400');
+      breaks();
+      expect(slide().src).toBe(photoUrl('c'));
+      expect(pswp.refreshSlideContent).toHaveBeenCalledTimes(2);
+      await user.click(screen.getByRole('button', { name: 'Close photos' }));
+      expect(slide().src).toBe((figures as { imageUrl: string }[])[0]!.imageUrl);
+      expect(slide().photo).toBeUndefined();
+    });
+
+    it('the next photo asks for nothing by the last one\'s zoom', async () => {
+      const { user, sheet, drawn, slide } = await pickThird('4800x6400');
+      drawn(4000, 5333);
+      await user.click(within(sheet).getByRole('button', { name: 'Next photo' }));
+      expect(slide().src).toBe(`${photoUrl('0')}/512`);
+      drawn(200, 266);
+      expect(aside.map((a) => a.src).filter((u) => u.startsWith(photoUrl('0')))).toEqual([`${photoUrl('0')}/1024`]);
+    });
+
+    it('a photo whose size the list does not know, and the switch off, are shown whole as ever', async () => {
+      const unknown = await pickThird('0x0');
+      expect(unknown.slide().src).toBe(photoUrl('c'));
+      expect(aside).toEqual([]);
+    });
   });
 
   // DESK1: the sheet tries a failed tile again when it is picked; the large picture of it is tried again with it. A re-aim at

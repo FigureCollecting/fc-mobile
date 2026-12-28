@@ -9,7 +9,7 @@ import { useRetryOnReturn } from '../../hooks/useRetryOnReturn';
 import { useProductPhotos } from '../../hooks/useProductPhotos';
 import type { LocalFigure } from '../../local/figures';
 import { pictureSizes } from '../../config/serverFeatures';
-import { sizeFor, type SizedPicture } from '../../media/sizes';
+import { sizeFor, TILE_PX, type SizedPicture } from '../../media/sizes';
 import { setPhotoChoice, signedInSub, usePhotoChoices } from '../../media/photoChoice';
 import { FIXTURE_SUB, getFixturePhotos, isFixtureMode } from '../../dev-fixtures/fixtures';
 import { useSheetDrag } from '../ui/useSheetDrag';
@@ -33,7 +33,7 @@ interface PhotosSheetProps {
   open: boolean;
   onClose: () => void;
   /** The photo picked in the sheet, for the host's large picture behind it; undefined once the sheet closes. */
-  onAim?: (url: string | undefined) => void;
+  onAim?: (photo: SizedPicture | undefined) => void;
   /** PHOTOS-ZOOM U2: set while the sheet is open to step its photos (1 the next, -1 the previous), for the host's swipe; null once closed. */
   stepper?: { current: ((by: 1 | -1) => void) | null };
   /** PHOTOS-FIT U3: how much of the screen's bottom the strip covers (px, rounded up), for the host to fit its picture above; 0 once closed. */
@@ -47,8 +47,6 @@ const PEEK = 1;
 const PEEK_GAP_PX = 12;
 /** DESK1: the only colour a tile takes into its style: "#rrggbb" (catalog.proto dominant_color), whatever a kept record holds. */
 const TILE_COLOUR = /^#[0-9a-f]{6}$/;
-/** IMG-S1-D: the long edge a tile's copy must have, in px: the largest tile (some 170 px tall) at a phone's density of 3. */
-const TILE_PX = 512;
 /** A move on the picture behind this far across, and more across than down, steps to the next or previous photo. */
 const SWIPE_PX = 40;
 
@@ -166,11 +164,12 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
   const aimRef = useRef(onAim);
   aimRef.current = onAim;
   useEffect(() => () => aimRef.current?.(undefined), []);
-  const aimAt = (url: string) => {
+  const aimAt = (photo: SizedPicture) => {
+    const { url } = photo;
     // DESK1: a photo picked after its tile failed is tried again there: drawn, or said to have failed again
     if (images.broken(url)) tryAgain(url);
     pick(url);
-    onAim?.(url);
+    onAim?.(photo);
   };
   const tiles = useRef(new Map<string, HTMLElement>());
   useEffect(() => {
@@ -192,7 +191,7 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
   const at = aimed === undefined ? -1 : list.indexOf(aimed);
   const step = (by: 1 | -1) => {
     const to = list[at + by];
-    if (to !== undefined) aimAt(to.url);
+    if (to !== undefined) aimAt(to);
   };
   // PHOTOS-ZOOM U2: at the strip the picture is the host's (it zooms there), and the host's swipe steps the photos through
   // here: only the sheet knows the photo picked and the one in use. Taken back when the sheet closes.
@@ -330,7 +329,7 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
                     aria-label={state === 'failed' ? `${label}, couldn't load` : label}
                     aria-busy={state === 'loading' ? 'true' : undefined}
                     aria-pressed={selected}
-                    onClick={() => aimAt(photo.url)}
+                    onClick={() => aimAt(photo)}
                   >
                     {state === 'failed' ? (
                       <span class="photos-sheet__plate photos-sheet__failed" aria-hidden="true">

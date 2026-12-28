@@ -2,7 +2,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { isMediaUrl, isSizeUrl, photoOf, PICTURE_SIZES } from '../address';
-import { sizeFor, sizesOf } from '../sizes';
+import { firstFile, nextFile, sizeFor, sizesOf } from '../sizes';
 
 const PHOTO = `https://images.figurecollecting.com/d/${'ab'.repeat(32)}`;
 const photo = (width: number, height: number) => ({ url: PHOTO, width, height });
@@ -47,6 +47,48 @@ describe('the sizes a photo has', () => {
   it('none for an address that is no photo of ours (a fixture\'s own art)', () => {
     expect(sizesOf({ url: '/art/x.png', width: 600, height: 800 })).toEqual([]);
     expect(sizeFor({ url: '/art/x.png', width: 600, height: 800 }, 512)).toBe('/art/x.png');
+  });
+});
+
+describe('the large picture\'s files, one after another', () => {
+  const big = photo(4800, 6400);
+  const px = (f: { px: number } | undefined) => f?.px;
+
+  it('first the tile\'s copy, which is on the phone already; the photo itself where it has none', () => {
+    expect(firstFile(big)).toEqual({ url: `${PHOTO}/512`, px: 512 });
+    expect(firstFile(photo(300, 400))).toEqual({ url: `${PHOTO}/512`, px: 400 });
+    expect(firstFile(photo(0, 0))).toEqual({ url: PHOTO, px: 0 });
+  });
+
+  it('then the smallest that covers what is drawn, and nothing where the one here does', () => {
+    expect(px(nextFile(big, 512, 400))).toBeUndefined();
+    expect(px(nextFile(big, 512, 900))).toBe(1024);
+    expect(px(nextFile(big, 512, 1665))).toBe(2048);
+    expect(px(nextFile(big, 2048, 900))).toBeUndefined();
+    expect(px(nextFile(photo(450, 600), 512, 5000))).toBe(600);
+    expect(px(nextFile(photo(450, 600), 600, 5000))).toBeUndefined();
+    expect(nextFile(photo(0, 0), 0, 5000)).toBeUndefined();
+  });
+
+  it('the photo itself only past the largest copy, and that copy first', () => {
+    expect(nextFile(big, 512, 2447)).toEqual({ url: `${PHOTO}/2048`, px: 2048 });
+    expect(nextFile(big, 2048, 2447)).toEqual({ url: PHOTO, px: 6400 });
+    expect(nextFile(big, 6400, 20_000)).toBeUndefined();
+  });
+
+  it('from any start ends sharp enough, never steps down, and in at most two steps', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 15_000 }), fc.integer({ min: 1, max: 15_000 }), fc.integer({ min: 0, max: 60_000 }), (w, h, need) => {
+        const p = photo(w, h);
+        let has = firstFile(p).px;
+        let steps = 0;
+        for (let next = nextFile(p, has, need); next !== undefined; next = nextFile(p, has, need)) {
+          if (next.px <= has || ++steps > 2) return false;
+          has = next.px;
+        }
+        return has >= Math.min(need, Math.max(w, h));
+      }),
+    );
   });
 });
 

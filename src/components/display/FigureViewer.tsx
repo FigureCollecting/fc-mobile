@@ -14,7 +14,9 @@ import { RAIL_COMPACT_QUERY, RAIL_INSET_PX, RAIL_WIDTH_PX, railHeightPx } from '
 import { Style } from '../../styles/Style';
 import { useSheetDrag } from '../ui/useSheetDrag';
 import { useBackToClose } from '../../hooks/useBackToClose';
-import { anchorOffset, zoomToPoint } from './imageZoom';
+import { anchorOffset, zoomToPoint, type Size } from './imageZoom';
+import { aimedAt, drawnAt, usePictureBySize, type Aimed, type Drawn } from '../../hooks/usePictureBySize';
+import type { SizedPicture } from '../../media/sizes';
 
 /** What a tap may land on and still be on the figure: its picture, or its placeholder plate's words. */
 const ON_THE_FIGURE = '.pswp__img, .figure-viewer__plate-name, .figure-viewer__plate-mfr';
@@ -45,12 +47,15 @@ function sheetPeekPx(sheet: HTMLElement | null): number {
   return Math.max(0, sheet.offsetHeight - (infoDetents(sheet)[1] ?? 0));
 }
 
+/** Within a tenth of a percent: a rounded size is the same shape. */
+const sameShape = (a: Size, b: Size): boolean => Math.abs(a.width / a.height / (b.width / b.height) - 1) <= 0.001;
+
 /** The parts of PhotoSwipe's slide content and slide the fit reads and sets (its types are not exported by path). */
 export interface PictureContent {
   element: HTMLElement | undefined;
   width: number;
   height: number;
-  data: { width?: number; height?: number };
+  data: { width?: number; height?: number; photo?: SizedPicture };
 }
 export interface PictureSlide {
   width: number;
@@ -65,13 +70,15 @@ export interface PictureSlide {
  * STRETCH-FIX (Ross 10-18, Fold8 cover: "She's stretched"): a figure's display meta carries no real picture size (every
  * real figure's says 600 x 800), and PhotoSwipe sizes the <img> to the shape it is told, so the real picture was stretched
  * into that box. Once the picture has loaded, the slide is laid out in the picture's own shape: uniform scale, bars where
- * its shape differs from the room's. Fixture figures declare their own pictures' sizes and are left alone.
+ * its shape differs from the room's. Fixture figures declare their own pictures' sizes and are left alone, and so is a photo
+ * shown by size (IMG-S1-D): its slide has its size already, and the file loaded is a copy, its shape rounded.
  */
 export function fitSlideToPicture(content: PictureContent, slide: PictureSlide): void {
+  if (content.data.photo !== undefined) return;
   const img = content.element;
   if (!(img instanceof HTMLImageElement) || img.naturalWidth === 0 || img.naturalHeight === 0) return;
   const { naturalWidth: width, naturalHeight: height } = img;
-  if (Math.abs(width / height / (content.width / content.height) - 1) <= 0.001) return;
+  if (sameShape({ width, height }, content)) return;
   content.width = width;
   content.height = height;
   content.data.width = width;
@@ -165,7 +172,13 @@ interface FigureViewerProps {
  * loaded as a lazy chunk), plus the figure's data in a pull-up sheet.
  */
 /** One figure's slide: its photo, or a placeholder plate naming it when it has none (MG-2). */
-function slideOf(f: Figure): { src: string; width: number; height: number; alt: string } | { html: string } {
+interface PhotoSlide extends Size {
+  src: string;
+  alt: string;
+  /** IMG-S1-D: the photo, when it is shown by size: `src` is then the file of it that stands. */
+  photo?: SizedPicture;
+}
+function slideOf(f: Figure): PhotoSlide | { html: string } {
   const meta = getDisplayMeta(f);
   if (!f.imageUrl) {
     return {
@@ -178,8 +191,22 @@ function slideOf(f: Figure): { src: string; width: number; height: number; alt: 
   return { src: f.imageUrl, width: meta.width, height: meta.height, alt: f.name };
 }
 
+/** The slide of a photo shown by size: laid out as fitSlideToPicture lays out the whole photo, from the size its list gives. */
+function slideBySize(f: Figure, photo: SizedPicture, src: string): PhotoSlide {
+  const guess = getDisplayMeta(f);
+  const { width, height } = sameShape(photo, guess) ? guess : photo;
+  return { src, width, height, alt: f.name, photo };
+}
+
 export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: FigureViewerProps) {
   const [current, setCurrent] = useState(index);
+  // PHOTOS-FIND-1 item 6: the photo picked in the Photos sheet, the large picture behind it until the sheet closes
+  const [aimed, setAimed] = useState<Aimed | undefined>(undefined);
+  // IMG-S1-D: the file of it to show, by how large it is drawn (PhotoSwipe's <img> sets no crossorigin)
+  const [drawn, setDrawn] = useState<Drawn>();
+  const sharp = usePictureBySize(aimed?.photo, drawn, false);
+  const sharpRef = useRef(sharp);
+  sharpRef.current = sharp;
   const [detent, setDetent] = useState(SUMMARY);
   const sheetRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -316,6 +343,15 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
         ev.preventDefault();
         stepper.current?.(key === 'ArrowRight' ? 1 : -1);
       });
+      // IMG-S1-D: how large a photo shown by size is drawn: as its slide is laid out, and as each zoom ends. Its file failing is
+      // the photo's own to answer for, before the slide says it cannot be loaded for good
+      pswp.on('imageSizeChange', ({ slide, width, height }) => {
+        const { photo } = slide.data as Partial<PhotoSlide>;
+        if (photo !== undefined) setDrawn(drawnAt(photo, Math.max(width, height)));
+      });
+      pswp.on('loadError', ({ slide }) => {
+        if (slide === pswp.currSlide && (slide.data as Partial<PhotoSlide>).photo !== undefined) sharpRef.current.failed();
+      });
       pswp.on('loadComplete', ({ content, slide }) => fitSlideToPicture(content, slide));
       // STRETCH-2: a picture beside the open one (two ahead) loads before PhotoSwipe has a slide for it and says no loadComplete;
       // the slide made on the swipe took the guessed shape for good. Lay it out as it is set, picture loaded or not (a load still
@@ -353,9 +389,8 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
   }, [current]);
 
   const figure = figures[current];
-  // PHOTOS-FIND-1 item 6: the photo picked in the Photos sheet, the large picture behind it until the sheet closes
-  const [aimed, setAimed] = useState<string | undefined>(undefined);
-  const picture = aimed ?? figure?.imageUrl;
+  const picture = aimed?.url ?? figure?.imageUrl;
+  const file = sharp.src ?? picture;
   // GALLERY-1: the photo behind the sheet follows a photo the figure takes up while the viewer is open ("Use for me" in the
   // Photos tab), and the photo picked in that tab while it is open: the slide that stands is rewritten and refreshed, no
   // other. The slides are written once at open otherwise.
@@ -369,17 +404,31 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
     shownFor.current = figure._id;
     shownUrl.current = picture;
     const pswp = pswpRef.current;
-    if (first || !changed || !pswp) return;
+    if (first || !pswp) return;
     const slides = pswp.options.dataSource as unknown[];
-    slides[current] = slideOf({ ...figure, imageUrl: picture });
-    pswp.refreshSlideContent(current);
-  }, [figure, current, picture]);
+    const photo = aimed?.photo;
+    if (changed) {
+      slides[current] = photo === undefined ? slideOf({ ...figure, imageUrl: picture }) : slideBySize(figure, photo, file!);
+      pswp.refreshSlideContent(current);
+      return;
+    }
+    // IMG-S1-D: another file of the photo that stands (decoded already) goes into its <img>, so its zoom and place stay; a
+    // slide whose first file failed has no <img> any more and is made again
+    const data = slides[current] as Partial<PhotoSlide>;
+    if (photo === undefined || data.photo?.url !== photo.url || data.src === file) return;
+    data.src = file;
+    const content = pswp.currSlide?.content;
+    if (content?.element instanceof HTMLImageElement && !content.isError()) content.element.src = file!;
+    else pswp.refreshSlideContent(current);
+    // the photo is what its address says
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [figure, current, picture, file]);
   // DESK1: a photo picked again after the large picture failed on it is tried again, as its tile in the sheet is. Aimed at the
   // address the slide already shows, nothing above changes, so the slide that says it cannot be loaded is made again here.
-  const aim = (url: string | undefined) => {
-    setAimed(url);
+  const aim = (photo: SizedPicture | undefined) => {
+    setAimed(aimedAt(photo, figure?.imageUrl));
     const pswp = pswpRef.current;
-    if (url === undefined || url !== shownUrl.current || !pswp?.currSlide?.content.isError()) return;
+    if (photo === undefined || photo.url !== shownUrl.current || !pswp?.currSlide?.content.isError()) return;
     pswp.refreshSlideContent(pswp.currIndex);
   };
   const openCopies = useCopiesAction(figure ?? ({} as Figure), closeViewer);

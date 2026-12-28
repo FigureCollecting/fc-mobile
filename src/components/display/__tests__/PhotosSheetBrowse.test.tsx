@@ -59,7 +59,7 @@ describe('PhotosSheet: the picture behind it follows the photo picked', () => {
     expect(onAim).not.toHaveBeenCalled();
     fireEvent.click(tiles()[2]!);
     expect(pressed()).toBe(2);
-    expect(onAim).toHaveBeenLastCalledWith(url('c'));
+    expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('c') }));
   });
 
   it('closing hands the host nothing: its own picture stands again', () => {
@@ -79,7 +79,7 @@ describe('PhotosSheet: next and previous', () => {
     expect(prev).toBeDisabled();
     await user.click(next);
     expect(pressed()).toBe(1);
-    expect(onAim).toHaveBeenLastCalledWith(url('b'));
+    expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('b') }));
     expect(scrolled.at(-1)).toBe(tiles()[1]);
     await user.click(next);
     await user.click(next);
@@ -88,7 +88,7 @@ describe('PhotosSheet: next and previous', () => {
     expect(next).toBeDisabled();
     await user.click(prev);
     expect(pressed()).toBe(3);
-    expect(onAim).toHaveBeenLastCalledWith(url('d'));
+    expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('d') }));
     expect(scrolled.at(-1)).toBe(tiles()[3]);
   });
 
@@ -113,7 +113,7 @@ describe('PhotosSheet: next and previous', () => {
     expect(pressed()).toBe(2);
     swipe(90);
     expect(pressed()).toBe(1);
-    expect(onAim).toHaveBeenLastCalledWith(url('b'));
+    expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('b') }));
     expect(onClose).not.toHaveBeenCalled();
   });
 
@@ -593,7 +593,7 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
       expect(stepper.current).toBeTypeOf('function');
       act(() => stepper.current!(1));
       expect(pressed()).toBe(1);
-      expect(onAim).toHaveBeenLastCalledWith(url('b'));
+      expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('b') }));
       expect(scrolled.at(-1)).toBe(tiles()[1]);
       act(() => stepper.current!(-1));
       act(() => stepper.current!(-1));
@@ -610,7 +610,7 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
       const onAim = vi.fn();
       render(<PhotosSheet figure={figure} open onClose={vi.fn()} onAim={onAim} stepper={stepper} />);
       act(() => stepper.current!(1));
-      expect(onAim).toHaveBeenLastCalledWith(url('d'));
+      expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('d') }));
     });
   });
 
@@ -625,7 +625,7 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     await act(async () => {
       stepper.current!(1);
     });
-    expect(onAim).toHaveBeenLastCalledWith(url('b'));
+    expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('b') }));
     expect(scrolled.at(-1)).toBe(tiles()[1]);
   });
 });

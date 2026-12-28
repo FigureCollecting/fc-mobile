@@ -22,6 +22,8 @@ import { Style } from '../styles/Style';
 import { useBrokenImages } from '../hooks/useBrokenImages';
 import { ZoomableImage } from '../components/display/ZoomableImage';
 import { PhotosSheet } from '../components/display/PhotosSheet';
+import { aimedAt, type Aimed } from '../hooks/usePictureBySize';
+import type { SizedPicture } from '../media/sizes';
 import { PhotosChip } from '../components/display/PhotosChip';
 import { GoToIcon } from '../components/display/FigureDetailContent';
 import { GO_TO_FORMER, GO_TO_NOT_SHELVED, requestGoTo } from '../components/display/goToRequest';
@@ -96,8 +98,8 @@ export function FigureDetail() {
   const [cover, setCover] = useState(0);
   const heroRef = useRef<HTMLDivElement>(null);
   // PHOTOS-FIND-1 item 6: the photo picked there is the page's picture until the sheet closes
-  const [aimed, setAimed] = useState<string | undefined>(undefined);
-  const picture = aimed ?? image.data?.url;
+  const [aimed, setAimed] = useState<Aimed | undefined>(undefined);
+  const picture = aimed?.url ?? image.data?.url;
   // again when the picture comes or goes (its frame is made anew), and on a resize (a turn of the phone)
   useLayoutEffect(() => {
     const hero = heroRef.current;
@@ -121,9 +123,9 @@ export function FigureDetail() {
     return () => window.removeEventListener('resize', fit);
   }, [cover, picture]);
   // DESK1: a photo picked again after the page failed to draw it is tried again, as its tile in the sheet is
-  const aim = (url: string | undefined) => {
-    if (url !== undefined) images.retry(url);
-    setAimed(url);
+  const aim = (photo: SizedPicture | undefined) => {
+    if (photo !== undefined) images.retry(photo.url);
+    setAimed(aimedAt(photo, image.data?.url));
   };
   const [moving, setMoving] = useState<string[] | null>(null);
   const [disposing, setDisposing] = useState<string[] | null>(null);
@@ -216,6 +218,7 @@ export function FigureDetail() {
             frameClass="figure-detail__zoom"
             imgClass="figure-detail__image"
             src={picture}
+            photo={aimed?.photo}
             alt={figure.name}
             onError={() => images.failed(picture)}
             onSwipe={photosOpen ? (by) => stepper.current?.(by) : undefined}

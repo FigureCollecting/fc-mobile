@@ -14,6 +14,8 @@ import { signal } from '@preact/signals';
 export const PICTURES_SHOW_AFTER_MS = 600;
 /** Everything over for this long: a run that replaces the last one, and the wall's own word, come within it. */
 export const PICTURES_SETTLE_MS = 500;
+/** The catalogue in, with cards, and no pictures' run begun: how long one is waited for (a slow device reads a large collection first). */
+export const PICTURES_HOLD_MS = 3000;
 /** The run over and nothing new from the wall for this long: it is not waited for (a mask that stalls is read again for ever). */
 export const WALL_PATIENCE_MS = 10_000;
 /** How long the end is drawn: a brightening (complete), and the fade. */
@@ -21,11 +23,14 @@ export const PICTURES_BYE_MS = 1100;
 /** The most that is shown while it loads: full means done, every figure's pictures in and the wall laid out by them (`complete`). */
 export const NEARLY = 0.96;
 
-/** `complete`, `failed` and `stopped` (its case view gone, or nothing to load) are the end being drawn, PICTURES_BYE_MS long. */
+/**
+ * All but `loading` are the end being drawn, PICTURES_BYE_MS long: `complete`; `partial` (pictures left unfetched: refused or
+ * given up, not those that do not exist, 404); `failed`; `stopped` (its case view gone, nothing to load, or another tab loads).
+ */
 export interface PicturesShown {
   /** Figures done, 0 to 1. */
   readonly share: number;
-  readonly phase: 'loading' | 'complete' | 'failed' | 'stopped';
+  readonly phase: 'loading' | 'complete' | 'partial' | 'failed' | 'stopped';
   /** Pictures load, not the catalogue alone. */
   readonly pictures: boolean;
 }
@@ -33,7 +38,7 @@ export interface PicturesShown {
 /** What is shown; null: nothing. */
 export const picturesShown = signal<PicturesShown | null>(null);
 
-type Ended = 'done' | 'failed' | 'stopped';
+type Ended = 'done' | 'partial' | 'failed' | 'stopped';
 interface Run {
   readonly total: number;
   readonly began: number;
@@ -44,6 +49,8 @@ interface Run {
 }
 let run: Run | null = null;
 let catalogueLoads = false;
+/** Whether the catalogue's last load brought cards: an empty collection's brings none, and no pictures follow it. */
+let cardsCame = false;
 let wallWaits = false;
 let showing: ReturnType<typeof setTimeout> | undefined;
 let settling: ReturnType<typeof setTimeout> | undefined;
@@ -78,7 +85,7 @@ function finish(): void {
   const stood = standing();
   forget();
   if (!stood) return;
-  const phase = over.ended !== 'done' ? over.ended! : over.total === 0 ? 'stopped' : over.done >= over.total ? 'complete' : 'failed';
+  const phase = over.ended !== 'done' ? over.ended! : over.total === 0 ? 'stopped' : over.done >= over.total ? 'complete' : 'partial';
   draw({ ...was!, phase, share: phase === 'complete' ? 1 : was!.share });
   bye = setTimeout(() => (picturesShown.value = null), PICTURES_BYE_MS);
 }
@@ -94,7 +101,8 @@ function weigh(): void {
   clearTimeout(settling);
   clearTimeout(patience);
   if (run === null || run.ended === null || catalogueLoads) return;
-  if (run.ended === 'done' && wallWaits) patience = setTimeout(finish, WALL_PATIENCE_MS);
+  if (run.total === 0) settling = setTimeout(finish, cardsCame ? PICTURES_HOLD_MS : PICTURES_SETTLE_MS);
+  else if ((run.ended === 'done' || run.ended === 'partial') && wallWaits) patience = setTimeout(finish, WALL_PATIENCE_MS);
   else settling = setTimeout(finish, PICTURES_SETTLE_MS);
 }
 
@@ -143,11 +151,13 @@ export function beginPictures(total: number): PicturesRun {
 /** Whether the wall has something to lay out that it has not yet; each word of it, the same again too, is a sign of progress. */
 export function setWallWaiting(waits: boolean): void {
   wallWaits = waits;
-  weigh();
+  // the hold for a first run is not the wall's to make longer
+  if (run?.total !== 0) weigh();
 }
 
-/** Whether the catalogue loads: the pictures' number of figures still grows, and more of them may come. */
-export function setCatalogueLoads(loads: boolean): void {
+/** Whether the catalogue loads (the pictures' number of figures still grows, and more of them may come), and `cards` of it. */
+export function setCatalogueLoads(loads: boolean, cards = false): void {
+  if (loads) cardsCame = cards || (catalogueLoads && cardsCame);
   if (loads === catalogueLoads) return;
   catalogueLoads = loads;
   if (loads && run === null) take(0, 'stopped');
@@ -158,11 +168,19 @@ export function setCatalogueLoads(loads: boolean): void {
   }
 }
 
-/** A work's word on its own loading: `begin` once it is known to load, `failed` when it goes on after a failure. */
+/** The page that shows it closed: no catalogue is heard of any more and no first run waited for; a run under way ends by its own. */
+export function closePictures(): void {
+  setCatalogueLoads(false);
+  if (run?.total !== 0) return;
+  forget();
+  picturesShown.value = null;
+}
+
+/** A work's word on its own loading: `begin` once it is known to load, `ends` when it ends otherwise than done though it goes on. */
 export interface Loading {
   begin(total: number): void;
   done(figures: number): void;
-  failed(): void;
+  ends(how: 'partial' | 'failed' | 'stopped'): void;
 }
 
 /** `work`, whose loading (once it begins one) ends with it, however it ends, or at once when its signal aborts. */
@@ -179,7 +197,7 @@ export function whileLoading<C extends { signal: AbortSignal }, T>(work: (contex
           context.signal.addEventListener('abort', stopped, { once: true });
         },
         done: (figures) => mine?.done(figures),
-        failed: () => (how = 'failed'),
+        ends: (otherwise) => (how = otherwise),
       });
     } catch (error) {
       how = 'failed';
@@ -195,6 +213,6 @@ export function whileLoading<C extends { signal: AbortSignal }, T>(work: (contex
 export function __resetPicturesLoading(): void {
   forget();
   clearTimeout(bye);
-  catalogueLoads = wallWaits = false;
+  catalogueLoads = cardsCame = wallWaits = false;
   picturesShown.value = null;
 }

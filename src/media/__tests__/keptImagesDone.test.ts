@@ -179,6 +179,15 @@ describe('syncKeptImages, onDone: how it tells', () => {
     expect(last(stopped.told) ?? 0).toBeLessThanOrEqual(1);
   });
 
+  it('a listener that throws stops nothing: the sync keeps every picture and ends as it would', async () => {
+    const storage = device();
+    const onDone = vi.fn(() => {
+      throw new Error('the listener failed');
+    });
+    expect(await toEnd(syncKeptImages(heads(3), all, { storage, onDone }))).toMatchObject({ added: 6, failed: 0 });
+    expect(onDone).toHaveBeenCalled();
+  });
+
   it('is the sync\'s alone: a fill takes no onDone and works as before', async () => {
     const storage = device((n) => (n === 0 ? 'refused' : 'ok'));
     await toEnd(syncKeptImages(heads(1), all, { storage }));

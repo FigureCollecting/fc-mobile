@@ -6,11 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   NEARLY,
   PICTURES_BYE_MS,
+  PICTURES_HOLD_MS,
   PICTURES_SETTLE_MS,
   PICTURES_SHOW_AFTER_MS,
   WALL_PATIENCE_MS,
   __resetPicturesLoading,
   beginPictures,
+  closePictures,
   picturesShown,
   setCatalogueLoads,
   setWallWaiting,
@@ -85,7 +87,20 @@ describe('one run', () => {
     second.done(9);
     second.end('done');
     await wait(PICTURES_SETTLE_MS);
-    expect(picturesShown.value).toEqual({ share: 0.9, phase: 'failed', pictures: true });
+    expect(picturesShown.value).toEqual({ share: 0.9, phase: 'partial', pictures: true });
+  });
+
+  it('that left pictures unfetched is not full, though every figure is done; it waits for the wall as any other', async () => {
+    const run = beginPictures(4);
+    await wait(PICTURES_SHOW_AFTER_MS);
+    run.done(4);
+    setWallWaiting(true);
+    run.end('partial');
+    await wait(PICTURES_SETTLE_MS * 2);
+    expect(phase()).toBe('loading');
+    setWallWaiting(false);
+    await wait(PICTURES_SETTLE_MS);
+    expect(picturesShown.value).toEqual({ share: NEARLY, phase: 'partial', pictures: true });
   });
 });
 
@@ -239,13 +254,59 @@ describe('while the catalogue loads', () => {
     expect(steps.slice(1).every((s) => s !== null)).toBe(true);
   });
 
-  it('with no pictures to load after it, it goes without having been full', async () => {
+  it('its cards in, it holds for the pictures\' first run, which on a slow device begins a while later: no gap', async () => {
+    setCatalogueLoads(true);
+    beginPictures(0).end('done');
+    setCatalogueLoads(true, true);
+    await wait(PICTURES_SHOW_AFTER_MS);
+    setCatalogueLoads(false);
+    // the wall's word on the figures it has does not make the wait longer
+    await wait(PICTURES_HOLD_MS / 2);
+    setWallWaiting(true);
+    await wait(PICTURES_HOLD_MS / 2 - 1);
+    expect(picturesShown.value).toEqual({ share: 0, phase: 'loading', pictures: false });
+    beginPictures(8);
+    await wait(PICTURES_HOLD_MS * 2);
+    expect(picturesShown.value).toEqual({ share: 0, phase: 'loading', pictures: true });
+    expect(steps.slice(1).every((s) => s !== null)).toBe(true);
+  });
+
+  it('its cards in and no pictures to load after it, it goes once the hold is over, without having been full', async () => {
+    setCatalogueLoads(true, true);
+    await wait(PICTURES_SHOW_AFTER_MS);
+    setCatalogueLoads(false);
+    await wait(PICTURES_HOLD_MS - 1);
+    expect(phase()).toBe('loading');
+    await wait(1);
+    expect(picturesShown.value).toEqual({ share: 0, phase: 'stopped', pictures: false });
+  });
+
+  it('an empty collection (no card came) is not waited for, whatever an earlier load brought', async () => {
+    setCatalogueLoads(true, true);
+    setCatalogueLoads(false);
+    await wait(PICTURES_HOLD_MS);
     setCatalogueLoads(true);
     beginPictures(0).end('done');
     await wait(PICTURES_SHOW_AFTER_MS);
     setCatalogueLoads(false);
     await wait(PICTURES_SETTLE_MS);
     expect(picturesShown.value).toEqual({ share: 0, phase: 'stopped', pictures: false });
+  });
+
+  it('the page closed: the hold ends at once, and nothing of it is left; a run under way ends by its own', async () => {
+    setCatalogueLoads(true, true);
+    await wait(PICTURES_SHOW_AFTER_MS);
+    setCatalogueLoads(false);
+    closePictures();
+    expect(picturesShown.value).toBeNull();
+    setCatalogueLoads(true, true);
+    const run = beginPictures(3);
+    await wait(PICTURES_SHOW_AFTER_MS);
+    closePictures();
+    expect(phase()).toBe('loading');
+    run.end('stopped');
+    await wait(PICTURES_SETTLE_MS);
+    expect(phase()).toBe('stopped');
   });
 
   it('a catalogue load shorter than the delay shows nothing', async () => {
@@ -267,13 +328,13 @@ describe('whileLoading: a run lasts as long as the work it is given', () => {
     await whileLoading(async () => 1)(context().context);
     await wait(PICTURES_SHOW_AFTER_MS);
     expect(steps).toEqual([null]);
-    for (const [how, ends] of [['done', 'complete'], ['says', 'failed'], ['throws', 'failed']] as const) {
+    for (const [how, ends] of [['done', 'complete'], ['partial', 'partial'], ['stopped', 'stopped'], ['failed', 'failed'], ['throws', 'failed']] as const) {
       const work = whileLoading(async (_: { signal: AbortSignal }, loading) => {
         loading.begin(1);
         await new Promise((res) => setTimeout(res, PICTURES_SHOW_AFTER_MS + 100));
         loading.done(1);
-        if (how === 'says') loading.failed();
         if (how === 'throws') throw new Error('the work failed');
+        if (how !== 'done') loading.ends(how);
         return how;
       })(context().context).catch((e: Error) => e.message);
       await wait(PICTURES_SHOW_AFTER_MS + 100);

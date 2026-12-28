@@ -425,6 +425,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
           // under way runs on.
           // PHOTOS1: a display copy not made yet (404) is no image left unfetched: the case lays out at once
           incomplete = synced.failed > 0;
+          if (incomplete) loading.ends('partial');
           if (!signal.aborted) {
             left = leftAfter(synced, 0);
             listsKept = true;
@@ -443,7 +444,8 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
           // The server did not answer (UNAVAILABLE, a fault, a lost connection): what the last sync kept stands, shown, but a
           // sync that failed is no answer to keep fresh: partial, so it syncs again once the server is reached (STALE-CONTENT).
           incomplete = true;
-          loading.failed();
+          // another tab's sync held the lock past the wait (syncKeptImages): it loads them, and nothing failed here
+          loading.ends(err instanceof DOMException && err.name === 'TimeoutError' ? 'stopped' : 'failed');
           listsUnread = !read;
         } finally {
           shown.stop();

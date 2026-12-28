@@ -7,7 +7,7 @@ import { act, render } from '@testing-library/preact';
 import { localSession, type LocalSession } from '../../../local/session';
 import type { SyncState } from '../../../sync/engine';
 import { setFixtureMode } from '../../../dev-fixtures/fixtures';
-import { PICTURES_BYE_MS, PICTURES_SETTLE_MS, PICTURES_SHOW_AFTER_MS, __resetPicturesLoading, beginPictures } from '../../../media/imageLoading';
+import { PICTURES_BYE_MS, PICTURES_HOLD_MS, PICTURES_SETTLE_MS, PICTURES_SHOW_AFTER_MS, __resetPicturesLoading, beginPictures, picturesShown } from '../../../media/imageLoading';
 import { CatalogueLoadBar } from '../CatalogueLoadBar';
 import { CatalogueLoadStrip } from '../CatalogueLoadStrip';
 import { BOLT_POINTS, PictureLoadBolt, filledFrom } from '../PictureLoadBolt';
@@ -91,7 +91,7 @@ describe('PictureLoadBolt', () => {
       const now = region.textContent!;
       if (heard.at(-1) !== now) heard.push(now);
     };
-    const load = (how: 'done' | 'failed') => {
+    const load = (how: 'done' | 'partial' | 'failed') => {
       const run = beginPictures(4);
       wait(PICTURES_SHOW_AFTER_MS);
       listen();
@@ -106,8 +106,10 @@ describe('PictureLoadBolt', () => {
       listen();
     };
     load('done');
+    load('partial');
     load('failed');
-    expect(heard).toEqual(['Updating your collection', 'Collection up to date', 'Updating your collection', 'Could not update, showing the last state']);
+    const start = 'Updating your collection';
+    expect(heard).toEqual([start, 'Collection up to date', start, 'Some pictures did not arrive', start, 'Could not update, showing the last state']);
     expect(document.querySelector('[role="progressbar"]')).toBeNull();
   });
 
@@ -139,12 +141,13 @@ describe('PictureLoadBolt', () => {
 
   it('gone from the page while the catalogue loads: it holds nothing for the next time', () => {
     const { unmount } = render(<PictureLoadBolt />);
-    act(() => void (state.value = { ...state.value, loading: { step: 'pull', pages: 0 } }));
+    act(() => void (state.value = { ...state.value, loading: { step: 'cards', done: 1, total: 2 } }));
     wait(PICTURES_SHOW_AFTER_MS);
-    expect(bolt()).not.toBeNull();
+    act(() => void (state.value = { ...state.value, loading: null }));
+    wait(PICTURES_HOLD_MS - 1);
+    expect(bolt()!.dataset.phase).toBe('loading');
     unmount();
-    state.value = { ...state.value, loading: null };
-    wait(PICTURES_SETTLE_MS + PICTURES_BYE_MS);
+    expect(picturesShown.value).toBeNull();
     render(<PictureLoadBolt />);
     wait(PICTURES_SHOW_AFTER_MS);
     expect(bolt()).toBeNull();

@@ -1256,7 +1256,11 @@ function figuresDone(have: ReadonlySet<string>, tell: ((figures: number) => void
     if (done.size === told) return;
     told = done.size;
     toldAt = Date.now();
-    tell?.(told);
+    try {
+      tell?.(told);
+    } catch {
+      // the listener's own failure: the sync goes on all the same
+    }
   };
   const finished = (head: string) => {
     done.add(head);

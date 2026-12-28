@@ -9,7 +9,7 @@ import { useSearch } from 'wouter';
 import { getFixturePictures, isFixtureMode } from '../../dev-fixtures/fixtures';
 import { useReachShown } from '../../hooks/useReachShown';
 import { localSession } from '../../local/session';
-import { picturesShown, setCatalogueLoads, type PicturesShown } from '../../media/imageLoading';
+import { closePictures, picturesShown, setCatalogueLoads, type PicturesShown } from '../../media/imageLoading';
 import { Style } from '../../styles/Style';
 
 const VIEW = { width: 24, height: 28 };
@@ -45,6 +45,7 @@ const START = 0.04;
 const WORDS: Record<PicturesShown['phase'], string | undefined> = {
   loading: 'Updating your collection',
   complete: 'Collection up to date',
+  partial: 'Some pictures did not arrive',
   failed: 'Could not update, showing the last state',
   stopped: undefined,
 };
@@ -58,11 +59,9 @@ export function PictureLoadBolt() {
   // the fixtures' share is read from the address: drawn again as it changes
   useSearch();
   const fixtures = isFixtureMode();
-  const catalogueLoads = !fixtures && (localSession.value?.engine.state.value.loading ?? null) !== null;
-  useLayoutEffect(() => {
-    setCatalogueLoads(catalogueLoads);
-    return () => setCatalogueLoads(false);
-  }, [catalogueLoads]);
+  const step = fixtures ? undefined : localSession.value?.engine.state.value.loading?.step;
+  useLayoutEffect(() => setCatalogueLoads(step !== undefined, step === 'cards'), [step]);
+  useLayoutEffect(() => closePictures, []);
   // out of reach the offline strip speaks (OFFLINE-O7)
   const reach = useReachShown();
   const away = reach === 'offline' || reach === 'unreachable';
@@ -140,6 +139,7 @@ export function PictureLoadBolt() {
           animation: picture-bolt-flash 600ms ease-in-out;
         }
 
+        .picture-bolt[data-phase='partial'],
         .picture-bolt[data-phase='failed'],
         .picture-bolt[data-phase='stopped'] {
           animation: picture-bolt-fade 500ms ease-out forwards;

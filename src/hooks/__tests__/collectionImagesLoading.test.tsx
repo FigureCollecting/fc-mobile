@@ -29,15 +29,20 @@ const past = PICTURES_SHOW_AFTER_MS + 150;
 let storage: FakeCaches;
 /** Files held back until their letter is let go. */
 let held: Map<string, () => void>;
+/** What a file held back is answered once let go. */
+let late = 200;
 let steps: (PicturesShown | null)[];
 let stop: () => void;
 
 /** The device; a file whose letter is in `hold` is answered once let go. */
 function device(hold: string, status = 200) {
+  late = 200;
   held = new Map();
   const waits = new Map([...hold].map((c) => [url(c), new Promise<void>((res) => held.set(c, res))]));
   storage = fakeCaches(async (request) => {
-    await waits.get(request.url);
+    const wait = waits.get(request.url);
+    await wait;
+    if (wait !== undefined && late !== 200) return new Response('', { status: late });
     return status === 200 ? new Response('img') : new Response('', { status });
   });
   vi.stubGlobal('caches', storage);
@@ -86,6 +91,35 @@ describe('the image sync says how far it is', () => {
     await waitFor(() => expect(picturesShown.value).toEqual({ share: 0, phase: 'loading', pictures: true }), { timeout: 3000 });
     fail();
     await waitFor(() => expect(picturesShown.value?.phase).toBe('failed'), { timeout: 3000 });
+  });
+
+  it.each([[404, 'complete'], [503, 'partial']])('a file answered %i: the run ends %s, every figure done', async (status, ends) => {
+    device('b');
+    await collection(['a', 'b']);
+    renderHook(() => useCollectionImages(), { wrapper: queryWrapper() });
+    await waitFor(() => expect(picturesShown.value?.share).toBe(0.5), { timeout: 3000 });
+    late = status;
+    held.get('b')!();
+    await waitFor(() => expect(picturesShown.value?.phase).toBe(ends), { timeout: 3000 });
+  });
+
+  it('another tab syncing past the wait: gone without a word of failure', async () => {
+    device('');
+    const r = await collection(['a']);
+    let giveUp!: () => void;
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request: () => new Promise((_, rej) => (giveUp = () => rej(new DOMException('another document of the app is still syncing', 'TimeoutError')))) },
+    });
+    try {
+      renderHook(() => useCollectionImages(), { wrapper: queryWrapper() });
+      await waitFor(() => expect(picturesShown.value?.phase).toBe('loading'), { timeout: 3000 });
+      giveUp();
+      await waitFor(() => expect(picturesShown.value?.phase).toBe('stopped'), { timeout: 3000 });
+      expect(r.clients.getProductImages).not.toHaveBeenCalled();
+    } finally {
+      delete (navigator as unknown as { locks?: unknown }).locks;
+    }
   });
 
   it('a case view that goes away ends it', async () => {

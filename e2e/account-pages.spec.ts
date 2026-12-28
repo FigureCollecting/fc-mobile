@@ -22,8 +22,10 @@ async function pressRow(page: Page, row: Row, offMachine: string[]): Promise<voi
   expect(offMachine).toEqual([page.url()]);
   const asked = new URL(page.url());
   expect([...asked.searchParams.keys()].sort()).toEqual([
-    'client_id', 'code_challenge', 'code_challenge_method', 'nonce', 'redirect_uri', 'response_type', 'scope', 'state',
+    'client_id', 'code_challenge', 'code_challenge_method', 'max_age', 'nonce', 'redirect_uri', 'response_type', 'scope', 'state',
   ]);
+  // this seeded device has no enrolled key: its sign-in must be a recent one
+  expect(asked.searchParams.get('max_age')).toBe('300');
   expect(asked.searchParams.get('redirect_uri')).toMatch(/^http:\/\/localhost:\d+\/callback$/);
   expect(asked.hash).toBe('');
   expect(asked.href).not.toMatch(/evil|page-sessions/);

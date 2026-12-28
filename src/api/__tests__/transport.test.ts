@@ -6,7 +6,9 @@ import { COORDINATOR_BASE_URL, createCoordinatorTransport } from '../transport';
 import { LOCAL_DB_VERSION } from '../../storage/localDb';
 import { World } from '../../auth/__tests__/world';
 import { APP_ORIGIN } from '../../auth/__tests__/fakes';
+import { SignInUnconfirmedError } from '../../auth/errors';
 import { kActionTrace, newTraceId } from '../../auth/trace';
+import { classify } from '../../sync/classify';
 import { inDiagIdsBuild } from '../../test/diagIdsBuild';
 
 // LGMOB: these tests run as a build with diagnostic ids (VITE_DIAG_IDS=true).
@@ -27,6 +29,20 @@ describe('coordinator transport', () => {
     expect(JSON.parse(res.resultJson)).toEqual({ gtin14: '04580416940269' });
     expect(res.coverage?.redacted).toEqual([]);
     expect(world.coord.log.at(-1)).toMatchObject({ path: '/api/coordinator.v1.CompareService/Compare', status: 200 });
+  });
+
+  it('a sign-in that cannot be checked reaches callers as Unavailable, which sync takes as paused, not as out of reach', async () => {
+    const world = await World.create();
+    const { tab, call } = compare(world);
+    await world.signIn(tab);
+    world.coord.signInCheck = 'enforce';
+    world.coord.unconfirmed = true;
+    const err = await call().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConnectError);
+    expect((err as ConnectError).code).toBe(Code.Unavailable);
+    expect(classify(err)).toBe('paused');
+    expect(classify(new ConnectError('down', Code.Unavailable))).toBe('unreachable');
+    expect(classify(new SignInUnconfirmedError())).toBe('paused');
   });
 
   it('pushes JSON, the wire format the origin_trace replay rule assumes (contract 0.7.0), with originTrace as a JSON field', async () => {

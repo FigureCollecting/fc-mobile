@@ -4,7 +4,7 @@
 // could not answer, reach callers as Connect codes they can branch on.
 import { Code, ConnectError, type Transport } from '@connectrpc/connect';
 import { createConnectTransport } from '@connectrpc/connect-web';
-import { AuthRequiredError, EnrolmentError, NetworkError, ReloadRequiredError } from '../auth/errors';
+import { AuthRequiredError, EnrolmentError, NetworkError, ReloadRequiredError, SignInUnconfirmedError } from '../auth/errors';
 import type { DpopFetch } from '../auth/dpopFetch';
 import { traceInterceptor } from '../auth/trace';
 import { errorReportsEnabled } from '../config/features';
@@ -20,7 +20,8 @@ function toConnectError(err: unknown): unknown {
   if (err instanceof ConnectError || (err as { name?: unknown } | null)?.name === 'AbortError') return err;
   if (err instanceof AuthRequiredError) return new ConnectError(err.message, Code.Unauthenticated, undefined, undefined, err);
   if (err instanceof ReloadRequiredError) return new ConnectError(err.message, Code.FailedPrecondition, undefined, undefined, err);
-  if (err instanceof NetworkError || (err instanceof EnrolmentError && err.status >= 500)) {
+  // SignInUnconfirmedError: "not now" to the screens; sync tells it apart by its cause (sync/classify.ts)
+  if (err instanceof NetworkError || err instanceof SignInUnconfirmedError || (err instanceof EnrolmentError && err.status >= 500)) {
     return new ConnectError(err.message, Code.Unavailable, undefined, undefined, err);
   }
   return ConnectError.from(err);

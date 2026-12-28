@@ -26,10 +26,26 @@ describe('SyncAuthBanner', () => {
     expect(view.currentPath()).toBe('/figure/7');
   });
 
+  // jsdom lays nothing out: e2e/end-of-sign-in.spec.ts measures the line at 360 and 320 px
+  it('keeps the words of its button on one line, and lets the text beside it wrap', () => {
+    setup('reauth-required');
+    const button = getComputedStyle(screen.getByRole('button', { name: 'Sign in' }));
+    expect([button.whiteSpace, button.flexShrink]).toEqual(['nowrap', '0']);
+    expect(getComputedStyle(screen.getByText(/^Sign in to sync\./)).whiteSpace).not.toBe('nowrap');
+  });
+
   it('says local changes are kept when the session needs signing in again', async () => {
     const { session } = setup('reauth-required');
     expect(screen.getByRole('status')).toHaveTextContent(/sign in to sync/i);
     expect(screen.getByRole('status')).toHaveTextContent(/kept on this device/i);
+    session.status.value = 'signed-in';
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  });
+
+  it('says that the sign-in cannot be checked right now, asks nothing of the person, and goes by itself', async () => {
+    const { session } = setup('unconfirmed');
+    expect(screen.getByRole('status')).toHaveTextContent(/^We can't check your sign-in right now\. Your changes are kept on this device, and the app keeps trying\.$/);
+    expect(screen.queryAllByRole('button')).toEqual([]);
     session.status.value = 'signed-in';
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
   });

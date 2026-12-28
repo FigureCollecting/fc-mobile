@@ -13,9 +13,10 @@ import { queuedCount } from '../components/sync/QueuedBadge';
 import { clearCache } from '../storage/figureCache';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { LEGACY_SCREENS_ENABLED } from '../config/features';
+import { useSignOutEverywhere } from '../config/serverFeatures';
 import { APP_VERSION } from '../config/version';
 import { Style } from '../styles/Style';
-import { CHANGE_PASSWORD_RETURN, TWO_FACTOR_RETURN } from '../auth/config';
+import { CHANGE_PASSWORD_RETURN, SIGN_OUT_EVERYWHERE_RETURN, TWO_FACTOR_RETURN } from '../auth/config';
 import { ReloadRequiredError } from '../auth/errors';
 import { isTimeout } from '../storage/tx';
 
@@ -50,6 +51,7 @@ export function Profile() {
   const [cacheClearing, setCacheClearing] = useState(false);
   const [cacheCleared, setCacheCleared] = useState(false);
   const push = usePushNotifications();
+  const everywhere = useSignOutEverywhere();
   // Authentik holds the account's name; the device holds only its subject.
   const initials = 'ME';
 
@@ -148,7 +150,8 @@ export function Profile() {
             <span class="profile__initials">{initials}</span>
           </div>
           <div class="profile__user-info">
-            <h2 class="profile__name">Signed in</h2>
+            {/* an ended sign-in keeps the account's data here, and the strip above asks for a new one */}
+            <h2 class="profile__name">{localSession.value?.status.value === 'reauth-required' ? 'Signed out' : 'Signed in'}</h2>
             <p class="profile__email">{sub === undefined ? '' : `Account ${sub.slice(0, 8)}`}</p>
           </div>
         </div>
@@ -296,8 +299,8 @@ export function Profile() {
           <h3 class="profile__section-title">Account</h3>
 
           {/* The sign-in server's pages, in this tab as sign-out leaves: Change Password runs fc's password flow (asks for
-              a second factor), Two-Factor opens its user settings (Credentials). Both need a live sign-in-server session,
-              so both go through a sign-in. No email row: the sign-in server has no email change for it yet. */}
+              a second factor), Two-Factor opens its user settings (Credentials), Sign Out Everywhere asks and then ends all
+              of the account's sign-ins. All need a live sign-in-server session, so all go through a sign-in. No email row: the sign-in server has no email change for it yet. */}
           <button class="profile__item profile__item--action" type="button" onClick={() => openAccountPage(CHANGE_PASSWORD_RETURN)}>
             <div class="profile__item-left">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-secondary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -321,6 +324,28 @@ export function Profile() {
             </div>
             <ChevronRight />
           </button>
+
+          {/* Only where the server offers it. The sign-in server asks before it does anything, so no question here. The answer shows on the way back (AuthSession). */}
+          {everywhere.offered && (
+            <button
+              class="profile__item profile__item--action"
+              type="button"
+              onClick={() => void everywhere.ask().then((offered) => offered && openAccountPage(SIGN_OUT_EVERYWHERE_RETURN))}
+            >
+              <div class="profile__item-left">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-secondary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="4" width="13" height="10" rx="2" />
+                  <path d="M6 18h5" />
+                  <rect x="17" y="9" width="5" height="11" rx="1" />
+                </svg>
+                <span class="profile__item-text">
+                  <span>Sign Out Everywhere</span>{' '}
+                  <span class="profile__item-sub">Opens a page that asks you first</span>
+                </span>
+              </div>
+              <ChevronRight />
+            </button>
+          )}
 
           <button
             class="profile__item profile__item--action profile__item--danger"

@@ -234,6 +234,11 @@ every navigation except under `/api`; `/api` stays 404 and a non-navigation
 fetch of an unknown path stays 404. Any other value stops the container.
 `deploy/nginx/40-fc-holding.sh` writes the rewrite to `/tmp/fc-mode` at start.
 
+`SIGN_OUT_EVERYWHERE=1` (container env, default `0`; any other value is off)
+lets Profile offer "Sign Out Everywhere". `deploy/nginx/45-fc-features.sh`
+writes it at start as `/features.json`, which the app asks for while it runs:
+an open app follows on the next look at Profile or the next press.
+
 `vite preview` sends the same headers, so the e2e suite runs under the CSP and
 fails on any `securitypolicyviolation`. Component CSS therefore goes through
 `<Style css={...} />` (constructed stylesheets), never a `<style>` element or

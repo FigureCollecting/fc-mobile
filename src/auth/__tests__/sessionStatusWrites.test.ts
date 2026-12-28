@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 const FILE = path.resolve(__dirname, '../session.ts');
 
 /** The public operations that take a ticket, each exactly once. */
-const TAKERS = ['start', 'boot', 'completeSignIn', 'signOut', 'accessToken', 'refreshAfterReject', 'requireReauth', 'deviceKey'];
+const TAKERS = ['start', 'boot', 'completeSignIn', 'signOut', 'accessToken', 'refreshAfterReject', 'requireReauth', 'signInEnded', 'signInChecked', 'deviceKey'];
 /** What session.ts may use on its gate. */
 const GATE_MEMBERS = new Set(['ticket', 'settle', 'reloadRequired', 'status']);
 

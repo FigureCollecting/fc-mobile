@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accountPages, configuredAccountPages, DEFAULT_IDP_ORIGIN } from '../config';
+import { accountPageAfter, accountPages, configuredAccountPages, DEFAULT_IDP_ORIGIN, SIGN_OUT_EVERYWHERE_RETURN } from '../config';
 
 // Change Password runs fc's own flow (fc-infra nodes/fc-ha-01/authentik/blueprints/fc-flows.yaml slug
 // fc-password-change: current password, then a second factor, then the new password). Not the user settings' User
@@ -8,6 +8,8 @@ import { accountPages, configuredAccountPages, DEFAULT_IDP_ORIGIN } from '../con
 // (Authentik 2026.8.5 web: UserSettingsPage.ts slot page-credentials).
 const PASSWORD_FLOW = 'https://login.figurecollecting.com/if/flow/fc-password-change/';
 const CREDENTIALS = 'https://login.figurecollecting.com/if/user/#/settings;%7B%22page%22%3A%22page-credentials%22%7D';
+// fc's own flow (slug fc-sign-out-everywhere): it asks first. next= is where its No goes, and must be a path there.
+const EVERYWHERE = 'https://login.figurecollecting.com/if/flow/fc-sign-out-everywhere/?next=/application/launch/fc-coordinator/';
 
 const tabOf = (href: string) => {
   const [route, params, ...rest] = new URL(href).hash.slice(1).split(';');
@@ -16,8 +18,16 @@ const tabOf = (href: string) => {
 
 describe('account pages on the sign-in server', () => {
   it('opens fc-password-change for the password and the Credentials tab for two-factor, on the production host', () => {
-    expect(accountPages()).toEqual({ passwordChange: PASSWORD_FLOW, mfaDevices: CREDENTIALS });
+    expect(accountPages()).toEqual({ passwordChange: PASSWORD_FLOW, mfaDevices: CREDENTIALS, signOutEverywhere: EVERYWHERE });
     expect(accountPages(DEFAULT_IDP_ORIGIN)).toEqual(accountPages());
+  });
+
+  it('opens Sign out everywhere with a path to go on to, naming nobody', () => {
+    const url = new URL(accountPages().signOutEverywhere);
+    expect([...url.searchParams]).toEqual([['next', '/application/launch/fc-coordinator/']]);
+    expect(url.hash).toBe('');
+    expect(accountPageAfter(SIGN_OUT_EVERYWHERE_RETURN)).toBe(configuredAccountPages().signOutEverywhere);
+    expect(accountPageAfter('/profile')).toBeUndefined();
   });
 
   it('opens the password flow bare: no next=, no query, no hash, never the stock settings card', () => {
@@ -37,7 +47,7 @@ describe('account pages on the sign-in server', () => {
   });
 
   it('offers no email change until the sign-in server has one on its settings page', () => {
-    expect(Object.keys(accountPages()).sort()).toEqual(['mfaDevices', 'passwordChange']);
+    expect(Object.keys(accountPages()).sort()).toEqual(['mfaDevices', 'passwordChange', 'signOutEverywhere']);
   });
 
   it('follows the origin it is given, with or without trailing slashes', () => {

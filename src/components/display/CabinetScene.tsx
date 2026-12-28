@@ -628,7 +628,11 @@ function figureGeometry(draw: FigureDraw, art: FigureArt, aspect: number, margin
   // its packing may not hold; the picture loads meanwhile, hidden, and shows the moment it is read
   const drawnKind = grounded ? art.kind : 'plate';
   const known = margins ?? OPAQUE;
-  const picture = pictureBox(drawnKind, placed.heightMm, grounded ? aspect : PLATE_ASPECT, known, item.widthMm);
+  // WIDE-FIT: a picture that arrived after the layout may draw wider than the place its figure was packed in: it is drawn
+  // smaller, both sides by one scale, to fit that place, until the wall is laid out again
+  const drawnW = drawnKind === 'cutout' || drawnKind === 'masked' ? drawnWidthMm(placed.heightMm, aspect, known) : 0;
+  const tall = drawnW > item.widthMm + FIT_SLACK_MM ? (placed.heightMm * item.widthMm) / drawnW : placed.heightMm;
+  const picture = pictureBox(drawnKind, tall, grounded ? aspect : PLATE_ASPECT, known, item.widthMm);
   const boxH = picture.heightMm;
   const boxW = picture.widthMm;
   // the picture's centre: moved so the figure in it, not the picture, stands centred on its slot
@@ -640,12 +644,12 @@ function figureGeometry(draw: FigureDraw, art: FigureArt, aspect: number, margin
   const tapX0 = cx - tapW / 2;
   // the figure's opaque rows and columns: the picture is clipped to them, its clear margins cost no px
   const clear = clearInset(drawnKind, known);
-  return { grounded, drawnKind, boxW, boxH, artCx, yBottom, tapW, tapX0, clear };
+  return { grounded, drawnKind, tall, boxW, boxH, artCx, yBottom, tapW, tapX0, clear };
 }
 
 /**
  * What a figure's layer covers (world mm), at its depth: its tap box and the picture hanging from it, clipped to the
- * figure in it, whose opaque rows run from the surface to the figure's height (pictureBox).
+ * figure in it, whose opaque rows run from the surface to the height it is drawn at (figureGeometry's `tall`).
  */
 function figureLayerBox(draw: FigureDraw, g: ReturnType<typeof figureGeometry>, cab: number): FigureBox {
   return {
@@ -653,7 +657,7 @@ function figureLayerBox(draw: FigureDraw, g: ReturnType<typeof figureGeometry>, 
     x0: Math.min(g.tapX0, g.artCx - g.boxW / 2 + g.clear.left * g.boxW),
     x1: Math.max(g.tapX0 + g.tapW, g.artCx + g.boxW / 2 - g.clear.right * g.boxW),
     y0: draw.slot.topMm,
-    y1: draw.slot.topMm + draw.placed.heightMm,
+    y1: draw.slot.topMm + g.tall,
     z: draw.placed.zMm,
   };
 }
@@ -726,10 +730,10 @@ function SceneFigure({
   const band = useContactBand(art.contactBand ? undefined : art.alphaUrl);
   const pictureRef = useRef<HTMLSpanElement>(null);
   const picture = useReturningPicture(art, margins !== null, late, pictureRef);
-  const { grounded, drawnKind, boxW, boxH, artCx, yBottom, tapW, tapX0, clear } = figureGeometry(draw, art, aspect, picture === 'plate' ? null : margins);
+  const { grounded, drawnKind, tall, boxW, boxH, artCx, yBottom, tapW, tapX0, clear } = figureGeometry(draw, art, aspect, picture === 'plate' ? null : margins);
   const z = placed.zMm;
   const k = scale;
-  const q = quadStyle([tapX0, slot.topMm + placed.heightMm, z], [tapW, 0, 0], [0, -placed.heightMm, 0], { u: tapW * k, v: placed.heightMm * k }, s);
+  const q = quadStyle([tapX0, slot.topMm + tall, z], [tapW, 0, 0], [0, -tall, 0], { u: tapW * k, v: tall * k }, s);
   // no contact band known: the shadow lies under the figure, the middle of its picture's opaque columns
   const contact = (grounded ? (art.contactBand ?? band) : null) ?? {
     centerXFrac: 0.5 + (cx - artCx) / boxW,
@@ -762,7 +766,7 @@ function SceneFigure({
         // CASE-PLATE-FLAKE: where a returning picture stands ('asked', 'plate' past the wait, 'in'): a plate here with no
         // 'plate' is an alpha not read yet
         data-picture={picture}
-        data-world={box(tapX0, tapX0 + tapW, slot.topMm, slot.topMm + placed.heightMm)}
+        data-world={box(tapX0, tapX0 + tapW, slot.topMm, slot.topMm + tall)}
         data-art-box={box(artCx - boxW / 2, artCx + boxW / 2, yBottom, yBottom + boxH)}
         data-depth={JSON.stringify({ front: num(placed.base.frontMm), back: num(placed.base.backMm), slotFront: num(slot.frontZMm), slotBack: num(slotBack) })}
         onClick={onSelect}
@@ -773,7 +777,7 @@ function SceneFigure({
           style={{
             left: `${fmt((artCx - boxW / 2 - tapX0) * k)}px`,
             // the button's top is the figure's head; the picture rises above it by its clear top margin
-            top: `${fmt((slot.topMm + placed.heightMm - (yBottom + boxH)) * k)}px`,
+            top: `${fmt((slot.topMm + tall - (yBottom + boxH)) * k)}px`,
             width: `${fmt(boxW * k)}px`,
             height: `${fmt(boxH * k)}px`,
             clipPath: clear.top + clear.bottom + clear.left + clear.right > 0 ? `inset(${[clear.top, clear.right, clear.bottom, clear.left].map((f) => `${fmt(f * 100)}%`).join(' ')})` : undefined,
@@ -1051,7 +1055,7 @@ export function CabinetScene({
   }, [maskKey, imagesComplete]);
   // GKSHOW: what the case can draw of each, as its pictures stand (drawableArt): a broken picture is its plate, a masked one
   // whose mask failed or draws nothing stands framed. A figure whose art is unchanged keeps its entry, and one changed keeps
-  // the entry it was changed to, so a picture read elsewhere moves no figure that drew the same before (drawing() below);
+  // the entry it was changed to, so a picture read elsewhere changes no other figure's entry;
   // asked again as each read lands (liveAlpha), which may say a mask draws nothing
   const changedArts = useRef(new WeakMap<ArtEntry, ArtEntry>());
   const liveArts = useMemo<readonly ArtEntry[]>(
@@ -1118,21 +1122,13 @@ export function CabinetScene({
   }, [measured]);
 
   /**
-   * What a figure draws: its picture as it stands now when that draws within the place the figure was packed in (a picture
-   * that arrived after the layout takes its figure's place, never another's), else what it was packed by. Plates and framed
-   * pictures draw within their footprint always; one still being read draws its plate (figureGeometry).
+   * What a figure draws: its picture as it stands now, whatever it was packed by. A picture that arrived after the layout
+   * takes its figure's place, never another's: one that would draw wider is drawn smaller to fit it, plates and framed
+   * pictures draw within their footprint always, and one still being read draws its plate (figureGeometry).
    */
   const drawing = (item: CaseFigure) => {
-    // a figure is placed only once there is a basis (before it nothing is packed), so `item` comes with one
-    const packedBy = basis as PackBasis;
-    const now = liveArts[item.index];
-    const then = packedBy.arts[item.index];
-    const margins = pictureMargins(now.art, liveAlpha);
-    if (now === then) return { art: now.art, aspect: now.aspect, margins };
-    if ((now.art.kind === 'cutout' || now.art.kind === 'masked') && margins !== null && drawnWidthMm(item.heightMm, now.aspect, margins) > item.widthMm + FIT_SLACK_MM) {
-      return { art: then.art, aspect: then.aspect, margins: pictureMargins(then.art, packedBy.alpha) };
-    }
-    return { art: now.art, aspect: now.aspect, margins };
+    const { art, aspect } = liveArts[item.index];
+    return { art, aspect, margins: pictureMargins(art, liveAlpha) };
   };
 
   const cabinets: readonly (PackedCabinet | null)[] = packed.cabinets.length > 0 ? packed.cabinets : [null];

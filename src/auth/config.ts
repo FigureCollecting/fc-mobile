@@ -49,6 +49,7 @@ export function configuredOidc(env: Readonly<Record<string, unknown>> = import.m
 export interface AccountPages {
   passwordChange: string;
   mfaDevices: string;
+  signOutEverywhere: string;
 }
 
 /**
@@ -57,14 +58,17 @@ export interface AccountPages {
  * runs the first password stage with a configure flow, the stock default-password-change, which asks for neither.
  * Two-Factor is the Credentials tab of Authentik's user settings, named in the hash as JSON after the route's ";"
  * (Authentik 2026.8.5 web: Tabs.ts and RouteMatch.ts getURLParams, UserSettingsPage.ts slot page-credentials).
- * Both need a live sign-in-server session: without one the flow is a dead end and the sign-in drops the hash, so the
- * app goes to either by way of a sign-in (accountPageAfter).
+ * Sign out everywhere is fc's own flow (slug fc-sign-out-everywhere): it asks, and only its Yes ends the account's
+ * sign-ins. Its next= is where a No goes, a path of the sign-in server that opens the app; a Yes opens the app as well.
+ * All need a live sign-in-server session: without one a flow is a dead end and the sign-in drops the hash, so the
+ * app goes to each by way of a sign-in (accountPageAfter).
  */
 export function accountPages(idpOrigin: string = DEFAULT_IDP_ORIGIN): AccountPages {
   const base = idpOrigin.replace(/\/+$/, '');
   return {
     passwordChange: `${base}/if/flow/fc-password-change/`,
     mfaDevices: `${base}/if/user/#/settings;${encodeURIComponent(JSON.stringify({ page: 'page-credentials' }))}`,
+    signOutEverywhere: `${base}/if/flow/fc-sign-out-everywhere/?next=/application/launch/${PROVIDER}/`,
   };
 }
 
@@ -73,17 +77,19 @@ export function configuredAccountPages(env: Readonly<Record<string, unknown>> = 
 }
 
 /**
- * The returnTo of a sign-in asked for by Change Password or Two-Factor: /callback then goes on to that page of the
+ * The returnTo of a sign-in asked for by an account row of Profile: /callback then goes on to that page of the
  * sign-in server. Being signed in to the app does not mean the browser has a session there; the sign-in makes one,
  * asking nothing when there is one already. A path of the app, so a sign-in that fails leads back to Profile.
  */
 export const CHANGE_PASSWORD_RETURN = '/profile?then=change-password';
 export const TWO_FACTOR_RETURN = '/profile?then=two-factor';
+export const SIGN_OUT_EVERYWHERE_RETURN = '/profile?then=sign-out-everywhere';
 
 /** The sign-in server's page a finished sign-in goes on to, or undefined: its returnTo is a page of the app. */
 export function accountPageAfter(returnTo: string): string | undefined {
   if (returnTo === CHANGE_PASSWORD_RETURN) return configuredAccountPages().passwordChange;
   if (returnTo === TWO_FACTOR_RETURN) return configuredAccountPages().mfaDevices;
+  if (returnTo === SIGN_OUT_EVERYWHERE_RETURN) return configuredAccountPages().signOutEverywhere;
   return undefined;
 }
 

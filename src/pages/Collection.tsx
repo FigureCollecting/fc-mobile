@@ -330,7 +330,9 @@ export function Collection() {
   }
 
   const shownLayout = layout;
-  const emptyText = fixtureMode ? EMPTY_TAB['owned'] : onlyHolding !== null ? EMPTY_TAB[onlyHolding] : 'Nothing here yet.';
+  // A device that holds nothing cannot tell an empty collection from one it has yet to fetch.
+  const signInFirst = !fixtureMode && figures.length === 0 && localSession.value?.status.value === 'reauth-required';
+  const emptyText = signInFirst ? 'Sign in to see your collection.' : fixtureMode ? EMPTY_TAB['owned'] : onlyHolding !== null ? EMPTY_TAB[onlyHolding] : 'Nothing here yet.';
 
   return (
     <div class={`page-collection cq-grid ${shownLayout === 'case' ? 'page-collection--case' : ''}`} data-density={density} ref={pageRef}>

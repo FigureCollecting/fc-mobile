@@ -713,6 +713,12 @@ interface SyncOptions {
    */
   backOff?: boolean;
   /**
+   * LOAD-BOLT: told how many of the kept figures are done, as it grows, at most every DONE_TOLD_EVERY_MS and once more at the
+   * end. A figure is done once its list was read in this sync and nothing more comes of any file it shows (its photo and mask,
+   * the chosen photo's and the primary's): here, answered 404, or given up. Not told after the signal aborted.
+   */
+  onDone?: (figures: number) => void;
+  /**
    * IMG-FRESH-PERSIST: whose sync this is; once it completes (it read the lists, its signal not aborted, no image left
    * unfetched) it records so (lastSync). Every sync deletes the record as it starts, under the lock, given a mark or not.
    */
@@ -1048,6 +1054,8 @@ async function fetchQueued(
   result: KeptImageFill,
   landed: (address: string) => void,
   refusals: Refusals,
+  /** LOAD-BOLT: told of each address nothing more comes of here: landed, 404 (now or known), given up or held back. */
+  over: (address: string) => void = () => undefined,
 ): Promise<void> {
   const width = Math.max(1, options.concurrency ?? KEPT_FETCHES);
   // fetches abandoned in a row, with no answer between
@@ -1060,6 +1068,7 @@ async function fetchQueued(
       // PHOTOS1: a display copy answered 404 a moment ago is not asked again
       if (knownAbsent(storage, next)) {
         result.absent += 1;
+        over(next);
         continue;
       }
       // PHOTOS1: nor by a fill (or a sync that backs off), an address one was refused, until its wait is over
@@ -1067,6 +1076,7 @@ async function fetchQueued(
       if (held !== undefined && held.until > Date.now()) {
         result.failed += 1;
         retryAt(held.until);
+        over(next);
         continue;
       }
       let stalled = false;
@@ -1087,6 +1097,8 @@ async function fetchQueued(
           else if (refusals.backOff && !stopped()) retryAt(rememberRefused(storage, next));
         }
       }
+      // (one cut off by the signal is not over: the next sync fetches it)
+      if (!stopped()) over(next);
       if (stalled) quiet += 1;
       else if (answered) quiet = 0;
     }
@@ -1225,6 +1237,61 @@ async function recordSync(storage: CacheStorage, records: Cache, mark: SyncMark)
   }
 }
 
+/** LOAD-BOLT: how often a sync tells how many figures are done, at most. */
+export const DONE_TOLD_EVERY_MS = 250;
+
+/** LOAD-BOLT: which figures of a sync are done (SyncOptions.onDone), told to `tell`; `have`: the addresses whose bytes are here. */
+function figuresDone(have: ReadonlySet<string>, tell: ((figures: number) => void) | undefined) {
+  const done = new Set<string>();
+  /** What each figure read and not done still waits for, and the figures that wait for an address. */
+  const missing = new Map<string, Set<string>>();
+  const waiting = new Map<string, string[]>();
+  const over = new Set<string>();
+  let told = 0;
+  let toldAt = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const say = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (done.size === told) return;
+    told = done.size;
+    toldAt = Date.now();
+    try {
+      tell?.(told);
+    } catch {
+      // the listener's own failure: the sync goes on all the same
+    }
+  };
+  const finished = (head: string) => {
+    done.add(head);
+    missing.delete(head);
+    timer ??= setTimeout(say, Math.max(0, toldAt + DONE_TOLD_EVERY_MS - Date.now()));
+  };
+  return {
+    /** A figure's list was read: these are the files it shows. Read again (its list changed), what it waits for is replaced. */
+    read(head: string, addresses: readonly string[]) {
+      if (done.has(head)) return;
+      const left = new Set(addresses.filter((u) => !have.has(u) && !over.has(u)));
+      if (left.size === 0) return finished(head);
+      missing.set(head, left);
+      for (const u of left) waiting.set(u, [...(waiting.get(u) ?? []), head]);
+    },
+    over(address: string) {
+      over.add(address);
+      for (const head of waiting.get(address) ?? []) {
+        const left = missing.get(head);
+        if (left?.delete(address) === true && left.size === 0) finished(head);
+      }
+      waiting.delete(address);
+    },
+    /** The sync is over: the last word now, or none (it was stopped). */
+    end(stopped: boolean) {
+      if (stopped) clearTimeout(timer);
+      else say();
+    },
+  };
+}
+
 async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader, storage: CacheStorage, options: SyncOptions, locked: boolean): Promise<KeptImageSync> {
   const result: KeptImageSync = { figures: 0, images: 0, added: 0, evicted: 0, failed: 0, absent: 0 };
   /**
@@ -1256,6 +1323,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
   const queue = fetchQueue(shownFor, options.first, unread);
   // the addresses whose bytes are here: of the kept figures once the lists are read
   const have = new Set<string>();
+  const figures = figuresDone(have, options.onDone);
   let tell = () => {};
   let pool: Promise<void> | undefined;
   const fetching = (media: Cache) =>
@@ -1270,6 +1338,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
         tell();
       },
       { backOff: options.backOff === true, endWhenFull: false },
+      figures.over,
     ));
   // LOAD2 (Ross 11-04: about a minute from the cards to the first photo, every list read before any image was fetched): a
   // figure the device kept no list for withholds nothing and replaces nothing, so once its batch is read its list is kept
@@ -1309,6 +1378,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
         const kept = new Set(addressesOf(answerable(keptList, options.choices?.get(head))).filter((u) => !early!.withheld.has(u)));
         const now = fresh.filter((u) => kept.has(u) && !have.has(u));
         for (const u of now) shownFor.set(u, [...(shownFor.get(u) ?? []), head]);
+        figures.read(head, fresh);
         queue.add(now);
         if (fresh.every((u) => kept.has(u))) unread.delete(head);
         continue;
@@ -1317,6 +1387,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
       const shown = answerable(list, options.choices?.get(head));
       if (shown.length === 0) {
         unread.delete(head);
+        figures.read(head, []);
         continue;
       }
       await touch();
@@ -1330,6 +1401,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
       early.lists.set(head, list);
       for (const u of addressesOf(shown)) if (!have.has(u)) shownFor.set(u, [...(shownFor.get(u) ?? []), head]);
       unread.delete(head);
+      figures.read(head, addressesOf(shown));
       queue.add(addressesOf(shown).filter((u) => !have.has(u)));
     }
     queue.wake();
@@ -1353,6 +1425,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     options.signal?.removeEventListener('abort', stop);
     // the fetches under way end before the lock is let go
     await pool;
+    figures.end(aborted());
   }
 
   async function keepTheLists(): Promise<KeptImageSync> {
@@ -1528,6 +1601,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     tell = () => options.onKept?.(answersOf(kept, options.choices, have, NO_ADDRESSES));
     tell();
     queue.add([...keep].filter((u) => !have.has(u)));
+    for (const head of heads) figures.read(head, addressesOf(answerable(kept.get(head) ?? [], options.choices?.get(head))));
     queue.close();
     unread.clear();
     await fetching(media);

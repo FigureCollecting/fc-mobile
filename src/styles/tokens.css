@@ -14,6 +14,7 @@
   --accent-warning: #f59e0b;
   --accent-info: #3b82f6;
   --accent-danger: #ef4444;
+  --loading-bolt: #ffc83d;
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-default: rgba(255, 255, 255, 0.12);
   --overlay: rgba(0, 0, 0, 0.6);
@@ -154,6 +155,7 @@
   --accent-warning: #d97706;
   --accent-info: #2563eb;
   --accent-danger: #dc2626;
+  --loading-bolt: #b87300;
   --border-subtle: rgba(0, 0, 0, 0.06);
   --border-default: rgba(0, 0, 0, 0.12);
   --overlay: rgba(0, 0, 0, 0.4);

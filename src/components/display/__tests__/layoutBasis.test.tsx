@@ -27,6 +27,35 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('waiting (LOAD-BOLT): something has arrived that is not laid out yet', () => {
+  const waiting = () => (seen.at(-1) as unknown as { waiting: boolean }).waiting;
+
+  it('from the first figures until the first layout, and again from each arrival until the next one', () => {
+    const { rerender } = render(<Probe input={base()} />);
+    expect(waiting()).toBe(true);
+    wait(HUSH_MS);
+    expect(waiting()).toBe(false);
+    rerender(<Probe input={base({ live: { n: 6 } })} />);
+    expect(waiting()).toBe(true);
+    wait(QUIET_MS);
+    // the one that failed never comes, so the layout is not final; it waits for nothing all the same
+    expect(seen.at(-1)!.final).toBe(false);
+    expect(waiting()).toBe(false);
+  });
+
+  it('while a picture there is is still being measured; not with an empty list, nor when the layout is not held', () => {
+    const live = { n: 1 };
+    const { rerender } = render(<Probe input={base({ live, settled: true })} />);
+    expect(waiting()).toBe(false);
+    rerender(<Probe input={base({ live, settled: false, pending: 1 })} />);
+    expect(waiting()).toBe(true);
+    rerender(<Probe input={base({ live, settled: false, pending: 1, enabled: false })} />);
+    expect(waiting()).toBe(false);
+    render(<Probe input={base({ ready: false })} />);
+    expect(waiting()).toBe(false);
+  });
+});
+
 describe('the first reveal', () => {
   it('holds back until nothing is pending and the list has been still for HUSH_MS, then takes the live inputs of that moment', () => {
     const { container, rerender } = render(<Probe input={base({ pending: 3 })} />);

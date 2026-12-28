@@ -35,6 +35,15 @@ describe('the viewer\'s zoom', () => {
     expect(most).toBeCloseTo(6.8, 5);
   });
 
+  it('a small old picture, fewer pixels than its room: one step still zooms it, and no further than 4 CSS px for each of its own, as before', () => {
+    const { whole, step, deepest } = zoomOf(300, 200);
+    // never drawn larger than it is until a finger asks
+    expect(whole).toBe(300);
+    expect(step).toBeCloseTo(2.5, 5);
+    expect(deepest).toBeCloseTo(4 * 300, 1);
+    expect(zoomOf(400, 300).deepest).toBeCloseTo(4 * 400, 1);
+  });
+
   it('a photo with more pixels than that shows goes on to its own pixels at the screen\'s density', () => {
     const { step, deepest } = zoomOf(9000, 12000);
     expect(step).toBeCloseTo(2.5, 5);

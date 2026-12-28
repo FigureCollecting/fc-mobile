@@ -59,6 +59,8 @@ const sameShape = (a: Size, b: Size): boolean => Math.abs(a.width / a.height / (
  */
 const ZOOM_STEP = 2.5;
 const ZOOM_MOST = 6.8;
+/** A small picture stops sooner: no pixel of it (of its declared size, for a 3:4 one) is drawn larger than this many CSS px. */
+const ZOOM_BLUR = 4;
 export const VIEWER_ZOOM: Pick<PhotoSwipeOptions, 'initialZoomLevel' | 'secondaryZoomLevel' | 'maxZoomLevel'> = {
   // uncropped always: the whole picture first
   initialZoomLevel: 'fit',
@@ -66,7 +68,7 @@ export const VIEWER_ZOOM: Pick<PhotoSwipeOptions, 'initialZoomLevel' | 'secondar
   maxZoomLevel: ({ fit, elementSize, itemData }) => {
     const { photo, pixels } = itemData as PictureContent['data'];
     const declared = elementSize!.x;
-    return Math.max(ZOOM_MOST * fit, (photo?.width ?? pixels ?? declared) / devicePixelRatio / declared);
+    return Math.max(Math.min(ZOOM_MOST * fit, ZOOM_BLUR), (photo?.width ?? pixels ?? declared) / devicePixelRatio / declared);
   },
 };
 

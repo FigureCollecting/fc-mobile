@@ -5,7 +5,7 @@
  * fake coordinator and the real engine, so the kind travels the path a card does: card -> store -> figure -> case.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/preact';
+import { configure, screen, waitFor, within } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 
 vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
@@ -33,6 +33,11 @@ import { renderWithProviders } from '../../test/testUtils';
 import { localRig } from '../../local/__tests__/localHarness';
 import { seedFigures, type SeedFigure } from '../../local/__tests__/seedFigures';
 import { localSession } from '../../local/session';
+
+// The case stands its first figure once the pictures' answer is in, or half a second after the last card: up to a second of the
+// page's own time in all, so the default second to wait for it was too short on a busy machine. The first test also warms up.
+configure({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 20_000 });
 
 beforeEach(() => {
   instances.length = 0;

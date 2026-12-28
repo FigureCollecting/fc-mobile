@@ -66,7 +66,9 @@ async function openCase(page: Page, size: { width: number; height: number }) {
 
 /**
  * A finger pressed on the latch's bubble and slid onto the hat's centre: the hat holds a temporary depth from where it
- * came on. Returns the finger, held at the hat's centre.
+ * came on. That is 11 to 13 px below the centre, so at the centre the finger already pushes up and the eye moves closer
+ * for as long as it stays: a test that measures a pull down reads z once the finger is where the pull ends, not before
+ * the slide. Returns the finger, held at the hat's centre.
  */
 async function slideOn(page: Page) {
   const l = await centreOf(latch(page));
@@ -119,13 +121,15 @@ test('N2 acceptance 1: a drag down backs the eye away; N4: a depth start from a 
   expect(Math.abs(turned.yaw) / DEG).toBeGreaterThan(5);
   const { f, c } = await slideOn(page);
   await f.to(c.x, c.y + DEPTH_FULL_PX * 0.7, 6, 16);
+  // the finger is down there now: from here on the pull alone moves the eye, however long the slide took (see slideOn)
+  const pulled = await cameraOf(page);
   await hold(page, SPRING_MS + 600);
   await f.end();
   await settle(page);
   const end = await cameraOf(page);
   // NAV-1218-W: from the opening the cover backs off only to the wall's height plus its margin (about 285 mm further),
   // and the drive eases into that limit, so a short pull backs less than it did toward the room's own end
-  expect(end.z, 'down = back').toBeGreaterThan(turned.z + 20);
+  expect(end.z, 'down = back').toBeGreaterThan(pulled.z + 20);
   expect(end.z, 'never past the furthest back').toBeLessThanOrEqual(Number(await page.locator('.cabinet-scene').getAttribute('data-far-mm')) + 1);
   expect(Math.abs(end.x - turned.x), 'x to the mm').toBeLessThan(1);
   expect([end.yaw, end.pitch], 'faced front (N4)').toEqual([0, 0]);

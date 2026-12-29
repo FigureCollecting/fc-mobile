@@ -5,7 +5,8 @@ import { test, expect } from './fixtures';
 /**
  * DESK1 (Ross 11-21: the Photos sheet on the desktop stood as blank tiles past the first): a tile whose photo is still loading
  * shows the photo's colour, and one whose photo cannot load says so and looks unlike a loading one. Fourteen photos
- * (?fxphotocount=14): the first answered at once, one answered 404, the rest held until the test lets them go. The slow
+ * (?fxphotocount=14): the first answered at once, the second answered 404 (whole photos load two at a time, so one further on
+ * would not be asked for while others are held), the rest held until the test lets them go. The slow
  * download itself is IMGREND's to fix (small renditions).
  */
 
@@ -19,7 +20,7 @@ test.beforeEach(({}, testInfo) => {
 const PICTURE = readFileSync(new URL('../src/dev-fixtures/synthetic/clean/dark-angel.png', import.meta.url));
 const D = 'https://images.figurecollecting.com/d/';
 const FIRST = `${D}${'a'.repeat(64)}`;
-const MISSING = `${D}${'1'.repeat(64)}`;
+const MISSING = `${D}${'b'.repeat(64)}`;
 /** The fixture photos' colours, in the order the sheet lists them (src/dev-fixtures/fixtures.ts FIXTURE_PHOTO_COLOURS). */
 const rgb = (hex: string) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
 const COLOURS = ['#8a9bb0', '#7a5c6e', '#4f6f64', '#a0845c', '#5c6fa0', '#8c5c5c', '#5c8c8a', '#75608f', '#8f8a60', '#607d8f', '#8f6075', '#6b8f60', '#8f7460', '#60718f'].map(rgb);
@@ -67,7 +68,7 @@ test('DESK1: a Photos tile still loading shows its photo\'s colour, a failed one
   await expect(page.locator('.photos-sheet__tile')).toHaveCount(14);
 
   // the first photo drawn, the 404 failed, the other twelve still on their way
-  const missingAt = 3 + '0123456789f'.indexOf('1');
+  const missingAt = 1;
   await expect.poll(async () => (await tilesNow(page)).map((t) => t.state)).toEqual(Array.from({ length: 14 }, (_, i) => (i === 0 ? 'loaded' : i === missingAt ? 'failed' : 'loading')));
   const waiting = await tilesNow(page);
   for (const [i, t] of waiting.entries()) {

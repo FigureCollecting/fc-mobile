@@ -21,14 +21,23 @@ const photos = (n: number, over: Partial<CachedImage> = {}): CachedImage[] =>
 const TILE = 80;
 /** How far the strip is swiped, in tiles; it has room for five. */
 let swiped = 0;
+/** How far down the whole sheet still is (it opens from below the screen), and whether its tiles stand in a column. */
+let down = 0;
+let column = false;
 beforeEach(() => {
   swiped = 0;
+  down = 0;
+  column = false;
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(false);
   vi.stubGlobal('innerWidth', 5 * TILE);
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const at = this.matches('.photos-sheet__tile') ? [...this.parentElement!.children].indexOf(this) - swiped : 0;
-    return { left: at * TILE, right: (at + 1) * TILE, top: 500, bottom: 620 } as DOMRect;
+    const top = 500 + down;
+    if (!this.matches('.photos-sheet__tile')) return { left: 0, right: window.innerWidth, top, bottom: top + 120 } as DOMRect;
+    const at = [...this.parentElement!.children].indexOf(this) - swiped;
+    if (column) return { left: 0, right: TILE, top: top + at * 120, bottom: top + (at + 1) * 120 } as DOMRect;
+    const left = at * TILE - this.parentElement!.scrollLeft;
+    return { left, right: left + TILE, top, bottom: top + 120 } as DOMRect;
   });
 });
 afterEach(() => {
@@ -73,15 +82,50 @@ describe('two whole photos at a time', () => {
     expect(asked()).toEqual([1, 2, 11, 12]);
   });
 
-  it('one far off the screen is not asked for until it is swiped near, as before', () => {
-    open(photos(70));
+  /** Lets every photo asked for come, until no more is asked for; how many that were. */
+  const allCome = () => {
     for (let n = 1; asked().includes(n); n++) comes(n);
-    const near = asked().length;
-    expect(near).toBeGreaterThan(40);
-    expect(near).toBeLessThan(70);
+    return asked().length;
+  };
+
+  it('one more than 600 px along the strip is not asked for until it is swiped near', () => {
+    open(photos(60));
+    // five on the screen, and eight that begin within 600 px of it
+    expect(allCome()).toBe(13);
     swiped = 40;
     fireEvent.scroll(tiles()[0]!.parentElement!);
-    expect(asked()).toHaveLength(near + 2);
+    expect(asked().slice(13)).toEqual([41, 42]);
+  });
+
+  it('nor one more than 1200 px down the grid', () => {
+    column = true;
+    open(photos(60));
+    expect(allCome()).toBe(11);
+  });
+
+  it('a window made wider asks for those it now shows', () => {
+    open(photos(60));
+    expect(allCome()).toBe(13);
+    vi.stubGlobal('innerWidth', 30 * TILE);
+    fireEvent(window, new Event('resize'));
+    expect(asked().slice(13)).toEqual([14, 15]);
+  });
+
+  it('the photo in use far along: those around it first, though the sheet is still below the screen', () => {
+    down = 768;
+    open(photos(14).map((p, i) => ({ ...p, primary: i === 11 })));
+    expect(asked()).toEqual([8, 9]);
+  });
+
+  it('opening from far below, on a tall screen, they are asked for all the same', () => {
+    down = 2160;
+    open(photos(9));
+    expect(asked()).toEqual([1, 2]);
+  });
+
+  it('one that has its place is not left to the browser to put off', () => {
+    open(photos(9));
+    expect(img(1).getAttribute('loading')).toBe('eager');
   });
 
   it('one that fails gives its place on; tried again, it waits its turn', () => {

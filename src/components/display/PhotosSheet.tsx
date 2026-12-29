@@ -7,6 +7,7 @@ import { useBackToClose } from '../../hooks/useBackToClose';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
 import { useRetryOnReturn } from '../../hooks/useRetryOnReturn';
 import { useProductPhotos } from '../../hooks/useProductPhotos';
+import { useTilePlaces } from '../../hooks/useTilePlaces';
 import type { LocalFigure } from '../../local/figures';
 import { pictureSizes } from '../../config/serverFeatures';
 import { sizeFor, TILE_PX, type SizedPicture } from '../../media/sizes';
@@ -172,6 +173,14 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
     onAim?.(photo);
   };
   const tiles = useRef(new Map<string, HTMLElement>());
+  // TAP-FIRST: whole photos a few at a time, and none beside one that was tapped; small copies as the browser likes
+  const isWhole = (photo: SizedPicture) => tileOf(photo) === photo.url;
+  const hasPlace = useTilePlaces(
+    list.map((photo) => ({ url: photo.url, whole: isWhole(photo), settled: loaded.has(photo.url) || images.broken(photo.url) })),
+    picked,
+    (url) => tiles.current.get(url),
+  );
+  const mayLoad = (photo: SizedPicture) => !isWhole(photo) || loaded.has(photo.url) || hasPlace(photo.url);
   useEffect(() => {
     if (picked !== undefined) tiles.current.get(picked)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [picked]);
@@ -339,7 +348,7 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
                         </svg>
                         Couldn't load
                       </span>
-                    ) : (
+                    ) : !mayLoad(photo) ? null : (
                       <img
                         ref={(el: HTMLImageElement | null) => {
                           // one the browser already has fires no load this listener hears
@@ -347,7 +356,7 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
                         }}
                         src={tileOf(photo)}
                         alt=""
-                        loading="lazy"
+                        loading={isWhole(photo) ? 'eager' : 'lazy'}
                         crossOrigin="anonymous"
                         onLoad={() => drawn(photo.url)}
                         onError={() => tileFailed(photo)}

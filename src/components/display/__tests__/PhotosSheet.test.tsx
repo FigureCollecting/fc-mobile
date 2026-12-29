@@ -127,7 +127,11 @@ describe('PhotosSheet', () => {
     expect(screen.getByRole('dialog', { name: 'Photos' })).toBeInTheDocument();
     expect(tiles().map((t) => t.getAttribute('aria-label'))).toEqual(['Photo 1 of 3, the default, in use', 'Photo 2 of 3', 'Photo 3 of 3']);
     expect(screen.getByText('3 photos')).toBeInTheDocument();
-    expect(tiles().map((t) => t.querySelector('img')?.getAttribute('src'))).toEqual([url('a'), url('b'), url('c')]);
+    // whole photos, two at a time (photosSheetPlaces.test.tsx)
+    const srcs = () => tiles().map((t) => t.querySelector('img')?.getAttribute('src'));
+    expect(srcs()).toEqual([url('a'), url('b'), undefined]);
+    fireEvent.load(tiles()[0]!.querySelector('img')!);
+    expect(srcs()).toEqual([url('a'), url('b'), url('c')]);
   });
 
   it('marks the chosen photo as the one in use, not the default', () => {
@@ -365,6 +369,8 @@ describe('PhotosSheet', () => {
         await flush();
       };
       const fail = (i: number) => fireEvent.error(tiles()[i]!.querySelector('img')!);
+      /** The first photo and the third stand: the second has a place each time it is tried again (whole photos load two at a time). */
+      const othersStand = () => [0, 2].forEach((i) => fireEvent.load(tiles()[i]!.querySelector('img')!));
 
       it('a confirmed return tries every failed tile once, the sheet still open; a loaded one is left alone', async () => {
         photosOf.data = { photos: COLOURED, refreshFailed: false };
@@ -424,6 +430,7 @@ describe('PhotosSheet', () => {
       it('a tile whose retry failed is tried again on the next confirmed return, even 2 s later (no time window swallows it)', async () => {
         photosOf.data = { photos: COLOURED, refreshFailed: false };
         open();
+        othersStand();
         fail(1);
         await online();
         expect(stateOf(tiles()[1]!)).toBe('loading');
@@ -438,6 +445,7 @@ describe('PhotosSheet', () => {
         expect(AUTO_RETRIES).toBe(2);
         photosOf.data = { photos: COLOURED, refreshFailed: false };
         open();
+        othersStand();
         fail(1);
         for (let i = 0; i < AUTO_RETRIES; i++) {
           await later(1_000);
@@ -462,6 +470,7 @@ describe('PhotosSheet', () => {
       it('a tile that loads ends its episode: it may be retried twice again after a later failure', async () => {
         photosOf.data = { photos: COLOURED, refreshFailed: false };
         open();
+        othersStand();
         fail(1);
         await online();
         fail(1);

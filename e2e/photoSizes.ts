@@ -24,6 +24,8 @@ export interface PictureServer {
   /** Held answers: a request it matches waits for `release`. */
   hold: RegExp | undefined;
   release: () => void;
+  /** Answers one held request (named as in `asked`); the others stay held. */
+  releaseOne: (name: string) => void;
 }
 
 const HEADERS = { 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin', 'cache-control': 'public, max-age=31536000, immutable' };
@@ -32,7 +34,7 @@ const HEADERS = { 'access-control-allow-origin': '*', 'cross-origin-resource-pol
 const nameOf = (url: string): string => new URL(url).pathname.replace(/^\/d\/(.)\1*/, '$1');
 
 export async function pictureServer(context: BrowserContext, photo: Photo, switchedOn = true): Promise<PictureServer> {
-  let held: (() => void)[] = [];
+  let held: { name: string; go: () => void }[] = [];
   const server: PictureServer = {
     asked: [],
     sizes: true,
@@ -41,8 +43,12 @@ export async function pictureServer(context: BrowserContext, photo: Photo, switc
     hold: undefined,
     release: () => {
       server.hold = undefined;
-      for (const go of held) go();
+      for (const { go } of held) go();
       held = [];
+    },
+    releaseOne: (name) => {
+      for (const h of held.filter((x) => x.name === name)) h.go();
+      held = held.filter((x) => x.name !== name);
     },
   };
   await context.route('**/features.json', (route) => (server.up ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ signOutEverywhere: false, pictureSizes: server.switchedOn }) }) : route.abort('internetdisconnected')));
@@ -50,7 +56,7 @@ export async function pictureServer(context: BrowserContext, photo: Photo, switc
     if (!server.up) return route.abort('internetdisconnected');
     const name = nameOf(route.request().url());
     server.asked.push(name);
-    if (server.hold?.test(name) === true) await new Promise<void>((go) => held.push(go));
+    if (server.hold?.test(name) === true) await new Promise<void>((go) => held.push({ name, go }));
     const size = /\/(\d+)$/.exec(name)?.[1];
     if (size !== undefined && !server.sizes) return route.fulfill({ status: 404, contentType: 'text/plain', body: 'no such size', headers: HEADERS });
     const { width, height } = size === undefined ? photo : scaled(photo, Number(size));

@@ -346,7 +346,7 @@ describe('FigureViewer (Display D)', () => {
       Object.defineProperty(img, 'naturalHeight', { value: naturalHeight });
       return img;
     };
-    const slideOf = (width: number, height: number) => ({ width, height, calculateSize: vi.fn(), zoomAndPanToInitial: vi.fn(), applyCurrentZoomPan: vi.fn(), updateContentSize: vi.fn() });
+    const slideOf = (width: number, height: number) => ({ width, height, panAreaSize: { x: 352, y: 701 }, zoomLevels: { update: vi.fn() }, calculateSize: vi.fn(), zoomAndPanToInitial: vi.fn(), applyCurrentZoomPan: vi.fn(), updateContentSize: vi.fn() });
     const contentOf = (element: HTMLElement | undefined, width: number, height: number) => ({ element, width, height, data: { width, height } });
 
     it('a photo of another shape than the app guessed for it is laid out in the photo\'s own: the slide, its content and its data take the natural size, and the slide is sized again', () => {
@@ -368,6 +368,12 @@ describe('FigureViewer (Display D)', () => {
       // within a tenth of a percent is the same shape (a rounded size)
       const rounded = contentOf(picture(1101, 1600), 550, 800);
       fitSlideToPicture(rounded, slide);
+      expect([slide.width, slide.height]).toEqual([550, 800]);
+      expect(slide.zoomAndPanToInitial).not.toHaveBeenCalled();
+      // ZOOM-23X: its own pixels are noted, for how deep it zooms
+      expect(rounded.data).toMatchObject({ pixels: 1101 });
+      // in the room it was laid out in, which is not measured again
+      expect(slide.zoomLevels.update.mock.calls).toEqual([[550, 800, slide.panAreaSize]]);
       expect(slide.calculateSize).not.toHaveBeenCalled();
     });
 
@@ -764,7 +770,7 @@ describe('FigureViewer: the photos chip', () => {
       const guess = FIXTURE_META[FIXTURE_FIGURES[0]!._id]!;
       const guessed = await pickThird(`${guess.width * 8}x${guess.height * 8}`);
       expect([guessed.slide().width, guessed.slide().height]).toEqual([guess.width, guess.height]);
-      const slideLike = { width: 600, height: 800, calculateSize: vi.fn(), zoomAndPanToInitial: vi.fn(), applyCurrentZoomPan: vi.fn(), updateContentSize: vi.fn() };
+      const slideLike = { width: 600, height: 800, panAreaSize: { x: 352, y: 701 }, zoomLevels: { update: vi.fn() }, calculateSize: vi.fn(), zoomAndPanToInitial: vi.fn(), applyCurrentZoomPan: vi.fn(), updateContentSize: vi.fn() };
       const copy = document.createElement('img');
       Object.defineProperty(copy, 'naturalWidth', { value: 512 });
       Object.defineProperty(copy, 'naturalHeight', { value: 341 });

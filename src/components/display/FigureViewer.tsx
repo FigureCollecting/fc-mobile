@@ -3,6 +3,7 @@ import { createPortal } from 'preact/compat';
 import { motion } from 'framer-motion';
 import type { Figure } from '@figurecollecting/fc-shared';
 import type PhotoSwipe from 'photoswipe';
+import type { PhotoSwipeOptions } from 'photoswipe';
 import { getDisplayMeta } from './displayMeta';
 import { FigureDetailContent, useCopiesAction } from './FigureDetailContent';
 import { FigureRail, readySections } from './figureSections';
@@ -50,16 +51,42 @@ function sheetPeekPx(sheet: HTMLElement | null): number {
 /** Within a tenth of a percent: a rounded size is the same shape. */
 const sameShape = (a: Size, b: Size): boolean => Math.abs(a.width / a.height / (b.width / b.height) - 1) <= 0.001;
 
+/**
+ * ZOOM-23X: how far the viewer zooms, against the picture as it stands whole, the same for every photo. PhotoSwipe's plain numbers
+ * count from the slide's declared size: a 4000 px wide photo went to 23 times the whole picture at one tap, a 3:4 one to 3.4.
+ * One step (the zoom control, a double-tap) 2.5 times; the furthest 6.8 times, or the photo's own pixels at the screen's density
+ * where those are more.
+ */
+const ZOOM_STEP = 2.5;
+const ZOOM_MOST = 6.8;
+/** A small picture stops sooner: no pixel of it is drawn larger than this many CSS px (a small 3:4 one counts as its declared 600 x 800, as before). */
+const ZOOM_BLUR = 4;
+export const VIEWER_ZOOM: Pick<PhotoSwipeOptions, 'initialZoomLevel' | 'secondaryZoomLevel' | 'maxZoomLevel'> = {
+  // uncropped always: the whole picture first
+  initialZoomLevel: 'fit',
+  secondaryZoomLevel: ({ fit }) => ZOOM_STEP * fit,
+  maxZoomLevel: ({ fit, elementSize, itemData }) => {
+    const { photo, pixels } = itemData as PictureContent['data'];
+    // its own pixels for each one of the size its slide declares
+    const own = (photo?.width ?? pixels ?? elementSize!.x) / elementSize!.x;
+    return Math.max(Math.min(ZOOM_MOST * fit, ZOOM_BLUR * Math.max(own, 1)), own / devicePixelRatio);
+  },
+};
+
 /** The parts of PhotoSwipe's slide content and slide the fit reads and sets (its types are not exported by path). */
 export interface PictureContent {
   element: HTMLElement | undefined;
   width: number;
   height: number;
-  data: { width?: number; height?: number; photo?: SizedPicture };
+  /** `pixels`: the width of the loaded picture, where its slide is laid out by a declared size of the same shape. */
+  data: { width?: number; height?: number; photo?: SizedPicture; pixels?: number };
 }
 export interface PictureSlide {
   width: number;
   height: number;
+  /** The room it is laid out in. */
+  panAreaSize: { x: number; y: number };
+  zoomLevels: { update(width: number, height: number, room: { x: number; y: number }): void };
   calculateSize(): void;
   zoomAndPanToInitial(): void;
   applyCurrentZoomPan(): void;
@@ -78,7 +105,15 @@ export function fitSlideToPicture(content: PictureContent, slide: PictureSlide):
   const img = content.element;
   if (!(img instanceof HTMLImageElement) || img.naturalWidth === 0 || img.naturalHeight === 0) return;
   const { naturalWidth: width, naturalHeight: height } = img;
-  if (sameShape({ width, height }, content)) return;
+  if (sameShape({ width, height }, content)) {
+    // ZOOM-23X: laid out right already; only how deep it zooms depends on its own pixels
+    if (width === content.width) return;
+    content.data.pixels = width;
+    // in the room it was laid out in. Not calculateSize: that measures the room anew, and with the Info sheet still rising the
+    // whole picture no longer counts as whole (PhotoSwipe compares exactly), so the first tap on the zoom control did nothing
+    slide.zoomLevels.update(slide.width, slide.height, slide.panAreaSize);
+    return;
+  }
   content.width = width;
   content.height = height;
   content.data.width = width;
@@ -217,6 +252,10 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
   // sheet dropped or rose for a frame between)
   useLayoutEffect(refit, [current]);
   const pswpRef = useRef<PhotoSwipe | null>(null);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  // what the slide in view was written from: its figure and its picture
+  const shownUrl = useRef<string | undefined>(undefined);
+  const shownFor = useRef<string | undefined>(undefined);
   const closingRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -284,10 +323,7 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
         bgOpacity: 0.96,
         pinchToClose: true,
         closeOnVerticalDrag: true,
-        // uncropped always — fit the whole image
-        initialZoomLevel: 'fit',
-        secondaryZoomLevel: 2,
-        maxZoomLevel: 4,
+        ...VIEWER_ZOOM,
         // the photo stands whole above the Info sheet (STRETCH-FIX), never under it
         // and left of the section rail: its width, its inset from the edge and a little air (SIDE-RAIL-1)
         // and above the Photos strip while that covers more (PHOTOS-FIT U3)
@@ -368,6 +404,11 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
       pswpRef.current = pswp;
       // the sheet may have opened before the gallery's code arrived (its chip and rail come with the Info sheet)
       holdForSheet(pswp, sheetOpenRef.current);
+      // VIEWER-EARLY-PICK: and a photo picked in it, or taken up by the figure: the slides are written from the figures as the
+      // viewer opened, so what the figure shows by now is put in by the effect that follows its photo
+      shownFor.current = figures[index]?._id;
+      shownUrl.current = figures[index]?.imageUrl;
+      setGalleryOpen(true);
     })();
 
     return () => {
@@ -394,17 +435,16 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
   // GALLERY-1: the photo behind the sheet follows a photo the figure takes up while the viewer is open ("Use for me" in the
   // Photos tab), and the photo picked in that tab while it is open: the slide that stands is rewritten and refreshed, no
   // other. The slides are written once at open otherwise.
-  const shownUrl = useRef<string | undefined>(undefined);
-  const shownFor = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!figure) return;
-    // the first look at a figure (the viewer's own, or a swipe to it) is what its slide is written from, the gallery loaded yet or not
+    const pswp = pswpRef.current;
+    // before the gallery opens there is no slide to follow the photo
+    if (!figure || !pswp) return;
+    // the first look at a figure (a swipe to it) is what its slide is written from
     const first = shownFor.current !== figure._id;
     const changed = shownUrl.current !== picture;
     shownFor.current = figure._id;
     shownUrl.current = picture;
-    const pswp = pswpRef.current;
-    if (first || !pswp) return;
+    if (first) return;
     const slides = pswp.options.dataSource as unknown[];
     const photo = aimed?.photo;
     if (changed) {
@@ -422,7 +462,7 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
     else pswp.refreshSlideContent(current);
     // the photo is what its address says
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [figure, current, picture, file]);
+  }, [figure, current, picture, file, galleryOpen]);
   // DESK1: a photo picked again after the large picture failed on it is tried again, as its tile in the sheet is. Aimed at the
   // address the slide already shows, nothing above changes, so the slide that says it cannot be loaded is made again here.
   const aim = (photo: SizedPicture | undefined) => {

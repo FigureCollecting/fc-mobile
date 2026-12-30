@@ -358,15 +358,16 @@ describe('measureCaseFigure', () => {
     expect(m.heightEstimated).toBe(true);
   });
 
-  describe("with the picture's alpha known (cut-out and masked art): packed by what it draws; a listed width wins over it (FIT1)", () => {
+  describe("with the picture's alpha known (cut-out and masked art): drawn at the listed height, packed by the wider of its label and what it draws", () => {
     // a picture as wide as it is tall, a third clear above the figure and a tenth on each side: at 200 mm the figure draws 240 mm wide
     const drawn = { top: 1 / 3, bottom: 0, left: 0.1, right: 0.1 };
     const square = { ...UNMATTED_META, aspect: 1 };
 
-    it('a label narrower than the figure draws (the real cut-outs: Madoka 86 mm labelled, 155 mm drawn): the label wins, the figure drawn smaller to fit it (FIT1)', () => {
+    it('a label narrower than the figure draws: the listed height, and room for all it draws', () => {
       const m = measureCaseFigure(fig({ dimensions: { heightMm: 200, widthMm: 120 } }), 0, square, drawn);
-      expect(m.widthMm).toBe(120);
-      expect(m.heightMm).toBeCloseTo(100, 9);
+      expect(m.widthMm).toBeCloseTo(240, 9);
+      expect(m.heightMm).toBe(200);
+      expect(m.widthBasis).toBe('picture');
     });
 
     it('a label wider than the figure draws: the label (its base, its pose), the figure at its listed height', () => {
@@ -395,24 +396,57 @@ describe('measureCaseFigure', () => {
     });
   });
 
-  // FIT1 (Ross 10-19): a LISTED width wins over the photo. The cut-out is scaled uniformly to fit inside the listed box (no
-  // stretch: the binding dimension decides), where it was drawn as wide as its photo said when that was wider than the
-  // listing (Kato Megumi a8df0a43: listed H360 W227, drawn 280 wide). A mismatch over 15 % between the photo's width at the
-  // figure's height and the listed width is flagged (photoFit), on both sides.
-  describe('FIT1: a listed width wins over the photo; a mismatch over 15 % is flagged', () => {
+  // SZ1-FIT (12-29, replacing FIT1's shrinking to the listed width): a LISTED height is the height drawn (photoFit's
+  // drawnHeight). Only a picture over twice the listed footprint's diagonal is scaled down, uniformly, to the listed width. A
+  // mismatch over 15 % between the photo's width at the figure's height and the listed width is flagged (photoFit), on both sides.
+  describe('SZ1-FIT: a listed height is the height drawn; a mismatch over 15 % is flagged', () => {
     const none = { top: 0, bottom: 0, left: 0, right: 0 };
     /** A picture whose figure fills it, wide enough to draw `mm` wide at `at` mm tall. */
     const drawing = (mm: number, at: number) => ({ ...UNMATTED_META, aspect: mm / at });
 
-    it('Kato Megumi (listed H360 W227, her photo 280 wide at 360): drawn 227 wide, 23 % less tall, uniformly; flagged 23 % wider', () => {
+    it('Kato Megumi (listed H360 W227, her photo 280 wide at 360): 360 tall and 280 wide; flagged 23 % wider', () => {
       const m = measureCaseFigure(fig({ dimensions: { heightMm: 360, widthMm: 227 } }), 0, drawing(280, 360), none);
-      expect(m.widthMm).toBe(227);
-      expect(m.heightMm).toBeCloseTo((360 * 227) / 280, 9);
-      // not stretched: the picture keeps its shape at the new height
-      expect(m.billboardWidthMm / m.heightMm).toBeCloseTo(280 / 360, 9);
-      expect(m.billboardWidthMm).toBeCloseTo(227, 9);
+      expect(m.heightMm).toBe(360);
+      expect(m.widthMm).toBeCloseTo(280, 9);
+      expect(m.billboardWidthMm).toBeCloseTo(280, 9);
+      expect(m.widthBasis).toBe('picture');
       expect(m.photoFit).toEqual({ dir: 'wider', pct: 23 });
       expect(m.heightEstimated).toBe(false);
+    });
+
+    it('far wider than listed but under the limit (158 x 53, the photo 106 wide): 158 tall, 106 mm of shelf', () => {
+      const m = measureCaseFigure(fig({ dimensions: { heightMm: 158, widthMm: 53 } }), 0, drawing(106, 158), none);
+      expect(m.heightMm).toBe(158);
+      expect(m.widthMm).toBeCloseTo(106, 9);
+    });
+
+    it('over twice the diagonal of the listed footprint (30 x 40: over 100): drawn to the listed width, not stretched, and the flag says so', () => {
+      const listed = fig({ dimensions: { heightMm: 200, widthMm: 30, depthMm: 40 } });
+      const under = measureCaseFigure(listed, 0, drawing(99, 200), none);
+      expect([under.heightMm, under.photoFit]).toEqual([200, { dir: 'wider', pct: 230 }]);
+      const over = measureCaseFigure(listed, 0, drawing(101, 200), none);
+      expect(over.heightMm).toBeCloseTo((200 * 30) / 101, 9);
+      expect(over.widthMm).toBe(30);
+      expect(over.billboardWidthMm / over.heightMm).toBeCloseTo(101 / 200, 9);
+      expect(over.widthBasis).toBe('labeled');
+      expect(over.photoFit).toEqual({ dir: 'wider', pct: 237, by: 'width' });
+    });
+
+    it('without a listed depth the limit takes it as 0.65 of the width', () => {
+      const limit = 2 * Math.hypot(100, 65);
+      const at = (photo: number) => measureCaseFigure(fig({ dimensions: { heightMm: 200, widthMm: 100 } }), 0, drawing(photo, 200), none);
+      expect(at(limit - 0.5).heightMm).toBe(200);
+      expect(at(limit + 0.5).heightMm).toBeCloseTo((200 * 100) / (limit + 0.5), 9);
+    });
+
+    it.each([
+      ['206 x 187 x 227, the photo 158 wide', { heightMm: 206, widthMm: 187, depthMm: 227 }, 158],
+      ['274 x 331 x 331, the photo 277 wide', { heightMm: 274, widthMm: 331, depthMm: 331 }, 277],
+      ['346 x 184 x 357, the photo 171 wide', { heightMm: 346, widthMm: 184, depthMm: 357 }, 171],
+    ])('nothing grows: a photo narrower than every listed side stays at the listed height: %s', (_name, dimensions, photo) => {
+      const m = measureCaseFigure(fig({ dimensions }), 0, drawing(photo, dimensions.heightMm), none);
+      expect(m.heightMm).toBe(dimensions.heightMm);
+      expect(m.widthMm).toBe(dimensions.widthMm);
     });
 
     it('a photo narrower than the listing: drawn at the listed height (it binds), the width the label, flagged narrower', () => {
@@ -437,10 +471,10 @@ describe('measureCaseFigure', () => {
       expect(measureCaseFigure(fig({ dimensions: { heightMm: 360, widthMm: 200 } }), 0, drawing(230, 360), none).photoFit).toBeUndefined();
     });
 
-    it('a photo a little wider than the listing (under 15 %) is still drawn to the listing, unflagged', () => {
+    it('a photo a little wider than the listing (under 15 %): the listed height, unflagged, packed as wide as it draws', () => {
       const m = measureCaseFigure(fig({ dimensions: { heightMm: 360, widthMm: 227 } }), 0, drawing(250, 360), none);
-      expect(m.widthMm).toBe(227);
-      expect(m.heightMm).toBeCloseTo((360 * 227) / 250, 9);
+      expect(m.widthMm).toBeCloseTo(250, 9);
+      expect(m.heightMm).toBe(360);
       expect(m.photoFit).toBeUndefined();
     });
 

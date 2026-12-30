@@ -19,7 +19,7 @@ import type { CabinetProfile } from './cabinetProfile';
 import { TALL_ON_OPENED_TOPS, TALL_SHELF_REMOVAL_DEFAULT, baseDepth, type BaseDepth } from './caseInterim';
 import type { FigureDisplayMeta } from './displayMeta';
 import { drawnWidthMm, type PictureMargins } from './figureArt';
-import { photoFitOf, type PhotoFit } from './photoFit';
+import { drawnHeight, photoFitOf, type PhotoFit } from './photoFit';
 import { DEPTH_WIDTH_RATIO, MAX_PLAUSIBLE_HEIGHT_MM, readListedSize, resolveDepthMm, resolveHeightMm, resolveLoneLength, resolveWidthCap } from './sizeResolution';
 
 /** Space left between neighbours on a surface. */
@@ -44,14 +44,17 @@ export interface CaseFigure {
   readonly widthBasis?: WidthBasis;
   /** The depth is Ross's ratio of the width, not a listed one (a listed depth that was too small to be real counts as none). */
   readonly depthFromWidth?: boolean;
-  /** FIT1: the photo's figure is over 15 % wider or narrower than the listed width (a listed height too, a read cut-out). */
+  /** The photo's figure is over 15 % wider or narrower than the listed width (a listed height too, a read cut-out). */
   readonly photoFit?: PhotoFit;
   /** Stood turned on its shelf (CASE-FB3b): widthMm and depthMm are its footprint's sides the other way round. */
   readonly turned?: boolean;
 }
 
-/** A labeled width; the picture's shape (no width labeled); capped at a labeled length, or at the scale's nominal height. */
-export type WidthBasis = 'labeled' | 'photo' | 'length' | 'scale';
+/**
+ * A labeled width; its picture, wider than the labeled width at the listed height (SZ1-FIT); the picture's shape (no width
+ * labeled); capped at a labeled length, or at the scale's nominal height.
+ */
+export type WidthBasis = 'labeled' | 'picture' | 'photo' | 'length' | 'scale';
 
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
@@ -88,24 +91,25 @@ export function measureCaseFigure(listing: Figure, index: number, meta: FigureDi
     heightMm = (heightMm * cap.capMm) / pictureWidth(heightMm);
     capped = true;
   }
-  // FIT1 (Ross 10-19): a listed width wins over the photo. The cut-out's figure is scaled uniformly (no stretch: the binding
-  // dimension decides) to fit inside the listed box: when it draws wider than the listing at this height, the height follows
-  // the width down. It never grows to a wider listing: a narrower photo stays at its height, the label the footprint. Only
-  // a read cut-out (the figure it draws, not the whole picture) says what the photo is, and only with the height listed
-  // is its width a fair test of the listing (at an estimated height it is a guess against a guess).
+  // SZ1-FIT (12-29): a listed height is the height drawn, and the shelf holds the wider of the label and the picture; only a
+  // picture that cannot be the figure alone follows the listed width down, uniformly (drawnHeight). Nothing grows: a narrower
+  // photo stays at its height, the label the footprint. Only a read cut-out (the figure it draws, not the whole picture) says
+  // what the photo is, and only with the height listed is its width a fair test of the listing (at an estimated height it is a
+  // guess against a guess, and the listed width wins).
   let photoFit: PhotoFit | undefined;
   if (drawn && hasLabelledWidth) {
     const photoWidth = pictureWidth(heightMm);
-    if (positive(photoWidth)) {
-      if (!heightEstimated) photoFit = photoFitOf(photoWidth, labelledWidth);
-      if (photoWidth > labelledWidth) heightMm = (heightMm * labelledWidth) / photoWidth;
-    }
+    const fit = drawnHeight({ heightMm, heightEstimated, photoWidthMm: photoWidth, widthMm: labelledWidth, depthMm: figure.dimensions?.depthMm });
+    const flag = heightEstimated || !positive(photoWidth) ? undefined : photoFitOf(photoWidth, labelledWidth);
+    photoFit = flag && fit.by === 'width' ? { ...flag, by: 'width' } : flag;
+    heightMm = fit.heightMm;
   }
   const billboardWidthMm = meta.aspect * heightMm;
   const drawnWidth = drawn ? drawnWidthMm(heightMm, meta.aspect, drawn) : 0;
   // (a height derived from the listed width draws the picture exactly that wide: float noise must not read as a wider picture)
-  const widthMm = hasLabelledWidth ? (drawnWidth > labelledWidth * (1 + 1e-9) ? drawnWidth : labelledWidth) : positive(drawnWidth) ? drawnWidth : billboardWidthMm;
-  const widthBasis: WidthBasis = read.placed === 'lying' ? 'length' : hasLabelledWidth ? 'labeled' : lone ? (lone.longest === 'width' ? 'length' : 'photo') : cap && capped ? cap.basis : 'photo';
+  const pictureWider = hasLabelledWidth && drawnWidth > labelledWidth * (1 + 1e-9);
+  const widthMm = pictureWider ? drawnWidth : hasLabelledWidth ? labelledWidth : positive(drawnWidth) ? drawnWidth : billboardWidthMm;
+  const widthBasis: WidthBasis = read.placed === 'lying' ? 'length' : pictureWider ? 'picture' : hasLabelledWidth ? 'labeled' : lone ? (lone.longest === 'width' ? 'length' : 'photo') : cap && capped ? cap.basis : 'photo';
   const labelledDepth = figure.dimensions?.depthMm;
   // a capped width gives a depth in Ross's ratio of its own, not of the picture's
   const depthMm = !positive(labelledDepth) && cap && capped
@@ -369,7 +373,8 @@ const mm = (v: number): string => `${Math.round(v * 10) / 10} mm`;
 
 /**
  * CASE-FB3b: what the "does not fit" list says of a violator: its reason, the measure that is over, where the measure
- * comes from (labeled, the picture's shape, a scale or a length that caps it), and the most any place of the pattern takes.
+ * comes from (labeled, its picture where that is wider than the label, the picture's shape, a scale or a length that caps
+ * it), and the most any place of the pattern takes.
  */
 export function describeViolator(v: Violator, pattern: readonly CabinetProfile[], ceilingMm: number = CEILING_DEFAULT_MM, shelfRemoval: boolean = TALL_SHELF_REMOVAL_DEFAULT): string {
   const { item } = v;
@@ -383,7 +388,15 @@ export function describeViolator(v: Violator, pattern: readonly CabinetProfile[]
   if (reason === 'too-wide') {
     const basis = item.widthBasis ?? 'labeled';
     const how =
-      basis === 'labeled' ? ', labeled' : basis === 'photo' ? " from the photo's shape, no labeled width" : basis === 'length' ? ', capped at its labeled length' : " capped at its scale's height";
+      basis === 'labeled'
+        ? ', labeled'
+        : basis === 'picture'
+          ? ` in its picture at the listed height, labeled ${mm(item.figure.dimensions!.widthMm!)}`
+          : basis === 'photo'
+            ? " from the photo's shape, no labeled width"
+            : basis === 'length'
+              ? ', capped at its labeled length'
+              : " capped at its scale's height";
     return `too wide: ${mm(item.widthMm)}${how}; ${limit('the widest place takes')}`;
   }
   const how = item.depthFromWidth ?? !positive(item.figure.dimensions?.depthMm) ? ' estimated from its width' : ', labeled';

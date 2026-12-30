@@ -193,6 +193,13 @@ describe('what the list says', () => {
     expect(listed(fig('Labeled', { heightMm: 200, widthMm: 520, depthMm: 100 }), 1)).toBe('too wide: 520 mm, labeled; the widest place takes 450 mm');
   });
 
+  it('too wide, its picture wider than the label: the picture is the measure, the label beside it', () => {
+    // 300 tall, 316 listed wide, the read cut-out 510 wide at that height
+    const f = fig('Wide cape', { heightMm: 300, widthMm: 316, depthMm: 304 });
+    const r = packCabinets([measureCaseFigure(f, 0, meta(510 / 300), { top: 0, bottom: 0, left: 0, right: 0 })], pattern);
+    expect(r.violators.map((v) => describeViolator(v, pattern))).toEqual(['too wide: 510 mm in its picture at the listed height, labeled 316 mm; the widest place takes 450 mm']);
+  });
+
   it('too tall: an estimate says what it was estimated from', () => {
     // the tallest place is a tier: the cabinet floor to the top's underside with all four glass shelves out, 1772 - 421 mm
     expect(listed(fig('Estimated tall', {}, '1/1'), 0.3)).toBe('too tall: 1600 mm estimated from its 1/1 scale; the most any place takes is 1351 mm');

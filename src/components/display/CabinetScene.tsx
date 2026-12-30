@@ -615,7 +615,8 @@ function pictureMargins(art: FigureArt, alpha: ReadonlyMap<string, AlphaMargins>
 
 /** SIZE-BASIS-1: which of a packed figure's height and width is an estimate (sizeBasis.ts says the same of a figure): '' when neither. */
 function sizeEstimated(item: CaseFigure): '' | 'height' | 'width' | 'both' {
-  const width = (item.widthBasis ?? 'labeled') !== 'labeled';
+  // (a picture wider than the label at the listed height is no estimate: height and width are listed)
+  const width = !['labeled', 'picture'].includes(item.widthBasis ?? 'labeled');
   return item.heightEstimated ? (width ? 'both' : 'height') : width ? 'width' : '';
 }
 
@@ -1099,8 +1100,8 @@ export function CabinetScene({
   });
   const basis = settle.basis;
 
-  // each figure is measured by what the case draws for it: its listed size when it has one (a cut-out wider than its listed
-  // width is drawn smaller to fit it, FIT1), else what its cut-out draws at true scale (by the basis: before the first layout
+  // each figure is measured by what the case draws for it: its listed height when it has one (and the wider of its listed
+  // width and what its cut-out draws, SZ1-FIT), else what its cut-out draws at true scale (by the basis: before the first layout
   // nothing is measured, so nothing is drawn twice)
   const measured = useMemo(
     () =>

@@ -133,7 +133,8 @@ describe('useProductPhotos', () => {
       const { result, unmount } = renderHook(() => useProductPhotos(headOf(0)), { wrapper: queryWrapper() });
       await waitFor(() => expect(result.current.data).toBeDefined());
       seen[what] = result.current.data!.none === true;
-      unmount();    }
+      unmount();
+    }
     expect(seen).toEqual({ 'merged into one with a photo': false, 'merged into one without': true, 'an address not allowed': false, 'an empty address': false, 'listed with no photo': true });
   });
 

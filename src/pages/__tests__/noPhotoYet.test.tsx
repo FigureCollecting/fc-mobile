@@ -4,6 +4,7 @@
 // drawn from the image sync, which cannot tell.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, renderHook, waitFor } from '@testing-library/preact';
+import { QueryClient } from '@tanstack/react-query';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { create } from '@bufbuild/protobuf';
 import { GetProductImagesResponseSchema } from '@figurecollecting/fc-api-contract';
@@ -13,10 +14,11 @@ vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
 import { Collection } from '../Collection';
 import { FigureDetail } from '../FigureDetail';
 import { flushAll, renderWithProviders } from '../../test/testUtils';
-import { localRig, type LocalRig } from '../../local/__tests__/localHarness';
+import { localRig, queryWrapper, type LocalRig } from '../../local/__tests__/localHarness';
 import { seedFigures } from '../../local/__tests__/seedFigures';
 import { localSession } from '../../local/session';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
+import { useProductPhotos } from '../../hooks/useProductPhotos';
 import { headOf } from '../../sync/__tests__/engineSupport';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
 
@@ -90,6 +92,43 @@ describe('on the figure page', () => {
     await waitFor(() => expect(plate()).not.toBeNull());
     expect(plate()).not.toHaveTextContent(WORDS);
   });
+
+  describe('its list asked minutes before, by the viewer, had none and is kept', () => {
+    const openLater = async (prepare: (r: LocalRig) => void) => {
+      // kept as the app's own client keeps an answer nobody shows (the test helper's drops it at once)
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 5 * 60_000, networkMode: 'always' } } });
+      const r = await localRig();
+      serve(r, {});
+      await seedFigures(r, [{ title: 'F0' }]);
+      const { result, unmount } = renderHook(() => useProductPhotos(headOf(0)), { wrapper: queryWrapper(client) });
+      await waitFor(() => expect(result.current.data?.none).toBe(true));
+      unmount();
+      const calls = r.clients.getProductImages.mock.calls.length;
+      prepare(r);
+      renderWithProviders(<FigureDetail />, { initialPath: `/figure/${headOf(0)}`, queryClient: client });
+      // the page's picture has a question of its own
+      await waitFor(() => expect(r.clients.getProductImages.mock.calls.length).toBe(calls + 1));
+    };
+
+    it('the page is told of a photo since, which fails to load: the name only', async () => {
+      await openLater((r) => serve(r, { [headOf(0)]: [image('a')] }));
+      await waitFor(() => expect(document.querySelector('.figure-detail__hero img')).not.toBeNull());
+      fireEvent.error(document.querySelector('.figure-detail__hero img')!);
+      await waitFor(() => expect(plate()).not.toBeNull());
+      expect(plate()).not.toHaveTextContent(WORDS);
+    });
+
+    it('the question for its picture is still open: the name only', async () => {
+      await openLater((r) => void r.clients.getProductImages.mockImplementation(() => new Promise(() => {})));
+      await act(() => new Promise((go) => setTimeout(go, 200)));
+      expect(plate()).toHaveTextContent('F0');
+      expect(plate()).not.toHaveTextContent(WORDS);
+    });
+
+    it('its picture asked for, and none as well: said', async () => {
+      await openLater(() => {});
+      await waitFor(() => expect(plate()).toHaveTextContent(`F0${WORDS}`));
+    });  });
 });
 
 it('the case says nothing of it: its plate has the name only', async () => {

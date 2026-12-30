@@ -80,7 +80,8 @@ export function FigureDetail() {
   const phase = useAuthPhase();
   const { data: figure, isLoading, isError } = useFigure(params?.id);
   const image = useProductImage(figure?.local.headId);
-  const noPhoto = useProductPhotos(figure?.local.headId).data?.none === true;
+  // both of the page's answers have none: the list's is kept for minutes, and may be older than the picture's
+  const noPhoto = useProductPhotos(figure?.local.headId).data?.none === true && image.data === null;
   const headline = figure?.local.price;
   const price = shownHeadline(headline, usePriceClock(headline === undefined ? [] : [headline.freshUntil]));
   // An image that fails to load is drawn as the plate (ADDR-1), never a blank box.

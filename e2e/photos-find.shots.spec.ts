@@ -215,7 +215,7 @@ test('at the strip, "Use for me" keeps the photo tapped (the picture behind it f
   if (narrow) await atRest(page.locator('.figure-viewer-sheet'));
   await tap(page, page.getByRole('button', { name: '5 photos', exact: true }));
   await atRest(sheet);
-  await expect(tiles.nth(2)).toHaveAttribute('aria-label', /, in use$/);
+  await expect(tiles.nth(2)).toHaveAttribute('aria-label', /, in use, with a cut-out$/);
   await expect(sheet.getByRole('button', { name: 'Use for me' })).toBeDisabled();
 });
 
@@ -268,7 +268,7 @@ test('opened again with a later photo in use, the strip shows that photo', async
   await tap(page, chip);
   await atRest(sheet);
   await expect(sheet).toHaveAttribute('data-detent', 'peek');
-  await expect(tiles.nth(11)).toHaveAttribute('aria-label', /^Photo 12 of 14.*, in use$/);
+  await expect(tiles.nth(11)).toHaveAttribute('aria-label', /^Photo 12 of 14.*, in use, with a cut-out$/);
   const strip = await box(sheet.locator('.photos-sheet__grid'));
   const t = await box(tiles.nth(11));
   expect(t.x, 'photo 12 starts inside the strip').toBeGreaterThanOrEqual(strip.x - 0.5);

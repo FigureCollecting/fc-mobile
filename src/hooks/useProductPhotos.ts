@@ -17,6 +17,8 @@ import { fixturePhotos, getFixturePhotos, isFixtureMode } from '../dev-fixtures/
 export interface ProductPhotos {
   photos: CachedImage[];
   refreshFailed: boolean;
+  /** PHOTO-USABLE: the server was asked now and has no photo of the figure. Never said of a list that is only empty here. */
+  none?: true;
 }
 
 /** PHOTOS-FIND-1: at most this many pages of one figure's photos are read (the coordinator sends 50 to a page by default). */
@@ -27,9 +29,10 @@ const primaryFirst = (list: readonly CachedImage[]): CachedImage[] => [...list.f
 /**
  * PHOTOS-FIND-1: every page of one head's photos, up to PHOTO_PAGES_MAX. The coordinator answers under the head the spine
  * resolves, so a head merged into another comes back under that one: this head's own product when the answer has it, else the
- * one product the answer has, else none.
+ * one product the answer has, else none. `none` (PHOTO-USABLE): it sent no photo at all, not one that cannot be shown here,
+ * nor one under another head.
  */
-async function askPhotos(catalog: OnlineClients['catalog'], headId: string, signal: AbortSignal): Promise<ProductImage[]> {
+async function askPhotos(catalog: OnlineClients['catalog'], headId: string, signal: AbortSignal): Promise<{ sent: ProductImage[]; none: boolean }> {
   const byHead = new Map<string, ProductImage[]>();
   let pageToken = '';
   for (let page = 0; page < PHOTO_PAGES_MAX; page++) {
@@ -38,7 +41,8 @@ async function askPhotos(catalog: OnlineClients['catalog'], headId: string, sign
     pageToken = res.nextPageToken;
     if (pageToken === '') break;
   }
-  return byHead.get(headId) ?? (byHead.size === 1 ? [...byHead.values()][0]! : []);
+  const sent = byHead.get(headId) ?? (byHead.size === 1 ? [...byHead.values()][0]! : []);
+  return { sent, none: [...byHead.values()].every((images) => images.length === 0) };
 }
 
 export function useProductPhotos(headId: string | undefined) {
@@ -56,10 +60,13 @@ export function useProductPhotos(headId: string | undefined) {
       hearKeptSyncs(client);
       let list: CachedImage[];
       let refreshFailed = false;
+      let none = false;
       if (!reachable) list = (await recallImages(headId!)) ?? [];
       else {
         try {
-          list = toCachedImages(await askPhotos(session!.clients.catalog, headId!, signal));
+          const asked = await askPhotos(session!.clients.catalog, headId!, signal);
+          none = asked.none;
+          list = toCachedImages(asked.sent);
         } catch {
           // The server did not answer: the list the last sync kept stands, and the Photos tab says it could not refresh.
           list = (await recallImages(headId!)) ?? [];
@@ -77,7 +84,7 @@ export function useProductPhotos(headId: string | undefined) {
             return rest;
           }),
       );
-      return { photos, refreshFailed };
+      return none ? { photos, refreshFailed, none } : { photos, refreshFailed };
     },
     enabled: headId !== undefined && (fixture || (session !== undefined && phase === 'signed-in')),
     staleTime: 10 * 60_000,

@@ -164,6 +164,9 @@ async function imageLists(page: Page, failing: () => boolean): Promise<{ calls: 
           width: 550,
           height: 800,
           url: photo(head, n),
+          // PHOTO-USABLE: only a photo with a cut-out can be used. The sheet's own list (one head) names one for photo 3, made since
+          // the lists the case kept, which name none: the case has the photo as it is
+          ...(n === 3 && req.headIds.length === 1 ? { mask: { maskId: sha(`new:${head}`), contentType: 'image/png', url: `${MEDIA}/${sha(`new:${head}`)}` } } : {}),
           ...(n === 1 ? { mask: { maskId: maskOf(head).slice(MEDIA.length + 1), contentType: 'image/png', url: maskOf(head) }, bottomMarginFrac: 0.03 } : {}),
         },
       })),
@@ -267,7 +270,7 @@ async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void>
   if (SHOTS !== undefined) await page.screenshot({ path: `${SHOTS}/${name}.png`, scale: 'device', animations: 'disabled', caret: 'hide' });
 }
 
-test('a photo with no cut-out chosen in the Photos sheet stands in the case as it is, though the lists then answer 503', async ({ page, context }, testInfo) => {
+test('a photo chosen in the Photos sheet stands in the case as it is, though the lists then answer 503', async ({ page, context }, testInfo) => {
   test.setTimeout(420_000);
   let failing = false;
   const lists = await imageLists(page, () => failing);
@@ -290,11 +293,11 @@ test('a photo with no cut-out chosen in the Photos sheet stands in the case as i
   await atRest(sheet);
   const tiles = sheet.getByRole('button', { name: /^Photo \d/ });
   await expect(tiles).toHaveCount(3);
-  await expect(tiles.nth(0)).toHaveAttribute('aria-label', 'Photo 1 of 3, the default, in use');
+  await expect(tiles.nth(0)).toHaveAttribute('aria-label', 'Photo 1 of 3, the default, in use, with a cut-out');
 
-  // photo 3, the one with no cut-out; from now on no list is answered
+  // photo 3, whose cut-out only the sheet's list names; from now on no list is answered
   await tap(page, tiles.nth(2));
-  await expect(sheet.getByText('No cut-out yet: the case shows this photo as it is.')).toBeVisible();
+  await expect(sheet.getByText('Cut-out: yes')).toBeVisible();
   failing = true;
   await tap(page, sheet.getByRole('button', { name: 'Use for me' }));
   await expect(sheet).toHaveCount(0);

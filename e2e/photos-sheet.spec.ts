@@ -25,7 +25,7 @@ const FOLD8 = CASE_VIEWPORTS.filter((v) => v.name.startsWith('fold8'));
 const DUAL_PANE_MIN_WIDTH = 640;
 const PICTURE = readFileSync(new URL('../src/dev-fixtures/synthetic/clean/dark-angel.png', import.meta.url));
 const CHOICES_KEY = 'fc-photo-choices-v1:fixture-user';
-const B = `https://images.figurecollecting.com/d/${'b'.repeat(64)}`;
+const C = `https://images.figurecollecting.com/d/${'c'.repeat(64)}`;
 
 async function openCase(page: Page, size: { width: number; height: number }) {
   await page.addInitScript(() => {
@@ -103,7 +103,7 @@ for (const size of FOLD8) {
 
     const tiles = sheet.getByRole('button', { name: /^Photo \d/ });
     await expect(tiles).toHaveCount(3);
-    await expect(tiles.nth(0)).toHaveAttribute('aria-label', 'Photo 1 of 3, the default, in use');
+    await expect(tiles.nth(0)).toHaveAttribute('aria-label', 'Photo 1 of 3, the default, in use, with a cut-out');
     await expect(tiles.nth(0)).toHaveAttribute('data-state', 'loaded');
     for (let i = 0; i < 3; i++) {
       const t = (await tiles.nth(i).boundingBox())!;
@@ -112,23 +112,29 @@ for (const size of FOLD8) {
     const use = sheet.getByRole('button', { name: 'Use for me' });
     await expect(use).toBeDisabled();
 
+    // PHOTO-USABLE: one without a cut-out is looked at only, and says so where the button was
     await tap(page, tiles.nth(1));
     await expect(tiles.nth(1)).toHaveAttribute('aria-pressed', 'true');
+    await expect(use).toHaveCount(0);
+    await expect(sheet.getByText('No cut-out: view only')).toBeVisible();
+    await expect(sheet.getByText('Cut-out: none')).toBeVisible();
+
+    await tap(page, tiles.nth(2));
     await expect(use).toBeEnabled();
     expect((await use.boundingBox())!.height, 'Use for me is a target a finger takes').toBeGreaterThanOrEqual(44);
-    await expect(sheet.getByText('No cut-out yet: the case shows this photo as it is.')).toBeVisible();
+    await expect(sheet.getByText('Cut-out: yes')).toBeVisible();
 
     await tap(page, use);
     await expect(sheet).toHaveCount(0);
     const kept = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, string>, CHOICES_KEY);
-    expect(Object.values(kept)).toEqual([B]);
+    expect(Object.values(kept)).toEqual([C]);
 
     // reopened: the pick is the one in use, and Use for me has nothing to do
     await tap(page, photosTab(page));
     await expect(sheet).toBeVisible();
     // it slides up as it opens (PHOTOS-FIND-1: a sheet that slides): the finger goes where its X has come to rest
     await atRest(sheet);
-    await expect(tiles.nth(1)).toHaveAttribute('aria-label', 'Photo 2 of 3, in use');
+    await expect(tiles.nth(2)).toHaveAttribute('aria-label', 'Photo 3 of 3, in use, with a cut-out');
     await expect(sheet.getByRole('button', { name: 'Use for me' })).toBeDisabled();
     await tap(page, sheet.getByRole('button', { name: 'Close photos' }));
     await expect(sheet).toHaveCount(0);

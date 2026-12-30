@@ -54,7 +54,7 @@ test('on a narrow phone the head keeps one row, with the button and with the rea
   await page.setViewportSize({ width, height: 823 });
   await pictureServer(context, PHOTO, false);
   const { sheet, tiles } = await openPhotos(page, PHOTO, 5);
-  for (const [n, middle] of [[0, sheet.getByRole('button', { name: 'Use for me' })], [1, sheet.locator('.photos-sheet__why')]] as const) {
+  for (const [n, middle] of [[0, sheet.getByRole('button', { name: 'Use for me' })], [1, sheet.locator('.photos-sheet__why[role="status"]')]] as const) {
     await tapAt(page, tiles.nth(n));
     const boxes = [sheet.locator('.photos-sheet__titles'), sheet.getByRole('button', { name: 'Next photo' }), middle, sheet.getByRole('button', { name: 'Close photos' })];
     let right = 0;

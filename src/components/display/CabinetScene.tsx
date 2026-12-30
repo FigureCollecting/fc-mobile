@@ -587,8 +587,9 @@ function ArtBody({ art, name, noPhoto, hidden = false, asked = false, onBroken }
   }
   return (
     <div class="cab-figure__plate">
-      {noPhoto ? <span class="cab-figure__plate-name">{name}</span> : name}
+      {/* above the name: a cabinet's top board and the name plate cover the foot of a plate */}
       {noPhoto && <span class="cab-figure__none">No photo yet</span>}
+      {noPhoto ? <span class="cab-figure__plate-name">{name}</span> : name}
     </div>
   );
 }
@@ -2090,14 +2091,14 @@ const styles = `
     box-shadow: inset 0 0 0 calc(3px * var(--s, 1)) #b9b2a4;
   }
   .cabinet-scene .cab-figure__frame img { width: 100%; height: 100%; object-fit: contain; }
-  /* a long name gives way to the words under it, never the other way round */
+  /* a long name gives way to the words above it, never the other way round */
   .cabinet-scene .cab-figure__plate-name {
     min-height: 0;
     overflow: hidden;
   }
   .cabinet-scene .cab-figure__none {
     flex-shrink: 0;
-    margin-top: 0.4em;
+    margin-bottom: 0.3em;
     font-size: 0.8em;
     font-weight: 400;
     color: #c3c7d1;

@@ -270,7 +270,7 @@ async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void>
   if (SHOTS !== undefined) await page.screenshot({ path: `${SHOTS}/${name}.png`, scale: 'device', animations: 'disabled', caret: 'hide' });
 }
 
-test('a photo with no cut-out chosen in the Photos sheet stands in the case as it is, though the lists then answer 503', async ({ page, context }, testInfo) => {
+test('a photo chosen in the Photos sheet stands in the case as it is, though the lists then answer 503', async ({ page, context }, testInfo) => {
   test.setTimeout(420_000);
   let failing = false;
   const lists = await imageLists(page, () => failing);

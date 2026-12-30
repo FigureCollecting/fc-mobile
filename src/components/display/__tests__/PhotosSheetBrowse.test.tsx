@@ -542,16 +542,19 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     it('"Use for me" stands in the head, beside Next and the X, and keeps the photo picked at the strip', async () => {
       laidOut();
       const user = userEvent.setup();
-      // each with a cut-out: it is offered on those only (photosSheetUsable.test.tsx)
-      photosOf.data = { photos: FIVE.map((p) => ({ ...p, maskUrl: url('f') })), refreshFailed: false };
+      // with and without a cut-out in turn: it is offered on those with one only (photosSheetUsable.test.tsx)
+      photosOf.data = { photos: FIVE.map((p, i) => (i % 2 === 0 ? { ...p, maskUrl: url('f') } : p)), refreshFailed: false };
       const { onClose } = open();
-      const use = screen.getByRole('button', { name: 'Use for me' });
-      expect(head().contains(use)).toBe(true);
+      const use = () => screen.queryByRole('button', { name: 'Use for me' });
+      expect(head().contains(use())).toBe(true);
       expect(sheet().dataset.detent).toBe('peek');
-      expect(use).toBeDisabled();
-      await user.click(tiles()[2]!);
-      expect(use).toBeEnabled();
-      await user.click(use);
+      expect(use()).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: 'Next photo' }));
+      expect(use()).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Next photo' }));
+      expect(tiles()[2]).toHaveAttribute('aria-pressed', 'true');
+      expect(use()).toBeEnabled();
+      await user.click(use()!);
       const { readPhotoChoices } = await import('../../../media/photoChoice');
       expect(readPhotoChoices('user-a').get(HEAD)).toBe(url('c'));
       expect(onClose).toHaveBeenCalledTimes(1);

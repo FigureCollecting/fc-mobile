@@ -174,6 +174,40 @@ describe('the switch: only photos with a cut-out', () => {
     expect(labels()).toEqual(['Photo 1 of 2, the default, with a cut-out', 'Photo 2 of 2, with a cut-out']);
   });
 
+  it('turned off, it moves nothing: the photo in use, without a cut-out, is still the one shown', () => {
+    setPhotoChoice('user-a', HEAD, url('b'));
+    localStorage.setItem(USABLE_ONLY_KEY, '1');
+    const onAim = vi.fn();
+    open(onAim);
+    allUp();
+    fireEvent.click(filter());
+    expect(onAim).not.toHaveBeenCalledWith(expect.anything());
+    expect(tiles()[1]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('a default without a cut-out is still the default: none of the shorter list is called so', () => {
+    // the default comes second: the first of the list is not it either
+    photosOf.data = { photos: [photo('c', { maskUrl: url('f') }), photo('a', { primary: true }), photo('b')], refreshFailed: false };
+    setPhotoChoice('user-a', HEAD, url('b'));
+    localStorage.setItem(USABLE_ONLY_KEY, '1');
+    open();
+    expect(labels()).toEqual(['Photo 1 of 1, with a cut-out']);
+    fireEvent.click(tiles()[0]!);
+    expect(use()).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Back to default' })).toBeNull();
+  });
+
+  it('the photo looked at loses its cut-out while the sheet is open: it stays the one shown', () => {
+    localStorage.setItem(USABLE_ONLY_KEY, '1');
+    const { rerender } = render(<PhotosSheet figure={figure} open onClose={vi.fn()} />);
+    fireEvent.click(tiles()[1]!);
+    photosOf.data = { photos: MIXED.map((p) => (p.url === url('c') ? photo('c') : p)), refreshFailed: false };
+    rerender(<PhotosSheet figure={{ ...figure }} open onClose={vi.fn()} />);
+    expect(labels()).toHaveLength(1);
+    expect(tiles()[0]).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('status')).toHaveTextContent('No cut-out: view only');
+  });
+
   it('is remembered on this device', () => {
     open();
     allUp();
@@ -213,6 +247,45 @@ describe('the switch: only photos with a cut-out', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show every photo' }));
     expect(labels()).toHaveLength(2);
     expect(localStorage.getItem(USABLE_ONLY_KEY)).toBeNull();
+  });
+
+  it('the keyboard is never dropped: turned on with none to show it goes to "Show every photo", from there to the photo looked at', () => {
+    photosOf.data = { photos: [photo('a', { primary: true }), photo('b')], refreshFailed: false };
+    setPhotoChoice('user-a', HEAD, url('b'));
+    open();
+    allUp();
+    filter().focus();
+    fireEvent.click(filter());
+    const every = screen.getByRole('button', { name: 'Show every photo' });
+    expect(every).toHaveFocus();
+    fireEvent.click(every);
+    expect(tiles()[1]).toHaveFocus();
+    cleanup();
+    // opened with the switch on from before: its photos back, the sheet settles at the strip
+    localStorage.setItem(USABLE_ONLY_KEY, '1');
+    open();
+    screen.getByRole('button', { name: 'Show every photo' }).focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Show every photo' }));
+    expect(tiles()[1]).toHaveFocus();
+    cleanup();
+    // a switch that stays keeps it
+    photosOf.data = { photos: MIXED, refreshFailed: false };
+    open();
+    allUp();
+    filter().focus();
+    fireEvent.click(filter());
+    expect(filter()).toHaveFocus();
+  });
+
+  it('every text that may stand beside Previous and Next makes the room for all of them, unseen, unread and out of the keyboard\'s way', () => {
+    open();
+    const rooms = [...document.querySelectorAll<HTMLElement>('.photos-sheet__slot > .photos-sheet__width')];
+    expect(rooms.map((r) => r.dataset.words!.replace('\n', ' '))).toEqual(['Use for me', 'Back to default', 'No cut-out: view only', 'In use, no cut-out']);
+    for (const r of rooms) {
+      expect(r).toHaveAttribute('aria-hidden', 'true');
+      expect(r.tagName).toBe('SPAN');
+      expect(r.textContent).toBe('');
+    }
   });
 
   it('at the strip it is put away: the strip is the photos', () => {

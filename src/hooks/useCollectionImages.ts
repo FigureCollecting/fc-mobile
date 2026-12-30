@@ -53,7 +53,7 @@ import { useCallback, useEffect, useRef } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import { localSession } from '../local/session';
 import { useAuthPhase, useSnapshot, type Snapshot } from '../local/useLocal';
-import { fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, lastSync, readImageLists, syncKeptImages, syncMark, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
+import { fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, lastSync, lastWithoutPhoto, readImageLists, syncKeptImages, syncMark, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
 import { whileLoading } from '../media/imageLoading';
 import { usePhotoChoices, type PhotoChoices } from '../media/photoChoice';
 import { answersFromKept, dropImageAnswers, duringOwnSync, hearKeptSyncs, tellKeptSync } from './imageAnswers';
@@ -272,19 +272,21 @@ function standing(answer: ReadonlyMap<string, CachedImage>, was: ReadonlyMap<str
 export const imagesComplete = (answer: ReadonlyMap<string, CachedImage>): boolean => answer !== LOADING && !partial.has(answer);
 
 /**
- * PHOTO-USABLE: one more at the end of each run. A sync that changes no picture answers with the answer that stood (F12), and
- * draws nothing again; but which figures have no photo may be new, so who asks headsWithoutPhoto reads this first.
+ * PHOTO-USABLE: the kept figures the server has no photo of, as the lists were last read (a sync, its record, a recheck), for the
+ * session that read them. Told apart from the answer: a sync may change this and no picture, or end with a picture not fetched.
+ * Never worked out from what the device keeps: a figure without a kept list may well have a photo.
  */
-export const imageRuns = signal(0);
+const withoutPhoto = signal<{ session: unknown; heads: ReadonlySet<string> }>({ session: undefined, heads: new Set() });
+function tellWithoutPhoto(session: unknown, heads: ReadonlySet<string>): void {
+  const was = withoutPhoto.peek();
+  // the same figures again: nothing is drawn again for it
+  if (was.session === session && was.heads.size === heads.size && [...heads].every((h) => was.heads.has(h))) return;
+  withoutPhoto.value = { session, heads };
+}
+const NO_HEADS: ReadonlySet<string> = new Set();
+export const headsWithoutPhoto = (): ReadonlySet<string> => (withoutPhoto.value.session === localSession.value ? withoutPhoto.value.heads : NO_HEADS);
 
-/**
- * PHOTO-USABLE: the kept figures the server listed no photo for, as the sync behind this answer read it (LISTLESS-RECHECK's);
- * undefined while the answer cannot tell (one shown while a sync is fetching), when what was told before stands.
- */
-export const headsWithoutPhoto = (answer: ReadonlyMap<string, CachedImage>): readonly string[] | undefined =>
-  listless.get(answer)?.heads ?? (imagesComplete(answer) ? [] : undefined);
-
-export function useCollectionImages():ReadonlyMap<string, CachedImage> {
+export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
   const session = localSession.value;
   const phase = useAuthPhase();
   const online = useOnlineStatus().value;
@@ -370,6 +372,10 @@ export function useCollectionImages():ReadonlyMap<string, CachedImage> {
       const mark = typeof crypto === 'undefined' || crypto.subtle === undefined ? undefined : await syncMark(String(queryKey[4]), kept, choiceKey).catch(() => undefined);
       const completedAt = fromOther || !first || mark === undefined ? undefined : await lastSync(mark).catch(() => undefined);
       const fresh = recent(completedAt);
+      if ((fresh || fromOther) && mark !== undefined) {
+        const none = await lastWithoutPhoto(mark).catch(() => undefined);
+        if (none !== undefined && !signal.aborted) tellWithoutPhoto(session, new Set(none));
+      }
       // PICK-SLOW (CHAL3: a pick during a sync ran again about a second later, having lost which figures changed): a run this
       // case view replaced (a pick, "Use default") drops the other answers as any sync does, but never stops or asks again the
       // run that replaced it, which answers next from its own sync
@@ -421,7 +427,10 @@ export function useCollectionImages():ReadonlyMap<string, CachedImage> {
             // IMG-LIST-VERSION: the versions the sync holds go back as known, and the lists come with theirs
             syncKeptImages(kept, (h, onBatch, order, known) => readImageLists(session!.clients.catalog, h, { signal, onBatch, order, known }), {
               signal,
-              onListsRead: () => (read = true),
+              onListsRead: (none) => {
+                read = true;
+                if (none !== undefined) tellWithoutPhoto(session, none);
+              },
               onKept: showStanding,
               onDone: loading.done,
               choices: allChoices,
@@ -442,8 +451,7 @@ export function useCollectionImages():ReadonlyMap<string, CachedImage> {
           if (incomplete) loading.ends('partial');
           if (!signal.aborted) {
             left = leftAfter(synced, 0);
-            listsKept = true;
-          }
+            listsKept = true;          }
           tellKeptSync(client, signal.aborted || incomplete ? 'stopped' : quietly ? 'quiet' : 'synced');
         } catch (err) {
           // Failed or stopped after it read the lists (a write refused, its case view gone): told as
@@ -482,7 +490,6 @@ export function useCollectionImages():ReadonlyMap<string, CachedImage> {
       const since = fresh ? completedAt : Date.now();
       if (none.length > 0) listless.set(answer, { at: since + LISTLESS_RECHECK_MS, wait: LISTLESS_RECHECK_MS, ...owedBefore, heads: none });
       if (fresh && answer.size < kept.length - none.length) leftover.set(answer, since + ABSENT_RECHECK_MS);
-      imageRuns.value += 1;
       return answer;
     }),
     enabled,
@@ -546,6 +553,8 @@ export function useCollectionImages():ReadonlyMap<string, CachedImage> {
         const got = await keepListless(owed.heads, (h) => readImageLists(catalog, h, { signal: stop.signal }), { signal: stop.signal, choices, first: () => fetchOrder });
         // another document's sync holds the lock: the next pass asks again
         if (got === undefined || stop.signal.aborted) return;
+        // every figure told as without a photo has no kept list, so it was asked about again
+        if (got.none !== undefined) tellWithoutPhoto(session, got.none);
         const left = owed.heads.filter((h) => !got.listed.has(h));
         const wait = Math.min(2 * owed.wait, LISTLESS_RECHECK_MAX_MS);
         const again = left.length === 0 ? undefined : { heads: left, at: Date.now() + wait, wait };

@@ -140,8 +140,10 @@ describe('FigureViewer (Display D)', () => {
     const { rerender } = renderWithProviders(<FigureViewer figures={FIXTURE_FIGURES} index={0} onClose={() => {}} />);
     await waitFor(() => expect(instances).toHaveLength(1));
     const pswp = instances[0]!;
-    rerender(<FigureViewer figures={FIXTURE_FIGURES.map((f, i) => (i === 0 ? { ...f, imageUrl: undefined } : f))} index={0} onClose={() => {}} />);
+    // PHOTO-USABLE: and the slide made again says it has no photo, when that is known
+    rerender(<FigureViewer figures={FIXTURE_FIGURES.map((f, i) => (i === 0 ? { ...f, imageUrl: undefined } : f))} index={0} onClose={() => {}} noPhoto={() => true} />);
     await waitFor(() => expect(pswp.refreshSlideContent).toHaveBeenCalledWith(0));
+    expect(pswp.options.dataSource[0].html).toContain('No photo yet');
     expect(pswp.options.dataSource[0].html).toContain('figure-viewer__no-image');
     expect(pswp.options.dataSource[0].src).toBeUndefined();
   });

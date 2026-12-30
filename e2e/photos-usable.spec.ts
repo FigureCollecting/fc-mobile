@@ -4,6 +4,7 @@ import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { openPhotos, pictureServer, tapAt } from './photoSizes';
 import { atRest } from './sheetRest';
+import { touchTap } from './touch';
 
 test.use({ hasTouch: true, isMobile: true, serviceWorkers: 'allow' });
 
@@ -67,6 +68,70 @@ test('on a narrow phone the head keeps one row, with the button and with the rea
     expect((await sheet.locator('.photos-sheet__head').boundingBox())!.height).toBeLessThanOrEqual(56);
   }
 });
+
+for (const [name, size, text] of [
+  ['a narrow phone', { width: 321, height: 823 }, '100%'],
+  ['the cover', { width: 444, height: 701 }, '100%'],
+  ['the cover, text at 130 %', { width: 444, height: 701 }, '130%'],
+  ['the cover, text doubled', { width: 444, height: 701 }, '200%'],
+  ['a desktop', { width: 1536, height: 730 }, '100%'],
+] as const) {
+  test(`a photo without a cut-out chosen before, the first looked at, then Next tapped at one point: it stays in use: ${name}`, async ({ page, context }) => {
+    await page.setViewportSize(size);
+    await pictureServer(context, PHOTO, false);
+    const KEY = 'fc-photo-choices-v1:fixture-user';
+    const choice = () => page.evaluate((k) => localStorage.getItem(k), KEY);
+    // the third photo used, for the figure's own key; then the fourth, which has no cut-out, as if chosen before there was a rule
+    let { sheet, tiles } = await openPhotos(page, PHOTO, 5);
+    await tapAt(page, tiles.nth(2));
+    await tapAt(page, sheet.getByRole('button', { name: 'Use for me' }));
+    await expect(sheet).toHaveCount(0);
+    await page.evaluate(([k, u]) => {
+      const kept = JSON.parse(localStorage.getItem(k!)!) as Record<string, string>;
+      localStorage.setItem(k!, JSON.stringify(Object.fromEntries(Object.keys(kept).map((head) => [head, u]))));
+    }, [KEY, `https://images.figurecollecting.com/d/${'0'.repeat(64)}`]);
+    const before = await choice();
+    ({ sheet, tiles } = await openPhotos(page, PHOTO, 5));
+    await page.evaluate((t) => void (document.documentElement.style.fontSize = t), text);
+    const at = sheet.locator('.photos-sheet__slot > :not(.photos-sheet__width)');
+    await expect(at).toHaveText('In use, no cut-out');
+    const next = async () => (await sheet.getByRole('button', { name: 'Next photo' }).boundingBox())!;
+    const stood = await next();
+    for (const [n, words] of [[0, 'Back to default'], [1, 'No cut-out: view only'], [2, 'Use for me'], [3, 'In use, no cut-out'], [4, 'No cut-out: view only']] as const) {
+      if (n === 0) await tapAt(page, tiles.first());
+      else await touchTap(page, stood.x + stood.width / 2, stood.y + stood.height / 2);
+      await expect(tiles.nth(n)).toHaveAttribute('aria-pressed', 'true');
+      await expect(at).toHaveText(words);
+      expect((await next()).x, words).toBeCloseTo(stood.x, 0);
+      // its text whole, inside the place it has, the X at its full width
+      expect(await at.evaluate((e) => e.scrollWidth - e.clientWidth), words).toBeLessThanOrEqual(1);
+      expect((await sheet.getByRole('button', { name: 'Close photos' }).boundingBox())!.width).toBeCloseTo(36, 0);
+    }
+    await expect(tiles.nth(3)).toHaveAttribute('aria-label', /, in use/);
+    expect(await choice()).toBe(before);
+  });
+
+  test(`one point tapped again and again steps through photos with and without a cut-out, and uses none: ${name}`, async ({ page, context }) => {
+    await page.setViewportSize(size);
+    await pictureServer(context, PHOTO, false);
+    const { sheet, tiles } = await openPhotos(page, PHOTO, 5);
+    // a CSSOM write (the CSP refuses style attributes)
+    await page.evaluate((t) => void (document.documentElement.style.fontSize = t), text);
+    const shown = () => tiles.evaluateAll((l) => l.findIndex((t) => t.getAttribute('aria-pressed') === 'true') + 1);
+    for (const [arrow, way] of [['Next photo', [2, 3, 4, 5]], ['Previous photo', [4, 3, 2, 1]]] as const) {
+      // where the button stands once, and never looked for again, as a finger
+      const b = (await sheet.getByRole('button', { name: arrow }).boundingBox())!;
+      for (const to of way) {
+        await touchTap(page, b.x + b.width / 2, b.y + b.height / 2);
+        await expect.poll(shown).toBe(to);
+      }
+      expect((await sheet.getByRole('button', { name: arrow }).boundingBox())!.x).toBeCloseTo(b.x, 0);
+    }
+    await expect(sheet).toBeVisible();
+    await expect(tiles.first()).toHaveAttribute('aria-label', /, in use/);
+    expect(await page.evaluate(() => localStorage.getItem('fc-photo-choices-v1:fixture-user'))).toBeNull();
+  });
+}
 
 test('the switch, worked by the keyboard, is kept over a reload; a photo chosen before without a cut-out stays chosen', async ({ page, context }) => {
   // the pane: over the full-screen viewer PhotoSwipe keeps the keyboard's focus to itself

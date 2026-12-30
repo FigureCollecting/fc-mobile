@@ -128,7 +128,8 @@ describe('on the figure page', () => {
     it('its picture asked for, and none as well: said', async () => {
       await openLater(() => {});
       await waitFor(() => expect(plate()).toHaveTextContent(`F0${WORDS}`));
-    });  });
+    });
+  });
 });
 
 it('the case says nothing of it: its plate has the name only', async () => {

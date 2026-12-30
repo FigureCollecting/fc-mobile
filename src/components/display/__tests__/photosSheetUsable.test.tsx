@@ -280,7 +280,7 @@ describe('the switch: only photos with a cut-out', () => {
   it('every text that may stand beside Previous and Next makes the room for all of them, unseen, unread and out of the keyboard\'s way', () => {
     open();
     const rooms = [...document.querySelectorAll<HTMLElement>('.photos-sheet__slot > .photos-sheet__width')];
-    expect(rooms.map((r) => r.dataset.words!.replace('\n', ' '))).toEqual(['Use for me', 'Back to default', 'No cut-out: view only', 'In use, no cut-out']);
+    expect(rooms.map((r) => r.dataset.words!.replace(/\n/g, ' '))).toEqual(['Use for me', 'Back to default', 'No cut-out: view only', 'In use, no cut-out']);
     for (const r of rooms) {
       expect(r).toHaveAttribute('aria-hidden', 'true');
       expect(r.tagName).toBe('SPAN');

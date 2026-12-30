@@ -72,11 +72,11 @@ describe('IMG-S1-D: tiles by size, while the server has sizes', () => {
   it('a pick is the photo itself, never a size: what the host is told, and what Use for me keeps', () => {
     const onAim = vi.fn();
     render(<PhotosSheet figure={figure()} open onClose={vi.fn()} onAim={onAim} />);
-    fireEvent.click(tiles()[1]!);
+    fireEvent.click(tiles()[2]!);
     // the photo with its own size, for the host to choose a file by
-    expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('b'), width: 600, height: 800 }));
+    expect(onAim).toHaveBeenLastCalledWith(expect.objectContaining({ url: url('c'), width: 600, height: 800 }));
     fireEvent.click(useForMe());
-    expect(readPhotoChoices('user-a').get(HEAD)).toBe(url('b'));
+    expect(readPhotoChoices('user-a').get(HEAD)).toBe(url('c'));
   });
 
   it('a copy that does not come falls back to the photo, once; the photo failing too, the tile says so', () => {
@@ -125,7 +125,7 @@ describe('PhotosSheet', () => {
   it('lists every photo of the figure, the default marked, and the one in use marked', () => {
     open();
     expect(screen.getByRole('dialog', { name: 'Photos' })).toBeInTheDocument();
-    expect(tiles().map((t) => t.getAttribute('aria-label'))).toEqual(['Photo 1 of 3, the default, in use', 'Photo 2 of 3', 'Photo 3 of 3']);
+    expect(tiles().map((t) => t.getAttribute('aria-label'))).toEqual(['Photo 1 of 3, the default, in use, with a cut-out', 'Photo 2 of 3', 'Photo 3 of 3, with a cut-out']);
     expect(screen.getByText('3 photos')).toBeInTheDocument();
     // whole photos, two at a time (photosSheetPlaces.test.tsx)
     const srcs = () => tiles().map((t) => t.querySelector('img')?.getAttribute('src'));
@@ -137,49 +137,42 @@ describe('PhotosSheet', () => {
   it('marks the chosen photo as the one in use, not the default', () => {
     setPhotoChoice('user-a', HEAD, url('c'));
     open();
-    expect(tiles().map((t) => t.getAttribute('aria-label'))).toEqual(['Photo 1 of 3, the default', 'Photo 2 of 3', 'Photo 3 of 3, in use']);
+    expect(tiles().map((t) => t.getAttribute('aria-label'))).toEqual(['Photo 1 of 3, the default, with a cut-out', 'Photo 2 of 3', 'Photo 3 of 3, in use, with a cut-out']);
   });
 
   it('a choice the list no longer names is no choice: the default stays in use', () => {
     setPhotoChoice('user-a', HEAD, url('d'));
     open();
-    expect(tiles()[0]!.getAttribute('aria-label')).toBe('Photo 1 of 3, the default, in use');
+    expect(tiles()[0]!.getAttribute('aria-label')).toBe('Photo 1 of 3, the default, in use, with a cut-out');
   });
 
   it('a tap picks a photo (it is pressed), and "Use for me" keeps it for this user and closes the sheet', () => {
     const onClose = vi.fn();
     open({ onClose });
     expect(useForMe()).toBeDisabled();
-    fireEvent.click(tiles()[1]!);
-    expect(tiles()[1]).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(tiles()[2]!);
+    expect(tiles()[2]).toHaveAttribute('aria-pressed', 'true');
     expect(tiles()[0]).toHaveAttribute('aria-pressed', 'false');
     expect(useForMe()).toBeEnabled();
     fireEvent.click(useForMe());
-    expect(readPhotoChoices('user-a').get(HEAD)).toBe(url('b'));
+    expect(readPhotoChoices('user-a').get(HEAD)).toBe(url('c'));
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('picking the default again and "Use for me" forgets the choice: back to the default photo', () => {
+  it('picking the default again offers the way back to it, which forgets the choice', () => {
     setPhotoChoice('user-a', HEAD, url('b'));
     open();
     fireEvent.click(tiles()[0]!);
-    fireEvent.click(useForMe());
+    expect(screen.queryByRole('button', { name: 'Use for me' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to default' }));
     expect(readPhotoChoices('user-a').has(HEAD)).toBe(false);
   });
 
   it('"Use for me" is off for the photo already in use', () => {
-    setPhotoChoice('user-a', HEAD, url('b'));
+    setPhotoChoice('user-a', HEAD, url('c'));
     open();
-    expect(tiles()[1]).toHaveAttribute('aria-pressed', 'true');
+    expect(tiles()[2]).toHaveAttribute('aria-pressed', 'true');
     expect(useForMe()).toBeDisabled();
-  });
-
-  it('says what a photo without a cut-out will look like, and nothing for one that has it', () => {
-    open();
-    fireEvent.click(tiles()[1]!);
-    expect(screen.getByText('No cut-out yet: the case shows this photo as it is.')).toBeInTheDocument();
-    fireEvent.click(tiles()[2]!);
-    expect(screen.queryByText(/No cut-out yet/)).toBeNull();
   });
 
   it('says the pick applies to every copy when the figure has several, and says nothing of copies for one', () => {
@@ -741,15 +734,15 @@ describe('PhotosSheet on the dev fixtures (?fxphotos=1)', () => {
     window.history.pushState({}, '', '/?fxphotos=1');
     localSession.value = undefined;
     render(<PhotosSheet figure={figure(2)} open onClose={vi.fn()} />);
-    fireEvent.click(tiles()[1]!);
+    fireEvent.click(tiles()[2]!);
     fireEvent.click(useForMe());
-    expect(readPhotoChoices(FIXTURE_SUB).get(HEAD)).toBe(url('b'));
+    expect(readPhotoChoices(FIXTURE_SUB).get(HEAD)).toBe(url('c'));
   });
 
   it('has no one to keep a pick for without a session off the fixtures: "Use for me" stays off', () => {
     localSession.value = undefined;
     render(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
-    fireEvent.click(tiles()[1]!);
+    fireEvent.click(tiles()[2]!);
     expect(useForMe()).toBeDisabled();
   });
 
@@ -757,8 +750,8 @@ describe('PhotosSheet on the dev fixtures (?fxphotos=1)', () => {
     setPhotoChoice('user-a', HEAD, url('c'));
     localSession.value = { sub: () => 'user-a', status: signal('signed-out'), current: () => true } as unknown as NonNullable<typeof localSession.value>;
     render(<PhotosSheet figure={figure()} open onClose={vi.fn()} />);
-    expect(tiles()[0]!.getAttribute('aria-label')).toBe('Photo 1 of 3, the default, in use');
-    fireEvent.click(tiles()[1]!);
+    expect(tiles()[0]!.getAttribute('aria-label')).toBe('Photo 1 of 3, the default, in use, with a cut-out');
+    fireEvent.click(tiles()[2]!);
     expect(useForMe()).toBeDisabled();
   });
 });

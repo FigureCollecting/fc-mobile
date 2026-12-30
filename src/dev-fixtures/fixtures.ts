@@ -497,7 +497,8 @@ export function getFixturePhotoCount(): number {
 
 /**
  * A fixture figure's photos under ?fxphotos=1, on the public image address (the e2e answers them with a synthetic picture): the
- * default with a mask, a plain one, a second with a mask, and plain ones past those when ?fxphotocount= asks for more.
+ * default with a mask, a plain one, a second with a mask, and plain ones past those when ?fxphotocount= asks for more, but for
+ * the twelfth, which has one too (a photo to use far along).
  */
 export function fixturePhotos(count = getFixturePhotoCount()): CachedImage[] {
   const first: CachedImage[] = [
@@ -505,7 +506,7 @@ export function fixturePhotos(count = getFixturePhotoCount()): CachedImage[] {
     { url: hex('b'), width: 600, height: 800, role: 'gallery', primary: false },
     { url: hex('c'), width: 500, height: 800, role: 'gallery', primary: false, maskUrl: hex('e') },
   ];
-  const more = Array.from(MORE_PHOTOS, (c): CachedImage => ({ url: hex(c), width: 600, height: 800, role: 'gallery', primary: false }));
+  const more = Array.from(MORE_PHOTOS, (c): CachedImage => ({ url: hex(c), width: 600, height: 800, role: 'gallery', primary: false, ...(c === '8' ? { maskUrl: hex('d') } : {}) }));
   const size = getFixturePhotoSize();
   // DESK1: each with a colour of its own (the coordinator's dominant_color), which its Photos tile shows while it loads
   return [...first, ...more].slice(0, count).map((photo, i) => ({ ...photo, ...size, dominantColor: FIXTURE_PHOTO_COLOURS[i]! }));

@@ -126,6 +126,9 @@ async function imageLists(page: Page, link: SlowLink): Promise<void> {
           width: 550,
           height: 800,
           url: photo(head, n),
+          // PHOTO-USABLE: only a photo with a cut-out can be used: the sheet's own list (one head) names one for photo 2, made since
+          // the lists the case kept, which name none
+          ...(n === 2 && req.headIds.length === 1 ? { mask: { maskId: '7'.repeat(64), contentType: 'image/png', url: `${MEDIA}/${'7'.repeat(64)}` } } : {}),
           ...(n === 1 ? { mask: { maskId: maskOf(head).slice(MEDIA.length + 1), contentType: 'image/png', url: maskOf(head) }, bottomMarginFrac: 0.03 } : {}),
         },
       })),

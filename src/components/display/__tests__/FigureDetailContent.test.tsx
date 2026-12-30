@@ -184,10 +184,10 @@ describe('FigureDetailContent on a local figure (WK-15)', () => {
       setPhotoFits(new Map());
     });
 
-    it('the case has flagged the figure: the row says by how much and that it is drawn to the listing', () => {
+    it('the case has flagged the figure: the row says by how much and that it is drawn at the listed height', () => {
       setPhotoFits(new Map([['megumi', { dir: 'wider', pct: 23 }]]));
       const { container } = renderWithProviders(<FigureDetailContent figure={megumi} index={0} total={1} />);
-      expect(sizeRow(container)).toBe('Size360 × 227 × 160 mm · measured · photo 23 % wider than listed: drawn to the listing');
+      expect(sizeRow(container)).toBe('Size360 × 227 × 160 mm · measured · photo 23 % wider than listed: drawn at the listed height');
     });
 
     it('an Info card already open follows the case: the note appears when the photo is flagged and goes when it is not', () => {

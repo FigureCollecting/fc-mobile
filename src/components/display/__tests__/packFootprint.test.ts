@@ -177,6 +177,34 @@ describe('the twelve figures of the 10-17 list: each lands somewhere or is liste
   });
 });
 
+describe('SZ1-FIT: a figure whose picture is wider than its label, stood turned', () => {
+  // the KLINGSBO's top, 400 mm deep, is taken: the figure stands on a glass shelf, 359 x 314
+  const onTop = measureCaseFigure(fig('On top', { heightMm: 300, widthMm: 440, depthMm: 300 }), 0, meta(1));
+  const place = (dimensions: { heightMm: number; widthMm: number; depthMm: number }, photoMm: number) => {
+    const m = measureCaseFigure(fig('Lying', dimensions), 1, meta(photoMm / dimensions.heightMm), { top: 0, bottom: 0, left: 0, right: 0 });
+    const r = packCabinets([onTop, m], [IKEA_KLINGSBO]);
+    const all = r.cabinets.flatMap((c) => c.surfaces.flatMap((s) => s.items.map((x) => ({ ...x, isTop: s.slot.isTop }))));
+    return { m, placed: all.find((x) => x.item.index === 1)! };
+  };
+
+  it('photographed along its long side: the picture lies along the shelf, the listed width is the depth, and nothing overhangs', () => {
+    // 144 listed wide, 346 deep; the picture, 329 wide, shows the long side
+    const { m, placed } = place({ heightMm: 186, widthMm: 144, depthMm: 346 }, 329);
+    expect(m.widthMm).toBeCloseTo(329, 9);
+    expect(m.depthMm).toBe(346);
+    expect(placed).toMatchObject({ heightMm: 186, isTop: false, tooDeep: false });
+    expect(placed.item).toMatchObject({ turned: true, widthMm: 346, depthMm: 144 });
+  });
+
+  it('a picture wider than the listed depth too: it keeps the room it draws in', () => {
+    // 340 deep is over the cabinet floor's 335 as it stands
+    const { placed } = place({ heightMm: 186, widthMm: 144, depthMm: 340 }, 348);
+    expect(placed).toMatchObject({ heightMm: 186, isTop: false, tooDeep: false });
+    expect(placed.item).toMatchObject({ turned: true, depthMm: 144 });
+    expect(placed.item.widthMm).toBeCloseTo(348, 9);
+  });
+});
+
 describe('what the list says', () => {
   const pattern = [IKEA_KLINGSBO];
   const listed = (f: Figure, aspect: number) => {
@@ -191,6 +219,13 @@ describe('what the list says', () => {
 
   it('too wide, labeled: the label is the measure', () => {
     expect(listed(fig('Labeled', { heightMm: 200, widthMm: 520, depthMm: 100 }), 1)).toBe('too wide: 520 mm, labeled; the widest place takes 450 mm');
+  });
+
+  it('too wide, its picture wider than the label: the picture is the measure, the label beside it', () => {
+    // 300 tall, 316 listed wide, the read cut-out 510 wide at that height
+    const f = fig('Wide cape', { heightMm: 300, widthMm: 316, depthMm: 304 });
+    const r = packCabinets([measureCaseFigure(f, 0, meta(510 / 300), { top: 0, bottom: 0, left: 0, right: 0 })], pattern);
+    expect(r.violators.map((v) => describeViolator(v, pattern))).toEqual(['too wide: 510 mm in its picture at the listed height, labeled 316 mm; the widest place takes 450 mm']);
   });
 
   it('too tall: an estimate says what it was estimated from', () => {

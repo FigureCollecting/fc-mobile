@@ -4,7 +4,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Figure } from '@figurecollecting/fc-shared';
 import { countEstimated, describeSize } from '../sizeBasis';
-import { photoFitNote } from '../photoFit';
 import { DEFAULT_FIGURE_HEIGHT_MM } from '../packCabinets';
 import { MAX_PLAUSIBLE_HEIGHT_MM } from '../sizeResolution';
 
@@ -101,12 +100,18 @@ describe('countEstimated', () => {
 });
 
 describe('FIT1: a photo more than 15 % off the listed width is said so in the Size row', () => {
-  it('wider than listed: says by how much and that it is drawn to the listing', () => {
+  it('wider than listed: says by how much and that it is drawn at the listed height', () => {
     const s = describeSize(fig(dims(360, 227, 160)), { dir: 'wider', pct: 23 });
-    expect(s.line).toBe('360 × 227 × 160 mm · measured · photo 23 % wider than listed: drawn to the listing');
+    expect(s.line).toBe('360 × 227 × 160 mm · measured · photo 23 % wider than listed: drawn at the listed height');
     expect(s.photoFit).toEqual({ dir: 'wider', pct: 23 });
     // the size is still the listing's: nothing in it is an estimate
     expect(s.estimated).toBe(false);
+  });
+
+  it('drawn to the listed width: the listed size stays the size, the note says why it is drawn smaller', () => {
+    expect(describeSize(fig(dims(200, 30, 40)), { dir: 'wider', pct: 237, by: 'width' }).line).toBe(
+      '200 × 30 × 40 mm · measured · the picture probably does not show the whole figure alone: drawn to the listed width',
+    );
   });
 
   it('narrower than listed: says it is drawn at the listed height', () => {
@@ -119,9 +124,5 @@ describe('FIT1: a photo more than 15 % off the listed width is said so in the Si
     const s = describeSize(fig(dims(360, 227, 160)));
     expect(s.line).toBe('360 × 227 × 160 mm · measured');
     expect(s.photoFit).toBeUndefined();
-  });
-
-  it('the wording lives with the flag', () => {
-    expect(photoFitNote({ dir: 'wider', pct: 16 })).toBe('photo 16 % wider than listed: drawn to the listing');
   });
 });

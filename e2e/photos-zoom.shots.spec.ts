@@ -72,7 +72,7 @@ async function pickThird(page: Page, kind: Host['kind'], picture: Locator, zooma
   await atRest(sheet);
   await expect(sheet).toHaveAttribute('data-detent', 'peek');
   const tiles = sheet.getByRole('button', { name: /^Photo \d/ });
-  // a photo picked before the viewer's gallery has opened is not shown (a fault of the viewer's own, to be mended there)
+  // the gallery is there: a pick before it has checks of its own (viewer-early-pick.spec.ts)
   await expect(picture).toBeVisible();
   await tapAt(page, tiles.nth(2));
   await expectPicked(page, picture, photoUrl('c'));

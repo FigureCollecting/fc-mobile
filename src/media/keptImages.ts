@@ -409,8 +409,6 @@ interface SyncRecord extends SyncMark {
   completedAt: number;
   /** How many kept lists the sync left: a record over fewer or more (another build cleared or wrote them) describes other caches. */
   lists: number;
-  /** PHOTO-USABLE: the kept figures the server had no photo of; absent in a record of an earlier build. */
-  none?: readonly string[];
 }
 const syncRecordKey = (): Request => new Request(new URL('/__fc/image-sync', self.location.href));
 const sha256 = async (text: string): Promise<string> =>
@@ -426,16 +424,6 @@ export async function syncMark(sub: string, heads: readonly string[], choiceKey:
  * choices) and the device holds as many kept lists as it left; otherwise undefined. Whether that is recent is the caller's.
  */
 export async function lastSync(mark: SyncMark, storage: CacheStorage | undefined = browserCaches()): Promise<number | undefined> {
-  return (await lastRecord(mark, storage))?.completedAt;
-}
-
-/** PHOTO-USABLE: the kept figures the server had no photo of at that sync (lastSync); undefined when no record says. */
-export async function lastWithoutPhoto(mark: SyncMark, storage: CacheStorage | undefined = browserCaches()): Promise<readonly string[] | undefined> {
-  const none = (await lastRecord(mark, storage))?.none;
-  return Array.isArray(none) ? none.filter((h) => typeof h === 'string') : undefined;
-}
-
-async function lastRecord(mark: SyncMark, storage: CacheStorage | undefined): Promise<Partial<SyncRecord> | undefined> {
   if (storage === undefined) return undefined;
   const res = await (await storage.open(IMAGE_SYNC_CACHE)).match(syncRecordKey());
   if (res === undefined) return undefined;
@@ -448,7 +436,7 @@ async function lastRecord(mark: SyncMark, storage: CacheStorage | undefined): Pr
   if (r === null || r.scheme !== 1 || typeof r.completedAt !== 'number' || typeof r.lists !== 'number') return undefined;
   if (r.sub !== mark.sub || r.heads !== mark.heads || r.choices !== mark.choices) return undefined;
   const lists = (await (await storage.open(IMAGE_LISTS_CACHE)).keys()).length;
-  return lists === r.lists ? r : undefined;
+  return lists === r.lists ? r.completedAt : undefined;
 }
 
 /** A figure's last image list, or undefined when none is kept. */
@@ -531,8 +519,6 @@ export interface ListsMeta {
 /** IMG-LIST-VERSION: a read of the lists (readImageLists). */
 export interface ImageLists extends ListsMeta {
   lists: Map<string, ProductImage[]>;
-  /** PHOTO-USABLE: the heads asked for that the server has no photo of, told batch by batch (headsSentNoPhoto). */
-  none?: ReadonlySet<string>;
 }
 
 /**
@@ -559,16 +545,6 @@ function checkUnchanged(unchanged: ReadonlySet<string>, known: ReadonlyMap<strin
 export const LIST_CALLS_IN_FLIGHT = 3;
 /** LOAD2: told batch by batch, the first batches are this small, so the lists of the figures asked first come within a call or two. */
 const FIRST_BATCHES = [25, 50, 100];
-
-/**
- * PHOTO-USABLE: which of the heads asked for the server has no photo of, by what it sent for them: the one rule of "No photo yet",
- * for the case and the viewer (readImageLists), the pane and the figure page (useProductPhotos). Not one it sent a photo of,
- * shown here or not; and none at all when it sent photos under a head not asked for: one of them may be merged into that figure.
- */
-export function headsSentNoPhoto(asked: readonly string[], sent: ReadonlyMap<string, readonly ProductImage[]>, unchanged: ReadonlySet<string> = new Set()): string[] {
-  if ([...sent].some(([head, images]) => images.length > 0 && !asked.includes(head))) return [];
-  return asked.filter((head) => !unchanged.has(head) && (sent.get(head) ?? []).length === 0);
-}
 
 /**
  * Every head's image list, in batches of 200 heads and pages of IMAGE_PAGE_SIZE rows, every page
@@ -633,7 +609,6 @@ export async function readImageLists(
   const read = new Map<string, ProductImage[]>();
   const versions = new Map<string, string>();
   const unchanged = new Set<string>();
-  const none = new Set<string>();
   let failure: { error: unknown } | undefined;
   const readBatch = async (headIds: string[]) => {
     const lists = new Map<string, ProductImage[]>();
@@ -669,7 +644,6 @@ export async function readImageLists(
     for (const [head, images] of lists) read.set(head, images);
     for (const [head, version] of batchVersions) versions.set(head, version);
     for (const head of same) unchanged.add(head);
-    for (const head of headsSentNoPhoto(headIds, lists, same)) none.add(head);
     // every head of the batch, one with no image (or unchanged) as an empty list: its images are not still to come
     onBatch?.(new Map(headIds.map((head) => [head, lists.get(head) ?? []])), { versions: batchVersions, unchanged: same });
   };
@@ -687,7 +661,7 @@ export async function readImageLists(
   // in the order asked, whichever batch came first
   const out = new Map<string, ProductImage[]>();
   for (const head of heads) if (read.has(head)) out.set(head, read.get(head)!);
-  return { lists: out, versions, unchanged, none };
+  return { lists: out, versions, unchanged };
 }
 
 /** LOAD2: the heads `first` names first, in its order, then the rest as given; those given when it names none of them. */
@@ -722,7 +696,7 @@ interface SyncOptions {
   /** How long to wait for another document's sync (KEPT_SYNC_WAIT_MS). */
   lockWaitMs?: number;
   /** Called once the sync has read the lists, its signal not aborted, before it touches any cache but a new figure's (LOAD2). */
-  onListsRead?: (none: ReadonlySet<string> | undefined) => void;
+  onListsRead?: () => void;
   /**
    * Told what the device keeps for the kept figures, as keptImages answers it: once every kept list is
    * written, and again as each image lands, so a case view shows them while the rest still come.
@@ -1204,8 +1178,6 @@ export async function unlisted(heads: readonly string[], storage: CacheStorage |
 export interface ListlessKept {
   listed: ReadonlySet<string>;
   filled: KeptImageFill;
-  /** PHOTO-USABLE: of the heads asked about, those the server has no photo of (ImageLists.none). */
-  none?: ReadonlySet<string>;
 }
 
 /**
@@ -1237,11 +1209,8 @@ async function listAgain(
 ): Promise<ListlessKept> {
   const ask = await unlisted([...new Set(heads)], storage);
   const listed = new Set(heads.filter((h) => !ask.includes(h)));
-  let none: ReadonlySet<string> | undefined;
   if (ask.length > 0) {
-    const read = asRead(await fetchLists(ask));
-    const { lists, versions } = read;
-    none = read.none;
+    const { lists, versions } = asRead(await fetchLists(ask));
     options.signal?.throwIfAborted();
     const records = await storage.open(IMAGE_LISTS_CACHE);
     const tomb = await storage.open(WITHHELD_CACHE);
@@ -1255,16 +1224,16 @@ async function listAgain(
     }
   }
   const filled = listed.size === 0 ? { added: 0, absent: 0, failed: 0 } : await fill([...listed], storage, options);
-  return { listed, filled, ...(none === undefined ? {} : { none }) };
+  return { listed, filled };
 }
 
 /**
  * IMG-FRESH-PERSIST: record a sync that completed, through the guarded storage (a page whose account changed writes none). A
  * write the device refuses leaves no record: the next start syncs, as it would have.
  */
-async function recordSync(storage: CacheStorage, records: Cache, mark: SyncMark, none: ReadonlySet<string> | undefined): Promise<void> {
+async function recordSync(storage: CacheStorage, records: Cache, mark: SyncMark): Promise<void> {
   try {
-    const record: SyncRecord = { scheme: 1, ...mark, completedAt: Date.now(), lists: (await records.keys()).length, ...(none === undefined ? {} : { none: [...none] }) };
+    const record: SyncRecord = { scheme: 1, ...mark, completedAt: Date.now(), lists: (await records.keys()).length };
     await (await storage.open(IMAGE_SYNC_CACHE)).put(syncRecordKey(), new Response(JSON.stringify(record), { headers: { 'Content-Type': 'application/json' } }));
   } catch {
     // no record: the next start syncs
@@ -1482,7 +1451,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
       read = { ...read, unchanged: new Set([...read.unchanged].filter((head) => !lists.has(head))) };
       // Cancelled (the case view went away, or a newer sync replaced this one): no cache is touched but a new figure's (LOAD2).
       options.signal?.throwIfAborted();
-      options.onListsRead?.(read.none);
+      options.onListsRead?.();
     } catch (error) {
       // no early write starts after a failure, and the one under way ends first
       earlyStopped = true;
@@ -1644,7 +1613,7 @@ async function bringToKept(keptHeads: readonly string[], fetchLists: ListsReader
     result.images = keep.size;
     if (result.failed === 0 && !aborted()) {
       if (!changed && result.added === 0) result.quiet = true;
-      if (options.mark !== undefined) await recordSync(storage, records, options.mark, read.none);
+      if (options.mark !== undefined) await recordSync(storage, records, options.mark);
     }
     return result;
   }

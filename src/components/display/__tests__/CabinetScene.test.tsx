@@ -172,15 +172,6 @@ describe('CabinetScene: figure art (CASE-ADAPT)', () => {
     }
   });
 
-  it('PHOTO-USABLE: says "no photo yet" of a plate only, never of a figure it draws a picture of', () => {
-    const labels = (kind: 'framed' | 'silhouette') => figureButtons(scene(getFixtureFigures(1, kind), {}, { noPhoto: () => true }).host).map((b) => b.getAttribute('aria-label')!);
-    const drawn = labels('framed');
-    expect(drawn.length).toBeGreaterThan(0);
-    expect(drawn.filter((l) => l.endsWith(', no photo yet'))).toEqual([]);
-    cleanup();
-    expect(labels('silhouette').every((l) => l.endsWith(', no photo yet'))).toBe(true);
-  });
-
   it('its pictures load as CORS images (ADDR-1: the service worker keeps only a CORS answer), cut-out or framed', () => {
     const cut = scene(FIXTURE_FIGURES.slice(0, 1)).host;
     expect(cut.querySelector('img.cab-figure__art--cutout')).toHaveAttribute('crossorigin', 'anonymous');

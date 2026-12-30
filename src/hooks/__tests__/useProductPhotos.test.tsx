@@ -14,7 +14,7 @@ import { seedFigures } from '../../local/__tests__/seedFigures';
 import { localSession } from '../../local/session';
 import { headOf } from '../../sync/__tests__/engineSupport';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
-import { WITHHELD_CACHE, readImageLists, rememberImages, withheldKey } from '../../media/keptImages';
+import { WITHHELD_CACHE, rememberImages, withheldKey } from '../../media/keptImages';
 import { fixturePhotos, setFixtureMode } from '../../dev-fixtures/fixtures';
 
 const D = 'https://images.figurecollecting.com/d';
@@ -118,7 +118,7 @@ describe('useProductPhotos', () => {
     await waitFor(() => expect(result.current.data).toEqual({ photos: [], refreshFailed: false, none: true }));
   });
 
-  it('PHOTO-USABLE: is said to have none by the lists\' own rule: merged into a figure without a photo, yes; one listed, shown here or not, no', async () => {
+  it('PHOTO-USABLE: is said to have none only when the server sent no photo at all: merged into a figure without a photo, yes; one listed, shown here or not, no', async () => {
     const OTHER = '0f000000-0000-4000-8000-00000000000f';
     const seen: Record<string, boolean> = {};
     for (const [what, headId, images] of [
@@ -133,9 +133,7 @@ describe('useProductPhotos', () => {
       const { result, unmount } = renderHook(() => useProductPhotos(headOf(0)), { wrapper: queryWrapper() });
       await waitFor(() => expect(result.current.data).toBeDefined());
       seen[what] = result.current.data!.none === true;
-      unmount();
-      expect((await readImageLists(localSession.value!.clients.catalog, [headOf(0)])).none?.has(headOf(0)), `the case: ${what}`).toBe(seen[what]);
-    }
+      unmount();    }
     expect(seen).toEqual({ 'merged into one with a photo': false, 'merged into one without': true, 'an address not allowed': false, 'an empty address': false, 'listed with no photo': true });
   });
 

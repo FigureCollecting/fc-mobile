@@ -14,7 +14,6 @@ import {
   ImageListFaultError,
   keepListless,
   keptImages,
-  lastWithoutPhoto,
   LIST_VERSION_HEADER,
   OWNED_MEDIA_CACHE,
   readImageLists,
@@ -674,44 +673,6 @@ describe('8. the projection a list is kept in is pinned to CLIENT_PROJECTION_VER
         { url: addr(1), width: 600, height: 800, role: 'gallery', primary: true, maskUrl: addr(101), bottomMarginFrac: 0.125, contactBand: { centerXFrac: 0.5, widthFrac: 0.25 }, dominantColor: '#a1b2c3', thumbhash: 'AQID' },
       ],
     });
-  });
-});
-
-describe('PHOTO-USABLE: the heads the server has no photo of', () => {
-  const answering = (products: { headId: string; images: ProductImage[] }[], unchangedHeadIds: string[] = []): ImageListClient => ({
-    getProductImages: async () => ({ products, nextPageToken: '', unchangedHeadIds }),
-  });
-  const elsewhere = { ...img(1), url: 'https://elsewhere.example/x.jpg' } as ProductImage;
-
-  it('those with no product, or one with no image; not one unchanged, nor one listed a photo that is not shown here', async () => {
-    const client = answering([{ headId: 'h1', images: [img(1)] }, { headId: 'h3', images: [] }, { headId: 'h5', images: [elsewhere] }], ['h4']);
-    const read = await readImageLists(client, ['h1', 'h2', 'h3', 'h4', 'h5'], { known: new Map([['h4', 'v']]) });
-    expect(read.none).toEqual(new Set(['h2', 'h3']));
-  });
-
-  it('none of a call that also answered under a head it did not ask for: that may be the figure one of them was merged into', async () => {
-    const read = await readImageLists(answering([{ headId: 'winner', images: [img(1)] }]), ['h1', 'h2']);
-    expect(read.none).toEqual(new Set());
-  });
-
-  it('a sync tells them with the lists, and its record answers them to the next start; a reader that cannot tell leaves it unsaid', async () => {
-    const storage = device();
-    const mark = await syncMark('user-a', ['h1', 'h2'], '');
-    const { reader } = coordinator(new Map([['h1', [img(1, { primary: true })]]]));
-    const onListsRead = vi.fn();
-    await syncKeptImages(['h1', 'h2'], reader, { storage, mark, onListsRead });
-    expect(onListsRead).toHaveBeenCalledWith(new Set(['h2']));
-    expect(await lastWithoutPhoto(mark, storage)).toEqual(['h2']);
-    expect(await lastWithoutPhoto(await syncMark('user-b', ['h1', 'h2'], ''), storage)).toBeUndefined();
-    const plain = device();
-    await syncKeptImages(['h1', 'h2'], async () => new Map([['h1', [img(1, { primary: true })]]]), { storage: plain, mark });
-    expect(await lastWithoutPhoto(mark, plain)).toBeUndefined();
-  });
-
-  it('a list asked about again answers them too', async () => {
-    const { client } = coordinator(new Map([['h2', [img(7, { primary: true })]]]));
-    const got = await keepListless(['h2', 'h3'], (h) => readImageLists(client, h), { storage: device() });
-    expect(got?.none).toEqual(new Set(['h3']));
   });
 });
 

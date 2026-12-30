@@ -9,7 +9,6 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import { GetProductImagesResponseSchema } from '@figurecollecting/fc-api-contract';
 import { SyncEngine } from '../../sync/engine';
 import { FILL_AFTER_ORDER_MS, REACH_SETTLE_MS, REFILL_AFTER_MS, imagesComplete, setFetchOrder, useCollectionImages } from '../useCollectionImages';
-import { headsWithoutPhoto } from '../withoutPhoto';
 import { useOnlineStatus } from '../useOnlineStatus';
 import { localRig, queryWrapper } from '../../local/__tests__/localHarness';
 import { seedFigures } from '../../local/__tests__/seedFigures';
@@ -998,19 +997,6 @@ describe('useCollectionImages', () => {
       await passAt(11);
       await waitFor(() => expect(view.result.current.get(headOf(1))?.url).toBe(url('b')), { timeout: 3000 });
       expect(localStorage.getItem('fc-account-writes')).toBe('user-a');
-    });
-
-    it('PHOTO-USABLE: is told as without a photo until the server lists it one, though that is not shown here; the others stay told', async () => {
-      const { r, passAt, calls } = await open(3);
-      expect([...headsWithoutPhoto()].sort()).toEqual([headOf(1), headOf(2)].sort());
-      const elsewhere = { headId: headOf(1), images: [{ derivativeId: 'b'.repeat(64), role: 'gallery', primary: true, url: 'https://elsewhere.example/x.jpg', width: 550, height: 800 }] };
-      r.clients.getProductImages.mockImplementation(async (req: { headIds: string[] }) => create(GetProductImagesResponseSchema, { products: [elsewhere].filter((p) => req.headIds.includes(p.headId)) }));
-      await passAt(11);
-      await waitFor(() => expect(calls()).toBe(2), { timeout: 3000 });
-      await waitFor(() => expect([...headsWithoutPhoto()]).toEqual([headOf(2)]), { timeout: 3000 });
-      // another session: nothing told for it
-      localSession.value = undefined;
-      expect(headsWithoutPhoto().size).toBe(0);
     });
 
     it('is asked about again, alone, by the first pass ten minutes after the sync, and its photo shown; not before, and not again once listed', async () => {

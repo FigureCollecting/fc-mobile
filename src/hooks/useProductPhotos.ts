@@ -8,10 +8,9 @@ import type { ProductImage } from '@figurecollecting/fc-api-contract';
 import { localSession, type OnlineClients } from '../local/session';
 import { useAuthPhase } from '../local/useLocal';
 import { useOnlineStatus } from './useOnlineStatus';
-import { headsSentNoPhoto, recallImages, toCachedImages, withheldAmong, type CachedImage } from '../media/keptImages';
+import { recallImages, toCachedImages, withheldAmong, type CachedImage } from '../media/keptImages';
 import { IMAGE_ASK_TIMEOUT_MS } from './useProductImage';
 import { hearKeptSyncs } from './imageAnswers';
-import { tellOneWithoutPhoto } from './withoutPhoto';
 import { fixturePhotos, getFixturePhotos, isFixtureMode } from '../dev-fixtures/fixtures';
 
 /** A figure's photos, and whether they are the kept list because the coordinator could not be asked (the Photos tab says so). */
@@ -30,7 +29,8 @@ const primaryFirst = (list: readonly CachedImage[]): CachedImage[] => [...list.f
 /**
  * PHOTOS-FIND-1: every page of one head's photos, up to PHOTO_PAGES_MAX. The coordinator answers under the head the spine
  * resolves, so a head merged into another comes back under that one: this head's own product when the answer has it, else the
- * one product the answer has, else none. `none`: the server has no photo of the figure (headsSentNoPhoto, the case's rule too).
+ * one product the answer has, else none. `none` (PHOTO-USABLE): it sent no photo at all, not one that cannot be shown here,
+ * nor one under another head.
  */
 async function askPhotos(catalog: OnlineClients['catalog'], headId: string, signal: AbortSignal): Promise<{ sent: ProductImage[]; none: boolean }> {
   const byHead = new Map<string, ProductImage[]>();
@@ -42,7 +42,7 @@ async function askPhotos(catalog: OnlineClients['catalog'], headId: string, sign
     if (pageToken === '') break;
   }
   const sent = byHead.get(headId) ?? (byHead.size === 1 ? [...byHead.values()][0]! : []);
-  return { sent, none: headsSentNoPhoto([headId], byHead).length > 0 };
+  return { sent, none: [...byHead.values()].every((images) => images.length === 0) };
 }
 
 export function useProductPhotos(headId: string | undefined) {
@@ -66,8 +66,6 @@ export function useProductPhotos(headId: string | undefined) {
         try {
           const asked = await askPhotos(session!.clients.catalog, headId!, signal);
           none = asked.none;
-          // the case and the viewer hear it too: never their words beside photos counted here
-          tellOneWithoutPhoto(session, headId!, none);
           list = toCachedImages(asked.sent);
         } catch {
           // The server did not answer: the list the last sync kept stands, and the Photos tab says it could not refresh.

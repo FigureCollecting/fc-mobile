@@ -8,8 +8,6 @@ import { PhotosChip } from './PhotosChip';
 import type { LocalFigure } from '../../local/figures';
 import { Style } from '../../styles/Style';
 import { useBrokenImages } from '../../hooks/useBrokenImages';
-import { useProductPhotos } from '../../hooks/useProductPhotos';
-import { headsWithoutPhoto } from '../../hooks/withoutPhoto';
 import { useBackToClose } from '../../hooks/useBackToClose';
 import { ZoomableImage } from './ZoomableImage';
 import { aimedAt, type Aimed } from '../../hooks/usePictureBySize';
@@ -48,9 +46,6 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
     if (photo !== undefined) images.retry(photo.url);
     setAimed(aimedAt(photo, figure.imageUrl));
   };
-  const headId = (figure as Partial<LocalFigure>).local?.headId;
-  // asked now, and no answer since listed one (its own is kept for minutes)
-  const noPhoto = useProductPhotos(headId).data?.none === true && headsWithoutPhoto().has(headId!);
   const pane = useRef<HTMLElement>(null);
   const openCopies = useCopiesAction(figure);
   // GALLERY-1: the figure's photos, over the pane
@@ -94,8 +89,7 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
           <PhotosChip headId={(figure as Partial<LocalFigure>).local?.headId} onOpen={() => setPhotosOpen(true)} class="detail-pane__photos" />
         </ZoomableImage>
       ) : (
-        // PHOTO-USABLE: said only of a figure the server has no photo of
-        <div class="detail-pane__placeholder">{noPhoto && 'No photo yet'}</div>
+        <div class="detail-pane__placeholder" aria-hidden="true" />
       )}
 
       <div class="detail-pane__content">
@@ -173,10 +167,6 @@ export function DetailPane({ figure, index, total, onClose, goTo, goToBlocked }:
         }
 
         .detail-pane__placeholder {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          color: var(--text-secondary);
           width: 100%;
           height: 40%;
           flex-shrink: 0;

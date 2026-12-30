@@ -32,7 +32,6 @@ import { FormerList } from '../components/collection/FormerList';
 import { COLLECTION_TABS, useFigureListParams, type CollectionTab, type ListFilters } from '../hooks/useFigureListParams';
 import { useReachShown } from '../hooks/useReachShown';
 import { imagesComplete, setFetchOrder, useCollectionImages } from '../hooks/useCollectionImages';
-import { headsWithoutPhoto } from '../hooks/withoutPhoto';
 import { useElementWidth } from '../hooks/useElementWidth';
 import { useAuthPhase } from '../local/useLocal';
 import { usePricesShown } from '../hooks/usePriceClock';
@@ -190,16 +189,6 @@ export function Collection() {
       return kept && imageRefFromProductImage({ ...kept, ...(kept.maskUrl === undefined ? {} : { mask: { url: kept.maskUrl } }) });
     },
     [collectionImages],
-  );
-  // PHOTO-USABLE: the figures the server has no photo of, which their plates say; no other plate does (a picture on its way, one
-  // that failed, a server that did not answer). A picture shown while the sync still runs is ahead of what the lists told last
-  const withoutPhoto = headsWithoutPhoto();
-  const noPhoto = useCallback(
-    (f: Figure): boolean => {
-      const headId = (f as Partial<LocalFigure>).local?.headId;
-      return headId === undefined ? fixtureMode && f.imageUrl === undefined : withoutPhoto.has(headId) && !collectionImages.has(headId);
-    },
-    [withoutPhoto, collectionImages, fixtureMode],
   );
   // FETCH-FIRST: the image sync fetches the pictures of what the case draws first, then the rest as the case stands them
   const fetchInCaseOrder = useCallback((shown: readonly Figure[]) => setFetchOrder(shown.map((f) => (f as LocalFigure).local.headId)), []);
@@ -373,7 +362,6 @@ export function Collection() {
                   prefs={casePrefs}
                   labels={labels}
                   imageFor={fixtureMode ? getFixtureImageRef : keptImageFor}
-                  noPhoto={noPhoto}
                   filterKey={filterKey}
                   // LAYOUT-STABLE-1: the real collection's pictures stream in for minutes; the fixtures' never do (?fxsteady=1 for e2e)
                   steadyLayout={!fixtureMode || getFixtureSteady()}
@@ -473,7 +461,6 @@ export function Collection() {
       {!dualPane && viewerIndex !== null && (
         <FigureViewer
           figures={visible}
-          noPhoto={noPhoto}
           index={viewerIndex}
           onClose={() => setViewerIndex(null)}
           goTo={goToCase}

@@ -328,10 +328,14 @@ const bestRank = (pattern: readonly CabinetProfile[], item: CaseFigure, ceilingM
  * CASE-FB3b: a figure may stand turned on its shelf: it fits a surface where its longer footprint side fits the width
  * and its shorter the depth, or the reverse. Turned only where that places it better than it stands (a shelf over a
  * tier over a top over nowhere), its footprint's sides then swapped (widthMm along the shelf).
+ * SZ1-FIT: a picture wider than the label is no side of the footprint, and it is drawn along the shelf whichever way the
+ * figure stands: turned, the depth is the labeled width, and the shelf still holds the picture.
  */
 function oriented(item: CaseFigure, pattern: readonly CabinetProfile[], ceilingMm: number, shelfRemoval: boolean): CaseFigure {
-  if (item.widthMm === item.depthMm) return item;
-  const turned: CaseFigure = { ...item, widthMm: item.depthMm, depthMm: item.widthMm, turned: true };
+  const wider = item.widthBasis === 'picture';
+  const side = wider ? item.figure.dimensions!.widthMm! : item.widthMm;
+  if (side === item.depthMm) return item;
+  const turned: CaseFigure = { ...item, widthMm: wider ? Math.max(item.depthMm, item.widthMm) : item.depthMm, depthMm: side, turned: true };
   return bestRank(pattern, turned, ceilingMm, shelfRemoval) < bestRank(pattern, item, ceilingMm, shelfRemoval) ? turned : item;
 }
 

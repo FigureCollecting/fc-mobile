@@ -192,6 +192,8 @@ const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (c) => HTM
 interface FigureViewerProps {
   /** The CURRENT RESULT SET — swiping left/right moves through it. */
   figures: Figure[];
+  /** PHOTO-USABLE: whether the server has no photo of a figure: its plate says so. */
+  noPhoto?: (figure: Figure) => boolean;
   /** Index of the tapped figure within the result set. */
   index: number;
   onClose: () => void;
@@ -213,14 +215,14 @@ interface PhotoSlide extends Size {
   /** IMG-S1-D: the photo, when it is shown by size: `src` is then the file of it that stands. */
   photo?: SizedPicture;
 }
-function slideOf(f: Figure): PhotoSlide | { html: string } {
+function slideOf(f: Figure, noPhoto = false): PhotoSlide | { html: string } {
   const meta = getDisplayMeta(f);
   if (!f.imageUrl) {
     return {
       // A class, not a style attribute: the CSP blocks inline styles in injected HTML; the text is escaped, it is catalog data.
       html: `<div class="figure-viewer__no-image"><span class="figure-viewer__plate-name">${escapeHtml(f.name)}</span>${
         f.manufacturer ? `<span class="figure-viewer__plate-mfr">${escapeHtml(f.manufacturer)}</span>` : ''
-      }</div>`,
+      }${noPhoto ? '<span class="figure-viewer__plate-none">No photo yet</span>' : ''}</div>`,
     };
   }
   return { src: f.imageUrl, width: meta.width, height: meta.height, alt: f.name };
@@ -233,7 +235,7 @@ function slideBySize(f: Figure, photo: SizedPicture, src: string): PhotoSlide {
   return { src, width, height, alt: f.name, photo };
 }
 
-export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: FigureViewerProps) {
+export function FigureViewer({ figures, noPhoto, index, onClose, goTo, goToBlocked }: FigureViewerProps) {
   const [current, setCurrent] = useState(index);
   // PHOTOS-FIND-1 item 6: the photo picked in the Photos sheet, the large picture behind it until the sheet closes
   const [aimed, setAimed] = useState<Aimed | undefined>(undefined);
@@ -315,7 +317,7 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
       // unmounted, or closed (its X, Esc, Back) before the gallery's code arrived
       if (cancelled || closingRef.current) return;
 
-      const dataSource = figures.map(slideOf);
+      const dataSource = figures.map((f) => slideOf(f, noPhoto?.(f)));
 
       const pswp = new PhotoSwipeCtor({
         dataSource,
@@ -448,7 +450,7 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
     const slides = pswp.options.dataSource as unknown[];
     const photo = aimed?.photo;
     if (changed) {
-      slides[current] = photo === undefined ? slideOf({ ...figure, imageUrl: picture }) : slideBySize(figure, photo, file!);
+      slides[current] = photo === undefined ? slideOf({ ...figure, imageUrl: picture }, noPhoto?.(figure)) : slideBySize(figure, photo, file!);
       pswp.refreshSlideContent(current);
       return;
     }
@@ -660,6 +662,10 @@ export function FigureViewer({ figures, index, onClose, goTo, goToBlocked }: Fig
         .figure-viewer__plate-mfr {
           font-size: 13px;
           color: #889;
+        }
+
+        .figure-viewer__plate-none {
+          font-size: 13px;
         }
       `} />
     </motion.div>

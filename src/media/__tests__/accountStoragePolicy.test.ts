@@ -59,6 +59,7 @@ describe('every place the app keeps something is known to the account policy', (
       'report/sender.ts PAUSE_KEY', // the device's: until when error reports wait (the server's limit is per device)
       'stores/navHint.ts key', // the device's
       'stores/theme.ts STORAGE_KEY', // the device's look
+      'stores/usablePhotos.ts USABLE_ONLY_KEY', // the device's: a bare "1", one switch for every figure
     ]);
     // the marks AuthSession.mark writes: a bare "1" each, for nobody named
     expect(found(/this\.mark\(([^,)]+),/g)).toEqual([

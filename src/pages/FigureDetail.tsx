@@ -5,6 +5,7 @@ import { useFigure } from '../hooks/useFigure';
 import { useCollections } from '../hooks/useCollection';
 import { useCopyActions, useDeleteFigure, useUpdateFigure, type FigureEdit } from '../hooks/useFigureMutations';
 import { useProductImage } from '../hooks/useProductImage';
+import { useProductPhotos } from '../hooks/useProductPhotos';
 import { useAuthPhase } from '../local/useLocal';
 import { jan13 } from '../local/figures';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -79,6 +80,7 @@ export function FigureDetail() {
   const phase = useAuthPhase();
   const { data: figure, isLoading, isError } = useFigure(params?.id);
   const image = useProductImage(figure?.local.headId);
+  const noPhoto = useProductPhotos(figure?.local.headId).data?.none === true;
   const headline = figure?.local.price;
   const price = shownHeadline(headline, usePriceClock(headline === undefined ? [] : [headline.freshUntil]));
   // An image that fails to load is drawn as the plate (ADDR-1), never a blank box.
@@ -228,9 +230,11 @@ export function FigureDetail() {
           </ZoomableImage>
         ) : (
           // The placeholder plate (MG-2): no derivative, so no image of any kind.
-          <div class="figure-detail__plate" aria-hidden="true">
-            <span class="figure-detail__plate-name">{figure.name}</span>
-            {figure.manufacturer && <span class="figure-detail__plate-mfr">{figure.manufacturer}</span>}
+          <div class="figure-detail__plate">
+            <span class="figure-detail__plate-name" aria-hidden="true">{figure.name}</span>
+            {figure.manufacturer && <span class="figure-detail__plate-mfr" aria-hidden="true">{figure.manufacturer}</span>}
+            {/* PHOTO-USABLE: said only of a figure the server has no photo of */}
+            {noPhoto && <span class="figure-detail__plate-none">No photo yet</span>}
           </div>
         )}
       </div>
@@ -422,6 +426,11 @@ const styles = `
     font-size: var(--font-xl);
     font-weight: 700;
     color: var(--text-primary);
+  }
+
+  .figure-detail__plate-none {
+    font-size: var(--font-sm);
+    color: var(--text-secondary);
   }
 
   .figure-detail__plate-mfr {

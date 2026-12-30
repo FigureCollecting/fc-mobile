@@ -31,7 +31,7 @@ import type { LocalFigure } from '../local/figures';
 import { FormerList } from '../components/collection/FormerList';
 import { COLLECTION_TABS, useFigureListParams, type CollectionTab, type ListFilters } from '../hooks/useFigureListParams';
 import { useReachShown } from '../hooks/useReachShown';
-import { imagesComplete, setFetchOrder, useCollectionImages } from '../hooks/useCollectionImages';
+import { headsWithoutPhoto, imageRuns, imagesComplete, setFetchOrder, useCollectionImages } from '../hooks/useCollectionImages';
 import { useElementWidth } from '../hooks/useElementWidth';
 import { useAuthPhase } from '../local/useLocal';
 import { usePricesShown } from '../hooks/usePriceClock';
@@ -189,6 +189,25 @@ export function Collection() {
       return kept && imageRefFromProductImage({ ...kept, ...(kept.maskUrl === undefined ? {} : { mask: { url: kept.maskUrl } }) });
     },
     [collectionImages],
+  );
+  // PHOTO-USABLE: the figures the server has no photo of, which their plates say; no other plate does (a picture on its way, one
+  // that failed, a server that did not answer). An answer that cannot tell leaves what the last one told
+  const without = useRef<ReadonlySet<string>>(new Set());
+  const runs = imageRuns.value;
+  const withoutPhoto = useMemo(() => {
+    const told = headsWithoutPhoto(collectionImages);
+    // the same figures as before: the same set, so the case is not drawn again for nothing
+    if (told !== undefined && (told.length !== without.current.size || told.some((h) => !without.current.has(h)))) without.current = new Set(told);
+    return without.current;
+    // a run may tell of figures without a photo though its answer is the one that stood
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collectionImages, runs]);
+  const noPhoto = useCallback(
+    (f: Figure): boolean => {
+      const headId = (f as Partial<LocalFigure>).local?.headId;
+      return headId === undefined ? fixtureMode && f.imageUrl === undefined : withoutPhoto.has(headId) && !collectionImages.has(headId);
+    },
+    [withoutPhoto, collectionImages, fixtureMode],
   );
   // FETCH-FIRST: the image sync fetches the pictures of what the case draws first, then the rest as the case stands them
   const fetchInCaseOrder = useCallback((shown: readonly Figure[]) => setFetchOrder(shown.map((f) => (f as LocalFigure).local.headId)), []);
@@ -362,6 +381,7 @@ export function Collection() {
                   prefs={casePrefs}
                   labels={labels}
                   imageFor={fixtureMode ? getFixtureImageRef : keptImageFor}
+                  noPhoto={noPhoto}
                   filterKey={filterKey}
                   // LAYOUT-STABLE-1: the real collection's pictures stream in for minutes; the fixtures' never do (?fxsteady=1 for e2e)
                   steadyLayout={!fixtureMode || getFixtureSteady()}
@@ -461,6 +481,7 @@ export function Collection() {
       {!dualPane && viewerIndex !== null && (
         <FigureViewer
           figures={visible}
+          noPhoto={noPhoto}
           index={viewerIndex}
           onClose={() => setViewerIndex(null)}
           goTo={goToCase}

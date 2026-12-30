@@ -542,6 +542,8 @@ describe('PhotosSheet: it slides down to a peek strip and back up', () => {
     it('"Use for me" stands in the head, beside Next and the X, and keeps the photo picked at the strip', async () => {
       laidOut();
       const user = userEvent.setup();
+      // each with a cut-out: it is offered on those only (photosSheetUsable.test.tsx)
+      photosOf.data = { photos: FIVE.map((p) => ({ ...p, maskUrl: url('f') })), refreshFailed: false };
       const { onClose } = open();
       const use = screen.getByRole('button', { name: 'Use for me' });
       expect(head().contains(use)).toBe(true);

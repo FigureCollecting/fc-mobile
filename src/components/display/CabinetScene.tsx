@@ -546,7 +546,7 @@ interface FigureDraw {
  * answer); `onBroken` hears of one that fails to load. `asked`: CSS draws no
  * masked picture yet, and asks for none (useReturningPicture does).
  */
-function ArtBody({ art, name, hidden = false, asked = false, onBroken }: { art: FigureArt; name: string; hidden?: boolean; asked?: boolean; onBroken: (url: string) => void }) {
+function ArtBody({ art, name, noPhoto, hidden = false, asked = false, onBroken }: { art: FigureArt; name: string; noPhoto: boolean; hidden?: boolean; asked?: boolean; onBroken: (url: string) => void }) {
   const visibility = hidden ? 'hidden' : undefined;
   if (art.kind === 'masked') {
     return (
@@ -585,7 +585,12 @@ function ArtBody({ art, name, hidden = false, asked = false, onBroken }: { art: 
       </div>
     );
   }
-  return <div class="cab-figure__plate">{name}</div>;
+  return (
+    <div class="cab-figure__plate">
+      {noPhoto ? <span class="cab-figure__plate-name">{name}</span> : name}
+      {noPhoto && <span class="cab-figure__none">No photo yet</span>}
+    </div>
+  );
 }
 
 /** A plate's aspect: a figure without a picture, or one whose picture is still being read. */
@@ -707,6 +712,7 @@ function SceneFigure({
   scale,
   plate,
   late,
+  noPhoto,
   onSelect,
   onBroken,
 }: {
@@ -721,6 +727,8 @@ function SceneFigure({
   plate: { a: Vec3; u: Vec3; v: Vec3 } | null;
   /** Its photo loaded only after failing: its picture is made anew once (a CSS background that failed is not fetched again). */
   late: boolean;
+  /** The server has no photo of it: its plate says so. */
+  noPhoto: boolean;
   onSelect: () => void;
   onBroken: (url: string) => void;
 }) {
@@ -754,7 +762,7 @@ function SceneFigure({
         type="button"
         class={`q cab-figure ${placed.tooDeep ? 'cab-figure--overhang' : ''}`}
         style={q ? { ...q, '--s': String(k) } : undefined}
-        aria-label={item.figure.name}
+        aria-label={noPhoto ? `${item.figure.name}, no photo yet` : item.figure.name}
         data-art={art.kind}
         data-figure-id={item.figure._id}
         data-index={String(item.index)}
@@ -784,7 +792,7 @@ function SceneFigure({
             pointerEvents: 'none',
           }}
         >
-          <ArtBody key={late ? 'late' : 'first'} art={art} name={item.figure.name} hidden={!grounded} asked={picture !== 'in'} onBroken={onBroken} />
+          <ArtBody key={late ? 'late' : 'first'} art={art} name={item.figure.name} noPhoto={noPhoto} hidden={!grounded} asked={picture !== 'in'} onBroken={onBroken} />
           {!grounded && <div class="cab-figure__plate cab-figure__plate--reading">{item.figure.name}</div>}
         </span>
       </button>
@@ -811,6 +819,8 @@ export interface CabinetSceneProps {
   labels?: boolean;
   /** The image list's entry for a figure (GetProductImages); absent = resolveFigureImageUrl. */
   imageFor?: (figure: Figure) => FigureImageRef | undefined;
+  /** PHOTO-USABLE: whether the server has no photo of a figure: its plate says so. */
+  noPhoto?: (figure: Figure) => boolean;
   /** The frame where nothing can be measured (tests). */
   frameFallback?: { width: number; height: number };
   /** What the figures are filtered and sorted by (Collection): a new filter starts the picture at 1x (PINCH-1). */
@@ -972,6 +982,7 @@ export function CabinetScene({
   prefs,
   labels = false,
   imageFor,
+  noPhoto,
   frameFallback = DEFAULT_FRAME,
   filterKey,
   steadyLayout = false,
@@ -1871,6 +1882,7 @@ export function CabinetScene({
                       scale={scales[n]}
                       plate={plates[n]}
                       late={art.kind === 'masked' && photosIn.get(art.url!) === true}
+                      noPhoto={art.kind === 'plate' && noPhoto?.(figure) === true}
                       onSelect={() => onSelect(figure, index)}
                       onBroken={images.failed}
                     />
@@ -2078,10 +2090,23 @@ const styles = `
     box-shadow: inset 0 0 0 calc(3px * var(--s, 1)) #b9b2a4;
   }
   .cabinet-scene .cab-figure__frame img { width: 100%; height: 100%; object-fit: contain; }
+  /* a long name gives way to the words under it, never the other way round */
+  .cabinet-scene .cab-figure__plate-name {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .cabinet-scene .cab-figure__none {
+    flex-shrink: 0;
+    margin-top: 0.4em;
+    font-size: 0.8em;
+    font-weight: 400;
+    color: #c3c7d1;
+  }
   .cabinet-scene .cab-figure__plate {
     width: 100%;
     height: 100%;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
     padding: 8%;

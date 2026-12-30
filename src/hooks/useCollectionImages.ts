@@ -50,6 +50,7 @@
 // other kept figures'. What a sync keeps, and when its answer is complete, are the same in any order.
 import { useQuery, useQueryClient, type QueryClient, type QueryKey, type QueryState } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'preact/hooks';
+import { signal } from '@preact/signals';
 import { localSession } from '../local/session';
 import { useAuthPhase, useSnapshot, type Snapshot } from '../local/useLocal';
 import { fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, lastSync, readImageLists, syncKeptImages, syncMark, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
@@ -270,7 +271,20 @@ function standing(answer: ReadonlyMap<string, CachedImage>, was: ReadonlyMap<str
  */
 export const imagesComplete = (answer: ReadonlyMap<string, CachedImage>): boolean => answer !== LOADING && !partial.has(answer);
 
-export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
+/**
+ * PHOTO-USABLE: one more at the end of each run. A sync that changes no picture answers with the answer that stood (F12), and
+ * draws nothing again; but which figures have no photo may be new, so who asks headsWithoutPhoto reads this first.
+ */
+export const imageRuns = signal(0);
+
+/**
+ * PHOTO-USABLE: the kept figures the server listed no photo for, as the sync behind this answer read it (LISTLESS-RECHECK's);
+ * undefined while the answer cannot tell (one shown while a sync is fetching), when what was told before stands.
+ */
+export const headsWithoutPhoto = (answer: ReadonlyMap<string, CachedImage>): readonly string[] | undefined =>
+  listless.get(answer)?.heads ?? (imagesComplete(answer) ? [] : undefined);
+
+export function useCollectionImages():ReadonlyMap<string, CachedImage> {
   const session = localSession.value;
   const phase = useAuthPhase();
   const online = useOnlineStatus().value;
@@ -468,6 +482,7 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
       const since = fresh ? completedAt : Date.now();
       if (none.length > 0) listless.set(answer, { at: since + LISTLESS_RECHECK_MS, wait: LISTLESS_RECHECK_MS, ...owedBefore, heads: none });
       if (fresh && answer.size < kept.length - none.length) leftover.set(answer, since + ABSENT_RECHECK_MS);
+      imageRuns.value += 1;
       return answer;
     }),
     enabled,

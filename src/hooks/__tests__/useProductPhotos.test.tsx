@@ -115,7 +115,7 @@ describe('useProductPhotos', () => {
     r.clients.getProductImages.mockResolvedValue(create(GetProductImagesResponseSchema, {}));
     await seedFigures(r, [{ title: 'Kurumi' }]);
     const { result } = renderHook(() => useProductPhotos(headOf(0)), { wrapper: queryWrapper() });
-    await waitFor(() => expect(result.current.data).toEqual({ photos: [], refreshFailed: false }));
+    await waitFor(() => expect(result.current.data).toEqual({ photos: [], refreshFailed: false, none: true }));
   });
 
   it('never answers a photo, or a mask, a sync withheld', async () => {

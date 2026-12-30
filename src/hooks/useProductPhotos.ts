@@ -11,6 +11,7 @@ import { useOnlineStatus } from './useOnlineStatus';
 import { headsSentNoPhoto, recallImages, toCachedImages, withheldAmong, type CachedImage } from '../media/keptImages';
 import { IMAGE_ASK_TIMEOUT_MS } from './useProductImage';
 import { hearKeptSyncs } from './imageAnswers';
+import { tellOneWithoutPhoto } from './withoutPhoto';
 import { fixturePhotos, getFixturePhotos, isFixtureMode } from '../dev-fixtures/fixtures';
 
 /** A figure's photos, and whether they are the kept list because the coordinator could not be asked (the Photos tab says so). */
@@ -65,6 +66,8 @@ export function useProductPhotos(headId: string | undefined) {
         try {
           const asked = await askPhotos(session!.clients.catalog, headId!, signal);
           none = asked.none;
+          // the case and the viewer hear it too: never their words beside photos counted here
+          tellOneWithoutPhoto(session, headId!, none);
           list = toCachedImages(asked.sent);
         } catch {
           // The server did not answer: the list the last sync kept stands, and the Photos tab says it could not refresh.

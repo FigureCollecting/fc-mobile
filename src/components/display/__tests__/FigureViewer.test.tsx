@@ -136,6 +136,24 @@ describe('FigureViewer (Display D)', () => {
     expect(pswp.refreshSlideContent).toHaveBeenCalledTimes(1);
   });
 
+  it('PHOTO-USABLE: a plate says "No photo yet" only as long as it is so, the one in view and one beside it; no other slide is made again', async () => {
+    const bare = FIXTURE_FIGURES.map((f, i) => (i < 2 ? { ...f, imageUrl: undefined } : f));
+    const none = new Set([bare[0]!._id, bare[1]!._id]);
+    const { rerender } = renderWithProviders(<FigureViewer figures={bare} index={0} onClose={() => {}} noPhoto={(f) => none.has(f._id)} />);
+    await waitFor(() => expect(instances).toHaveLength(1));
+    const pswp = instances[0]!;
+    const said = () => [0, 1].map((i) => (pswp.options.dataSource[i].html as string).includes('No photo yet'));
+    expect(said()).toEqual([true, true]);
+    none.delete(bare[1]!._id);
+    rerender(<FigureViewer figures={bare} index={0} onClose={() => {}} noPhoto={(f) => none.has(f._id)} />);
+    await waitFor(() => expect(said()).toEqual([true, false]));
+    expect(pswp.refreshSlideContent.mock.calls).toEqual([[1]]);
+    none.clear();
+    rerender(<FigureViewer figures={bare} index={0} onClose={() => {}} noPhoto={(f) => none.has(f._id)} />);
+    await waitFor(() => expect(said()).toEqual([false, false]));
+    expect(pswp.refreshSlideContent.mock.calls).toEqual([[1], [0]]);
+  });
+
   it('shows a figure\'s plate when its photo goes (a withdrawn image), in the slide that stands', async () => {
     const { rerender } = renderWithProviders(<FigureViewer figures={FIXTURE_FIGURES} index={0} onClose={() => {}} />);
     await waitFor(() => expect(instances).toHaveLength(1));

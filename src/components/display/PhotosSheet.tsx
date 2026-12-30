@@ -143,7 +143,8 @@ function Sheet({ figure, onClose, onAim, stepper, onCover }: Omit<PhotosSheetPro
   // the button pressed may be gone with what it did (the switch when there is none to show, "Show every photo" once they are):
   // the keyboard then goes on from what stands in its place
   const switched = useRef(false);
-  const everyButton = useRef<HTMLButtonElement>(null);  useEffect(() => {
+  const everyButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
     if (!switched.current) return;
     switched.current = false;
     if (document.activeElement !== null && document.activeElement !== document.body) return;

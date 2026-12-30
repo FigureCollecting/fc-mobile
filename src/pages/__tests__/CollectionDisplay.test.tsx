@@ -20,6 +20,7 @@ class FakePswp {
   }
   on(event: string, cb: () => void) { this.handlers[event] = cb; }
   init() {}
+  refreshSlideContent() {}
   destroy() { this.handlers['destroy']?.(); }
 }
 vi.mock('photoswipe', () => ({ default: FakePswp }));
@@ -507,7 +508,8 @@ describe('Collection page (rebuilt display layer)', () => {
 
       await user.click(screen.getByRole('button', { name: /close detail/i }));
       expect(container.querySelector('.detail-pane')).toBeNull();
-      expect(screen.getByRole('button', { name: 'Figure 1' })).toBeInTheDocument();
+      // (the pane asked its photos: the server has none, so the case may say so by now)
+      expect(screen.getByRole('button', { name: /^Figure 1(, no photo yet)?$/ })).toBeInTheDocument();
     });
   });
 });
@@ -547,7 +549,7 @@ describe('Go to on a figure card (CARD-VIEW-1)', () => {
     await waitFor(() => expect(caseCamera(container).z).toBeLessThan(opening.z));
     expect(caseScene(container)!.dataset.view).toBeUndefined();
     expect(JSON.parse(localStorage.getItem('fc-case-prefs') ?? '{}')).not.toHaveProperty('view');
-    expect(screen.getByRole('button', { name: 'Figure 2' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Figure 2(, no photo yet)?$/ })).toBeInTheDocument();
   });
 
   it('beside the shelving (the pane, at 640 px and over): Go to frames the figure and leaves the card open', async () => {

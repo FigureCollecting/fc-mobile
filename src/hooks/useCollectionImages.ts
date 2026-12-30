@@ -50,12 +50,12 @@
 // other kept figures'. What a sync keeps, and when its answer is complete, are the same in any order.
 import { useQuery, useQueryClient, type QueryClient, type QueryKey, type QueryState } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'preact/hooks';
-import { signal } from '@preact/signals';
 import { localSession } from '../local/session';
 import { useAuthPhase, useSnapshot, type Snapshot } from '../local/useLocal';
 import { fillKeptImages, keepChosenPhotos, keepListless, keptImage, keptImages, lastSync, lastWithoutPhoto, readImageLists, syncKeptImages, syncMark, unlisted, withheldAddresses, ABSENT_RECHECK_MS, MAX_KEPT_FIGURES, type CachedImage, type KeptImageFill } from '../media/keptImages';
 import { whileLoading } from '../media/imageLoading';
 import { usePhotoChoices, type PhotoChoices } from '../media/photoChoice';
+import { headsWithoutPhoto, tellWithoutPhoto } from './withoutPhoto';
 import { answersFromKept, dropImageAnswers, duringOwnSync, hearKeptSyncs, tellKeptSync } from './imageAnswers';
 import { useOnlineStatus } from './useOnlineStatus';
 
@@ -271,21 +271,6 @@ function standing(answer: ReadonlyMap<string, CachedImage>, was: ReadonlyMap<str
  */
 export const imagesComplete = (answer: ReadonlyMap<string, CachedImage>): boolean => answer !== LOADING && !partial.has(answer);
 
-/**
- * PHOTO-USABLE: the kept figures the server has no photo of, as the lists were last read (a sync, its record, a recheck), for the
- * session that read them. Told apart from the answer: a sync may change this and no picture, or end with a picture not fetched.
- * Never worked out from what the device keeps: a figure without a kept list may well have a photo.
- */
-const withoutPhoto = signal<{ session: unknown; heads: ReadonlySet<string> }>({ session: undefined, heads: new Set() });
-function tellWithoutPhoto(session: unknown, heads: ReadonlySet<string>): void {
-  const was = withoutPhoto.peek();
-  // the same figures again: nothing is drawn again for it
-  if (was.session === session && was.heads.size === heads.size && [...heads].every((h) => was.heads.has(h))) return;
-  withoutPhoto.value = { session, heads };
-}
-const NO_HEADS: ReadonlySet<string> = new Set();
-export const headsWithoutPhoto = (): ReadonlySet<string> => (withoutPhoto.value.session === localSession.value ? withoutPhoto.value.heads : NO_HEADS);
-
 export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
   const session = localSession.value;
   const phase = useAuthPhase();
@@ -451,7 +436,8 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
           if (incomplete) loading.ends('partial');
           if (!signal.aborted) {
             left = leftAfter(synced, 0);
-            listsKept = true;          }
+            listsKept = true;
+          }
           tellKeptSync(client, signal.aborted || incomplete ? 'stopped' : quietly ? 'quiet' : 'synced');
         } catch (err) {
           // Failed or stopped after it read the lists (a write refused, its case view gone): told as
@@ -486,6 +472,10 @@ export function useCollectionImages(): ReadonlyMap<string, CachedImage> {
       if (listsUnread) unread.add(answer);
       if (left !== undefined) leftover.set(answer, left);
       const none = listsKept || fromOther || fresh ? await unlisted(kept) : [];
+      // PHOTO-USABLE: a figure with a kept list was listed a photo, though nobody told it so: by another document's sync that left
+      // no record (a picture did not come)
+      const bare = await unlisted([...headsWithoutPhoto()]);
+      tellWithoutPhoto(session, new Set(bare));
       // a sync recorded: its rechecks and fills fall due when they would have after it, in the document that ran it
       const since = fresh ? completedAt : Date.now();
       if (none.length > 0) listless.set(answer, { at: since + LISTLESS_RECHECK_MS, wait: LISTLESS_RECHECK_MS, ...owedBefore, heads: none });

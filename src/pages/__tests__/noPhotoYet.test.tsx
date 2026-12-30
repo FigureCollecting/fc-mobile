@@ -12,9 +12,13 @@ vi.mock('framer-motion', () => import('../../test/framerMotionMock'));
 const slides = vi.hoisted(() => ({ last: [] as { html?: string }[] }));
 vi.mock('photoswipe', () => ({
   default: class {
+    options: { dataSource: { html?: string }[] };
     constructor(options: { dataSource: { html?: string }[] }) {
+      this.options = options;
       slides.last = options.dataSource;
     }
+    refreshSlideContent() {}
+    updateSize() {}
     on() {}
     init() {}
     destroy() {}
@@ -30,6 +34,9 @@ import { localRig, type LocalRig } from '../../local/__tests__/localHarness';
 import { seedFigures } from '../../local/__tests__/seedFigures';
 import { localSession } from '../../local/session';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
+import { tellOneWithoutPhoto } from '../../hooks/withoutPhoto';
+import { OWNED_SYNC_CHANNEL } from '../../hooks/imageAnswers';
+import { readImageLists, syncKeptImages } from '../../media/keptImages';
 import { __resetPhotoChoices, setPhotoChoice } from '../../media/photoChoice';
 import { headOf } from '../../sync/__tests__/engineSupport';
 import { fakeCaches, type FakeCaches } from '../../test/fakeCaches';
@@ -154,7 +161,7 @@ describe('in the case and the full-screen viewer', () => {
       renderWithProviders(<Collection />, { initialPath: '/?layout=case' });
       await waitFor(() => expect(label('F1')).toBe('F1, no photo yet'), { timeout: 8000 });
       now = { ...now, [headOf(1)]: [image('b')] };
-      return { r, lists: () => now, sync: () => act(() => setPhotoChoice('user-a', headOf(0), url('c'))) };
+      return { r, lists: () => now, more: (images: object[]) => (now = { ...now, [headOf(1)]: images }), sync: () => act(() => setPhotoChoice('user-a', headOf(0), url('c'))) };
     };
 
     it('its picture comes: it is drawn, without the words', async () => {
@@ -172,6 +179,29 @@ describe('in the case and the full-screen viewer', () => {
       await wait(2500);
       expect(label('F1')).toBe('F1');
       expect(inCase('F1')!.querySelector('img')).toBeNull();
+    }, 25_000);
+
+    it('its figure opened in the viewer, which asks its photos: the words go there and in the case, with no sync', async () => {
+      const { more } = await start();
+      more([image('b'), image('d', { primary: false })]);
+      // no picture of it comes: only the words can change
+      fetched = () => new Response('no', { status: 500 });
+      fireEvent.click(inCase('F1')!);
+      await waitFor(() => expect([...document.querySelectorAll('button')].some((b) => b.textContent === '2 photos')).toBe(true), { timeout: 8000 });
+      await waitFor(() => expect(label('F1')).toBe('F1'));
+      await waitFor(() => expect(slides.last.filter((s) => s.html?.includes(WORDS))).toHaveLength(0));
+    }, 25_000);
+
+    it('another tab\'s sync was told of it, its picture did not come: the words go here too', async () => {
+      const { r } = await start();
+      fetched = (u) => (u.startsWith(url('b')) ? new Response('no', { status: 500 }) : new Response('img'));
+      // the other tab: the same caches, a sync of its own, then its word (stopped: a picture left unfetched)
+      const synced = await syncKeptImages([headOf(0), headOf(1)], (h, onBatch) => readImageLists(r.clients as never, h, onBatch === undefined ? {} : { onBatch }));
+      expect(synced.failed).toBe(1);
+      const other = new BroadcastChannel(OWNED_SYNC_CHANNEL);
+      other.postMessage('stopped');
+      await waitFor(() => expect(label('F1')).toBe('F1'), { timeout: 8000 });
+      other.close();
     }, 25_000);
 
     it('its picture is shown while other lists are still read, and fails to draw: no words', async () => {
@@ -233,6 +263,16 @@ describe('in the pane', () => {
     await waitFor(() => expect(words()).toBe(WORDS));
     expect(document.querySelector('.detail-pane__placeholder')).not.toHaveAttribute('aria-hidden');
     expect(document.querySelector('.detail-pane img')).toBeNull();
+  });
+
+  it('a photo listed since its own answer (a sync heard of it): the words go, and nothing of another session is heard', async () => {
+    answer(await localRig());
+    renderWithProviders(<DetailPane figure={localFigure(1)} index={0} total={1} onClose={() => {}} />);
+    await waitFor(() => expect(words()).toBe(WORDS));
+    act(() => tellOneWithoutPhoto({}, headOf(1), false));
+    expect(words()).toBe(WORDS);
+    act(() => tellOneWithoutPhoto(localSession.value, headOf(1), false));
+    expect(words()).toBe('');
   });
 
   it('a photo that failed to load, and a list that did not come, say nothing', async () => {

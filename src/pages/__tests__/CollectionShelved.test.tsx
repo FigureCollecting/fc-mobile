@@ -22,6 +22,7 @@ class FakePswp {
   }
   on(event: string, cb: () => void) { this.handlers[event] = cb; }
   init() {}
+  refreshSlideContent() {}
   destroy() { this.handlers['destroy']?.(); }
 }
 vi.mock('photoswipe', () => ({ default: FakePswp }));

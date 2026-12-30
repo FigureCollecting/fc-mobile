@@ -181,7 +181,7 @@ describe('CabinetScene: figure art (CASE-ADAPT)', () => {
     expect(labels('silhouette').every((l) => l.endsWith(', no photo yet'))).toBe(true);
   });
 
-  it('its pictures load as CORS images (ADDR-1:the service worker keeps only a CORS answer), cut-out or framed', () => {
+  it('its pictures load as CORS images (ADDR-1: the service worker keeps only a CORS answer), cut-out or framed', () => {
     const cut = scene(FIXTURE_FIGURES.slice(0, 1)).host;
     expect(cut.querySelector('img.cab-figure__art--cutout')).toHaveAttribute('crossorigin', 'anonymous');
     cleanup();

@@ -465,6 +465,17 @@ export function FigureViewer({ figures, noPhoto, index, onClose, goTo, goToBlock
     // the photo is what its address says
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [figure, current, picture, file, galleryOpen]);
+  // PHOTO-USABLE: the words on a plate follow what the server last said, in every slide that is a plate; a photo's slide is not
+  // touched here, nor a plate whose figure has a photo by now (the one in view is the effect's above, another as it was written)
+  useEffect(() => {
+    const slides = (pswpRef.current?.options.dataSource ?? []) as { html?: string }[];
+    figures.forEach((f, i) => {
+      const plate = slideOf(f, noPhoto?.(f));
+      if (slides[i]?.html === undefined || !('html' in plate) || plate.html === slides[i].html) return;
+      slides[i] = plate;
+      pswpRef.current!.refreshSlideContent(i);
+    });
+  }, [figures, noPhoto, galleryOpen]);
   // DESK1: a photo picked again after the large picture failed on it is tried again, as its tile in the sheet is. Aimed at the
   // address the slide already shows, nothing above changes, so the slide that says it cannot be loaded is made again here.
   const aim = (photo: SizedPicture | undefined) => {

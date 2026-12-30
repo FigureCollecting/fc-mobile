@@ -6,6 +6,7 @@ import { useCollections } from '../hooks/useCollection';
 import { useCopyActions, useDeleteFigure, useUpdateFigure, type FigureEdit } from '../hooks/useFigureMutations';
 import { useProductImage } from '../hooks/useProductImage';
 import { useProductPhotos } from '../hooks/useProductPhotos';
+import { headsWithoutPhoto } from '../hooks/withoutPhoto';
 import { useAuthPhase } from '../local/useLocal';
 import { jan13 } from '../local/figures';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -80,7 +81,8 @@ export function FigureDetail() {
   const phase = useAuthPhase();
   const { data: figure, isLoading, isError } = useFigure(params?.id);
   const image = useProductImage(figure?.local.headId);
-  const noPhoto = useProductPhotos(figure?.local.headId).data?.none === true;
+  // asked now, and no answer since listed one (its own is kept for minutes)
+  const noPhoto = useProductPhotos(figure?.local.headId).data?.none === true && headsWithoutPhoto().has(figure!.local.headId);
   const headline = figure?.local.price;
   const price = shownHeadline(headline, usePriceClock(headline === undefined ? [] : [headline.freshUntil]));
   // An image that fails to load is drawn as the plate (ADDR-1), never a blank box.

@@ -95,6 +95,8 @@ for (const [name, size, text] of [
     await page.evaluate((t) => void (document.documentElement.style.fontSize = t), text);
     const at = sheet.locator('.photos-sheet__slot > :not(.photos-sheet__width)');
     await expect(at).toHaveText('In use, no cut-out');
+    // the grown text moves the sheet: until its next frame the page gives the button a place that is never painted
+    await atRest(sheet);
     const next = async () => (await sheet.getByRole('button', { name: 'Next photo' }).boundingBox())!;
     const stood = await next();
     for (const [n, words] of [[0, 'Back to default'], [1, 'No cut-out: view only'], [2, 'Use for me'], [3, 'In use, no cut-out'], [4, 'No cut-out: view only']] as const) {
@@ -102,7 +104,9 @@ for (const [name, size, text] of [
       else await touchTap(page, stood.x + stood.width / 2, stood.y + stood.height / 2);
       await expect(tiles.nth(n)).toHaveAttribute('aria-pressed', 'true');
       await expect(at).toHaveText(words);
-      expect((await next()).x, words).toBeCloseTo(stood.x, 0);
+      const now = await next();
+      expect(now.x, words).toBeCloseTo(stood.x, 0);
+      expect(now.y, words).toBeCloseTo(stood.y, 0);
       // its text whole, inside the place it has, the X at its full width
       expect(await at.evaluate((e) => e.scrollWidth - e.clientWidth), words).toBeLessThanOrEqual(1);
       expect((await sheet.getByRole('button', { name: 'Close photos' }).boundingBox())!.width).toBeCloseTo(36, 0);
@@ -117,6 +121,8 @@ for (const [name, size, text] of [
     const { sheet, tiles } = await openPhotos(page, PHOTO, 5);
     // a CSSOM write (the CSP refuses style attributes)
     await page.evaluate((t) => void (document.documentElement.style.fontSize = t), text);
+    // at rest before a point is read, as above
+    await atRest(sheet);
     const shown = () => tiles.evaluateAll((l) => l.findIndex((t) => t.getAttribute('aria-pressed') === 'true') + 1);
     for (const [arrow, way] of [['Next photo', [2, 3, 4, 5]], ['Previous photo', [4, 3, 2, 1]]] as const) {
       // where the button stands once, and never looked for again, as a finger
@@ -125,7 +131,9 @@ for (const [name, size, text] of [
         await touchTap(page, b.x + b.width / 2, b.y + b.height / 2);
         await expect.poll(shown).toBe(to);
       }
-      expect((await sheet.getByRole('button', { name: arrow }).boundingBox())!.x).toBeCloseTo(b.x, 0);
+      const now = (await sheet.getByRole('button', { name: arrow }).boundingBox())!;
+      expect(now.x).toBeCloseTo(b.x, 0);
+      expect(now.y).toBeCloseTo(b.y, 0);
     }
     await expect(sheet).toBeVisible();
     await expect(tiles.first()).toHaveAttribute('aria-label', /, in use/);

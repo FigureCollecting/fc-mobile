@@ -99,9 +99,18 @@ export function PictureLoadBolt() {
           pointer-events: none;
         }
 
+        /* how faint the pulse gets; registered, so that it can move. A browser without @property has the keyframe's own 0.2 */
+        @property --picture-bolt-faint {
+          syntax: '<number>';
+          inherits: false;
+          initial-value: 0.2;
+        }
+
+        /* the whole bolt pulses while it stands: opacity alone, so nothing is laid out or painted for it */
         .picture-bolt__drawing {
           position: absolute;
           inset: 0;
+          animation: picture-bolt-pulse 1.6s ease-in-out infinite;
         }
 
         .picture-bolt svg {
@@ -126,8 +135,7 @@ export function PictureLoadBolt() {
 
         .picture-bolt__glow {
           filter: blur(3px);
-          opacity: 0.15;
-          animation: picture-bolt-breathe 1.6s ease-in-out infinite;
+          opacity: 0.35;
         }
 
         /* the end: one short brightening when all is in, then the fade; a load that failed or stopped only fades */
@@ -135,8 +143,17 @@ export function PictureLoadBolt() {
           animation: picture-bolt-fade 500ms ease-out 600ms forwards;
         }
 
+        /* the pulse runs on while its faint end rises to 1: full brightness from any moment of it, without a jump */
         .picture-bolt[data-phase='complete'] .picture-bolt__drawing {
-          animation: picture-bolt-flash 600ms ease-in-out;
+          --picture-bolt-faint: 1;
+          transition: --picture-bolt-faint 150ms ease-out;
+          animation: picture-bolt-pulse 1.6s ease-in-out infinite, picture-bolt-flash 450ms ease-in-out 150ms;
+        }
+
+        .picture-bolt[data-phase='partial'] .picture-bolt__drawing,
+        .picture-bolt[data-phase='failed'] .picture-bolt__drawing,
+        .picture-bolt[data-phase='stopped'] .picture-bolt__drawing {
+          animation-play-state: paused;
         }
 
         .picture-bolt[data-phase='partial'],
@@ -145,9 +162,9 @@ export function PictureLoadBolt() {
           animation: picture-bolt-fade 500ms ease-out forwards;
         }
 
-        @keyframes picture-bolt-breathe {
-          0%, 100% { opacity: 0.1; }
-          50% { opacity: 0.35; }
+        @keyframes picture-bolt-pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: var(--picture-bolt-faint, 0.2); }
         }
 
         @keyframes picture-bolt-flash {
@@ -161,7 +178,8 @@ export function PictureLoadBolt() {
 
         @media (prefers-reduced-motion: reduce) {
           .picture-bolt__fill { transition: none; }
-          .picture-bolt__glow, .picture-bolt[data-phase='complete'] .picture-bolt__drawing { animation: none; }
+          .picture-bolt__glow { opacity: 0.15; }
+          .picture-bolt__drawing, .picture-bolt[data-phase='complete'] .picture-bolt__drawing { animation: none; }
         }
       `} />
     </>

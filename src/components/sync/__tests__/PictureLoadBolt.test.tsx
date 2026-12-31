@@ -174,7 +174,22 @@ describe('PictureLoadBolt', () => {
     expect(css).toMatch(/\.picture-bolt \{[^}]*pointer-events: none/);
     const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
     expect(reduced).toMatch(/\.picture-bolt__fill \{ transition: none; \}/);
-    expect(reduced).toMatch(/\.picture-bolt__glow, \.picture-bolt\[data-phase='complete'\] \.picture-bolt__drawing \{ animation: none; \}/);
+    expect(reduced).toMatch(/\.picture-bolt__drawing, \.picture-bolt\[data-phase='complete'\] \.picture-bolt__drawing \{ animation: none; \}/);
+  });
+
+  it('BOLT-PULSE: the whole drawing pulses by opacity alone, as deep in either theme, and ends from where it is', () => {
+    render(<PictureLoadBolt />);
+    const css = [...document.querySelectorAll('style')].map((s) => s.textContent).join('\n');
+    expect(css).toMatch(/\.picture-bolt__drawing \{[^}]*animation: picture-bolt-pulse 1\.6s ease-in-out infinite;/);
+    expect(css).toMatch(/@keyframes picture-bolt-pulse \{\s*0%, 100% \{ opacity: 1; \}\s*50% \{ opacity: var\(--picture-bolt-faint, 0\.2\); \}\s*\}/);
+    expect(css).toMatch(/@property --picture-bolt-faint \{[^}]*initial-value: 0\.2;/);
+    // the same in both themes: no rule but the end's sets it
+    expect(css.match(/--picture-bolt-faint: /g)).toHaveLength(1);
+    // the glow has no beat of its own any more
+    expect(css).not.toMatch(/picture-bolt-breathe/);
+    // complete: the pulse goes on while its faint end rises to 1; the other ends hold it where it is
+    expect(css).toMatch(/\[data-phase='complete'\] \.picture-bolt__drawing \{\s*--picture-bolt-faint: 1;[^}]*animation: picture-bolt-pulse 1\.6s ease-in-out infinite, picture-bolt-flash/);
+    expect(css).toMatch(/\[data-phase='stopped'\] \.picture-bolt__drawing \{\s*animation-play-state: paused;/);
   });
 
   it('the dev fixtures show it from ?fxloadbar=pictures:<done>:<total>', () => {

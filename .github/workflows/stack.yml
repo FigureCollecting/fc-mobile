@@ -158,6 +158,11 @@ jobs:
       - name: Run e2e tests on the stack
         run: npm run test:e2e:stack -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
+      # Not on the stack: here because this job has WebKit. The bolt's end once crashed the page there. In each leg, as a test
+      # step has no condition.
+      - name: Run the end-of-load test in WebKit
+        run: npx playwright test e2e/loadbolt-end.spec.ts --project=webkit
+
       - name: Upload stack logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

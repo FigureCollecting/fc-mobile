@@ -80,6 +80,21 @@ describe.each(SPLITS)('the browser test shards of $file', ({ file, job, step, ev
   });
 });
 
+describe('the one e2e test of the webkit project that CI runs', () => {
+  const jobs = load('stack.yml');
+  const name = 'Run the end-of-load test in WebKit';
+
+  it('runs in the job that installs WebKit', () => {
+    expect(stepOf(jobs, 'stack-browser', 'Install Playwright Chromium and WebKit')).toContain('webkit');
+  });
+
+  it('is that test alone', () => {
+    const tests = list(stepOf(jobs, 'stack-browser', name));
+    expect(tests).toHaveLength(1);
+    expect(tests[0]).toMatch(/^\[webkit\] › loadbolt-end\.spec\.ts:/);
+  }, 60_000);
+});
+
 describe.each(SPLITS)('$check', ({ file, gate, check }) => {
   const jobs = load(file);
   const others = Object.keys(jobs).filter((name) => name !== gate);
@@ -137,7 +152,7 @@ describe('no test is silently left out in CI', () => {
   );
 
   it('every step that runs tests always runs, and its failure counts', () => {
-    expect(testSteps.map(({ where }) => where)).toHaveLength(7);
+    expect(testSteps.map(({ where }) => where)).toHaveLength(8);
     for (const { where, def, s } of testSteps) {
       expect([s.if, s['continue-on-error'], def['continue-on-error']], where).toEqual([undefined, undefined, undefined]);
     }

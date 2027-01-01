@@ -1,8 +1,9 @@
 // LOAD-BOLT: how far the collection's pictures are, for the bolt beside the collection's title (PictureLoadBolt). A run is one
 // image sync (useCollectionImages); its number is the figures done of the figures kept, so it is known from the start and
 // needs no second scale. The bolt stands from PICTURES_SHOW_AFTER_MS after the loading began (a fast link never flashes it)
-// until the run is over AND the wall has laid its pictures out. It never goes while pictures still load, however long they
-// take; once the run is over, the wall is waited for at most WALL_PATIENCE_MS after its last word.
+// until the run is over AND the wall has laid its pictures out, however long the pictures take; while they load it goes only
+// when the app is offline or the server out of reach (PictureLoadBolt), or when the case view closes. Once the run is over,
+// the wall is waited for at most WALL_PATIENCE_MS after its last word.
 //
 // Runs replace one another (a photo chosen, a figure added, the kept figures growing page by page on a first load). Each
 // holds its own token, so the end of one that was replaced ends nothing; the share shown never goes back from one to the

@@ -174,7 +174,24 @@ describe('PictureLoadBolt', () => {
     expect(css).toMatch(/\.picture-bolt \{[^}]*pointer-events: none/);
     const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
     expect(reduced).toMatch(/\.picture-bolt__fill \{ transition: none; \}/);
-    expect(reduced).toMatch(/\.picture-bolt__glow, \.picture-bolt\[data-phase='complete'\] \.picture-bolt__drawing \{ animation: none; \}/);
+    expect(reduced).toMatch(/\.picture-bolt__drawing, \.picture-bolt\[data-phase='complete'\] \.picture-bolt__drawing \{ animation: none; \}/);
+  });
+
+  it('BOLT-PULSE: the whole drawing pulses by opacity alone, as deep in either theme, and ends from where it is', () => {
+    render(<PictureLoadBolt />);
+    const css = [...document.querySelectorAll('style')].map((s) => s.textContent).join('\n');
+    expect(css).toMatch(/\.picture-bolt__drawing \{[^}]*animation: picture-bolt-pulse 1\.6s ease-in-out infinite;/);
+    expect(css).toMatch(/@keyframes picture-bolt-pulse \{\s*0%, 100% \{ opacity: 1; \}\s*50% \{ opacity: 0\.2; \}\s*\}/);
+    // the glow has no beat of its own any more
+    expect(css).not.toMatch(/picture-bolt-breathe/);
+    // every end holds the pulse where it is; when all is in, the whole bolt fades in over it
+    expect(css).toMatch(/\.picture-bolt:not\(\[data-phase='loading'\]\) \.picture-bolt__drawing \{ animation-play-state: paused; \}/);
+    expect(css).toMatch(/\[data-phase='complete'\] \.picture-bolt__whole \{ animation: picture-bolt-whole 150ms ease-out forwards; \}/);
+    // the flash is a brightened copy that fades in and out: a filter animated with an opacity crashed WebKit
+    expect(css).toMatch(/\[data-phase='complete'\] \.picture-bolt__flash \{ animation: picture-bolt-flash 450ms ease-in-out 150ms; \}/);
+    const frames = [...css.matchAll(/@keyframes picture-bolt-[a-z]+ \{(?:[^{}]*\{[^{}]*\})*\s*\}/g)].map((m) => m[0]);
+    expect(frames).toHaveLength(4);
+    for (const one of frames) expect(one.match(/[a-z-]+(?=: )/g)!.every((p) => p === 'opacity'), one).toBe(true);
   });
 
   it('the dev fixtures show it from ?fxloadbar=pictures:<done>:<total>', () => {

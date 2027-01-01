@@ -86,6 +86,8 @@ export function PictureLoadBolt() {
               <path d={BOLT} />
             </svg>
           </span>
+          <svg class="picture-bolt__whole" viewBox={`0 0 ${VIEW.width} ${VIEW.height}`}><path d={BOLT} /></svg>
+          <svg class="picture-bolt__flash" viewBox={`0 0 ${VIEW.width} ${VIEW.height}`}><path d={BOLT} /></svg>
         </span>
       )}
 
@@ -97,13 +99,6 @@ export function PictureLoadBolt() {
           /* 10px after the title, the row's own gap counted in; a little taller than the row, which does not grow for it */
           margin: -2px 0 -2px calc(10px - var(--space-2));
           pointer-events: none;
-        }
-
-        /* how faint the pulse gets; registered, so that it can move. A browser without @property has the keyframe's own 0.2 */
-        @property --picture-bolt-faint {
-          syntax: '<number>';
-          inherits: false;
-          initial-value: 0.2;
         }
 
         /* the whole bolt pulses while it stands: opacity alone, so nothing is laid out or painted for it */
@@ -122,12 +117,20 @@ export function PictureLoadBolt() {
           fill: var(--loading-bolt);
         }
 
-        .picture-bolt__outline path {
-          fill-opacity: 0.1;
+        .picture-bolt__outline path,
+        .picture-bolt__whole path,
+        .picture-bolt__flash path {
           stroke: var(--loading-bolt);
           stroke-width: 1.5;
           stroke-linejoin: round;
         }
+
+        .picture-bolt__outline path { fill-opacity: 0.1; }
+
+        /* the full bolt, and the same brightened for the flash: seen only when all is in, and only ever faded in and out. The
+           filter never moves, because WebKit crashes on a filter animated together with an opacity */
+        .picture-bolt__whole, .picture-bolt__flash { opacity: 0; }
+        .picture-bolt__flash { filter: brightness(1.3) drop-shadow(0 0 5px var(--loading-bolt)); }
 
         .picture-bolt__fill {
           transition: clip-path var(--transition-normal);
@@ -143,18 +146,10 @@ export function PictureLoadBolt() {
           animation: picture-bolt-fade 500ms ease-out 600ms forwards;
         }
 
-        /* the pulse runs on while its faint end rises to 1: full brightness from any moment of it, without a jump */
-        .picture-bolt[data-phase='complete'] .picture-bolt__drawing {
-          --picture-bolt-faint: 1;
-          transition: --picture-bolt-faint 150ms ease-out;
-          animation: picture-bolt-pulse 1.6s ease-in-out infinite, picture-bolt-flash 450ms ease-in-out 150ms;
-        }
-
-        .picture-bolt[data-phase='partial'] .picture-bolt__drawing,
-        .picture-bolt[data-phase='failed'] .picture-bolt__drawing,
-        .picture-bolt[data-phase='stopped'] .picture-bolt__drawing {
-          animation-play-state: paused;
-        }
+        /* every end holds the pulse where it is; the full bolt fades in over it, so it brightens from there without a jump */
+        .picture-bolt:not([data-phase='loading']) .picture-bolt__drawing { animation-play-state: paused; }
+        .picture-bolt[data-phase='complete'] .picture-bolt__whole { animation: picture-bolt-whole 150ms ease-out forwards; }
+        .picture-bolt[data-phase='complete'] .picture-bolt__flash { animation: picture-bolt-flash 450ms ease-in-out 150ms; }
 
         .picture-bolt[data-phase='partial'],
         .picture-bolt[data-phase='failed'],
@@ -164,12 +159,16 @@ export function PictureLoadBolt() {
 
         @keyframes picture-bolt-pulse {
           0%, 100% { opacity: 1; }
-          50% { opacity: var(--picture-bolt-faint, 0.2); }
+          50% { opacity: 0.2; }
+        }
+
+        @keyframes picture-bolt-whole {
+          to { opacity: 1; }
         }
 
         @keyframes picture-bolt-flash {
-          0%, 100% { filter: none; }
-          50% { filter: brightness(1.3) drop-shadow(0 0 5px var(--loading-bolt)); }
+          0%, 100% { opacity: 0; }
+          50% { opacity: 1; }
         }
 
         @keyframes picture-bolt-fade {
@@ -180,6 +179,7 @@ export function PictureLoadBolt() {
           .picture-bolt__fill { transition: none; }
           .picture-bolt__glow { opacity: 0.15; }
           .picture-bolt__drawing, .picture-bolt[data-phase='complete'] .picture-bolt__drawing { animation: none; }
+          .picture-bolt[data-phase='complete'] .picture-bolt__whole, .picture-bolt[data-phase='complete'] .picture-bolt__flash { animation: none; }
         }
       `} />
     </>

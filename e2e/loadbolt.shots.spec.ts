@@ -125,19 +125,21 @@ const pulseAt = (page: Page, ms: number, to: { hold?: boolean; phase?: string } 
     const pulse = named('picture-bolt-pulse')!;
     if (to.hold === true) pulse.pause();
     pulse.currentTime = ms;
-    const opacity = () => Number(getComputedStyle(drawing).opacity);
+    const whole = document.querySelector('.picture-bolt__whole')!;
+    // what is seen: the full bolt, as far as it is faded in, over the drawing
+    const opacity = () => 1 - (1 - Number(getComputedStyle(drawing).opacity)) * (1 - Number(getComputedStyle(whole).opacity));
     const before = opacity();
     if (to.phase === undefined) return { before, after: before, rise: [] as number[], pulse: pulse.playState, flash: false };
     drawing.parentElement!.dataset['phase'] = to.phase;
     const after = opacity();
-    // the rise of the faint end to 1, walked through by hand: no frame of a busy machine is waited for
-    const rising = drawing.getAnimations().find((a) => (a as CSSTransition).transitionProperty === '--picture-bolt-faint');
+    // the full bolt's fading in, walked through by hand: no frame of a busy machine is waited for
+    const [rising] = whole.getAnimations();
     rising?.pause();
     const rise = rising === undefined ? [] : [0, 30, 60, 90, 120, 149.9].map((t) => {
       rising.currentTime = t;
       return opacity();
     });
-    return { before, after, rise, pulse: named('picture-bolt-pulse')!.playState, flash: named('picture-bolt-flash') !== undefined };
+    return { before, after, rise, pulse: named('picture-bolt-pulse')!.playState, flash: document.querySelector('.picture-bolt__flash')!.getAnimations().length === 1 };
   }, [ms, to] as const);
 
 for (const theme of ['dark', 'light']) {
@@ -154,24 +156,6 @@ for (const theme of ['dark', 'light']) {
     expect((await pulseAt(page, 1600, { hold: true })).before).toBeCloseTo(1, 2);
   });
 }
-
-test('BOLT-PULSE: it pulses as deep in a browser without @property', async ({ page }) => {
-  await ready(page, `&fxloadbar=${HALF}`);
-  const taken = await page.evaluate(() => {
-    let n = 0;
-    for (const sheet of document.adoptedStyleSheets) {
-      for (let i = sheet.cssRules.length - 1; i >= 0; i--) {
-        if (!sheet.cssRules[i]!.cssText.startsWith('@property --picture-bolt-faint')) continue;
-        sheet.deleteRule(i);
-        n++;
-      }
-    }
-    return n;
-  });
-  expect(taken, 'the rule was there and is gone').toBe(1);
-  expect((await pulseAt(page, 0, { hold: true })).before).toBeCloseTo(1, 2);
-  expect((await pulseAt(page, FAINTEST_MS, { hold: true })).before).toBeCloseTo(FAINTEST, 2);
-});
 
 test('BOLT-PULSE: only the opacity moves, on the whole drawing and nowhere in it', async ({ page }) => {
   await ready(page, `&fxloadbar=${HALF}`);
@@ -198,6 +182,46 @@ for (const at of [400, FAINTEST_MS, 1100]) {
     expect(seen.flash).toBe(true);
   });
 }
+
+test('BOLT-PULSE: at the end, too, no filter is animated: with an opacity it crashed WebKit', async ({ page }) => {
+  await ready(page, `&fxloadbar=${HALF}`);
+  const moved = await page.evaluate(() => {
+    const bolt = document.querySelector<HTMLElement>('.picture-bolt')!;
+    bolt.dataset['phase'] = 'complete';
+    const own = ['offset', 'computedOffset', 'easing', 'composite'];
+    return bolt.getAnimations({ subtree: true }).map((a) => {
+      const effect = a.effect as KeyframeEffect;
+      const properties = new Set(effect.getKeyframes().flatMap((k) => Object.keys(k)).filter((p) => !own.includes(p)));
+      return `${effect.target!.getAttribute('class')}: ${[...properties].join(' ')}`;
+    });
+  });
+  expect(moved.sort()).toEqual([
+    'picture-bolt: opacity',
+    'picture-bolt__drawing: opacity',
+    'picture-bolt__flash: opacity',
+    'picture-bolt__whole: opacity',
+  ]);
+});
+
+test('BOLT-PULSE: the flash brightens the whole bolt, and is not seen before the end', async ({ page }, testInfo) => {
+  await ready(page, `&fxloadbar=${HALF}`);
+  const flash = await page.evaluate(() => {
+    const copy = document.querySelector<SVGElement>('.picture-bolt__flash')!;
+    const shown = () => Number(getComputedStyle(copy).opacity);
+    const loading = shown();
+    // the end held before its fade, the full bolt in, the flash walked through by hand
+    document.querySelector<HTMLElement>('.picture-bolt')!.dataset['phase'] = 'complete';
+    for (const a of document.querySelector('.picture-bolt')!.getAnimations({ subtree: true })) a.pause();
+    document.querySelector('.picture-bolt__whole')!.getAnimations()[0]!.finish();
+    const [running] = copy.getAnimations();
+    return [loading, ...[0, 150, 375, 599.9].map((t) => {
+      running!.currentTime = t;
+      return shown();
+    }), ((running!.currentTime = 375), shown())];
+  });
+  expect(flash.map((n) => Math.round(n * 100) / 100)).toEqual([0, 0, 0, 1, 0, 1]);
+  await page.screenshot({ path: signoffPath(testInfo.project.outputDir, testInfo.project.name, 'loadbolt-flash'), scale: 'device' });
+});
 
 for (const phase of ['partial', 'failed', 'stopped']) {
   test(`BOLT-PULSE: a load that ends as ${phase} fades from where the pulse is`, async ({ page }) => {

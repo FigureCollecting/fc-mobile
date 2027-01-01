@@ -181,15 +181,17 @@ describe('PictureLoadBolt', () => {
     render(<PictureLoadBolt />);
     const css = [...document.querySelectorAll('style')].map((s) => s.textContent).join('\n');
     expect(css).toMatch(/\.picture-bolt__drawing \{[^}]*animation: picture-bolt-pulse 1\.6s ease-in-out infinite;/);
-    expect(css).toMatch(/@keyframes picture-bolt-pulse \{\s*0%, 100% \{ opacity: 1; \}\s*50% \{ opacity: var\(--picture-bolt-faint, 0\.2\); \}\s*\}/);
-    expect(css).toMatch(/@property --picture-bolt-faint \{[^}]*initial-value: 0\.2;/);
-    // the same in both themes: no rule but the end's sets it
-    expect(css.match(/--picture-bolt-faint: /g)).toHaveLength(1);
+    expect(css).toMatch(/@keyframes picture-bolt-pulse \{\s*0%, 100% \{ opacity: 1; \}\s*50% \{ opacity: 0\.2; \}\s*\}/);
     // the glow has no beat of its own any more
     expect(css).not.toMatch(/picture-bolt-breathe/);
-    // complete: the pulse goes on while its faint end rises to 1; the other ends hold it where it is
-    expect(css).toMatch(/\[data-phase='complete'\] \.picture-bolt__drawing \{\s*--picture-bolt-faint: 1;[^}]*animation: picture-bolt-pulse 1\.6s ease-in-out infinite, picture-bolt-flash/);
-    expect(css).toMatch(/\[data-phase='stopped'\] \.picture-bolt__drawing \{\s*animation-play-state: paused;/);
+    // every end holds the pulse where it is; when all is in, the whole bolt fades in over it
+    expect(css).toMatch(/\.picture-bolt:not\(\[data-phase='loading'\]\) \.picture-bolt__drawing \{ animation-play-state: paused; \}/);
+    expect(css).toMatch(/\[data-phase='complete'\] \.picture-bolt__whole \{ animation: picture-bolt-whole 150ms ease-out forwards; \}/);
+    // the flash is a brightened copy that fades in and out: a filter animated with an opacity crashed WebKit
+    expect(css).toMatch(/\[data-phase='complete'\] \.picture-bolt__flash \{ animation: picture-bolt-flash 450ms ease-in-out 150ms; \}/);
+    const frames = [...css.matchAll(/@keyframes picture-bolt-[a-z]+ \{(?:[^{}]*\{[^{}]*\})*\s*\}/g)].map((m) => m[0]);
+    expect(frames).toHaveLength(4);
+    for (const one of frames) expect(one.match(/[a-z-]+(?=: )/g)!.every((p) => p === 'opacity'), one).toBe(true);
   });
 
   it('the dev fixtures show it from ?fxloadbar=pictures:<done>:<total>', () => {
